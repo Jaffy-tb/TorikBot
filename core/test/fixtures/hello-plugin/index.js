@@ -1,0 +1,1 @@
+module.exports={name:'hello',apiVersion:1,init(ctx){ctx.tasks.register('hello',async()=>({message:'hi'}));ctx.commands.register('Hello',()=>({message:'hi'}));ctx.status.add(()=>({hello:true}));ctx.ui.addPage('/hello');ctx.schedule.tick(()=>{});ctx.http.get('/hello',(req,res)=>res.json({ok:true}));module.exports.ctx=ctx;}};

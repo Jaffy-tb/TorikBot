@@ -1,0 +1,168 @@
+// Plugin host. A plugin is a folder whose index.js exports:
+//   { name, apiVersion, init(ctx), shutdown?(), description? }
+// Plugins are found in plugins/ (plus PLUGIN_PATHS) and switched on or off from
+// the dashboard's Plugins page; a change takes effect on the next start.
+// init(ctx) receives everything the plugin may use from core (see createContext).
+// Plugins never require core files directly, so they can live in their own repo.
+const path = require("path");
+const express = require("express");
+
+const API_VERSION = 1;
+const ROOT = path.resolve(__dirname, "../../..");
+
+function createContext(name, core) {
+  const { connection, bots, navigation, cancellation, queue, db, log, settings, router, registry } = core;
+  const tag = { plugin: name };
+  // Every line a plugin logs is tagged with the plugin, for the Errors page filters.
+  const pluginLog = (level, message, details) => log(level, message, details, tag);
+  const scoped = (level, message, details) => log(level, `[${name}] ${message}`, details, tag);
+  const ctx = {
+    apiVersion: API_VERSION,
+    name,
+    // Minecraft client. getBot() may return null while offline.
+    bot: {
+      getBot: connection.getBot,
+      getState: connection.getState,
+      resetSession: connection.resetSession,
+      events: connection.events,
+      goals: connection.goals,
+      // rc.65: the id of the bot the calling code works for (inside a task: the bot running it,
+      // which can be a storage helper; elsewhere the storage bot), and runAs(id, fn) to run code
+      // as another storage bot (getBot() and per-bot journals then mean that bot).
+      id: () => connection.botId ? connection.botId() : (bots ? bots.storageBotId() : null),
+      runAs: (id, fn) => connection.runAs ? connection.runAs(id, fn) : fn()
+    },
+    // All bot accounts. ctx.bot above always means the current storage bot.
+    bots: {
+      list: () => bots ? bots.list() : [],
+      storageBotId: () => bots ? bots.storageBotId() : null,
+      // fn(fromId, toId) returns an error string to refuse a storage-bot change.
+      addStorageBotVeto: fn => bots?.addStorageBotVeto(fn),
+      // rc.65 storage helpers: bots that share the storage work (Bots page). storageBotIds() is
+      // the storage bot first, then the helpers. fn(id, on) returns an error string to refuse.
+      storageBotIds: () => bots?.storageBotIds ? bots.storageBotIds() : [bots?.storageBotId?.()].filter(x => x != null),
+      storageHelperIds: () => bots?.storageHelperIds ? bots.storageHelperIds() : [],
+      isStorageBot: id => bots?.isStorageBot ? bots.isStorageBot(id) : id === bots?.storageBotId?.(),
+      addStorageHelperVeto: fn => bots?.addStorageHelperVeto?.(fn),
+      // fn(mineflayerBot, { id, name }) runs for every new connection of every bot
+      // (reconnects too). Attach listeners to that bot object; they end with it.
+      onConnect: fn => bots?.onConnect(fn),
+      // Post a line to a bot's dashboard console. kind: "alert" (highlighted) or "info".
+      notify: (id, text, kind = "alert") => { if (kind === "alert") try { require("../system/error-log").add({ level: "warn", message: String(text), plugin: name, bot: id, source: "alert" }); } catch {} return bots?.notify(id, text, kind); },
+      // fn({ id, name, username }) returns the role(s) this plugin gives that bot, e.g.
+      // "fishing". Bots with a role get that role's pages (TorikUI.registerPage with
+      // scope "role"). Call rolesChanged() whenever the answer may have changed.
+      addRole: fn => bots?.addRoleProvider(fn),
+      rolesChanged: () => bots?.rolesChanged()
+    },
+    navigation: { navigate: navigation.navigate, ready: navigation.ready },
+    // Bot speed (Settings → General): ask it for delays instead of hard-coding them.
+    //   delay(bot, kind, baseMs), wait(bot, kind, baseMs), report(bot, signal),
+    //   tuneMovements(bot, movements), mode(). See core/src/bot/speed.js.
+    speed: require("../bot/speed"),
+    // Helpers shared by several plugins (clicks, open, teleport, finder, chestTitle).
+    lib: require("../shared"),
+    cancellation,
+    db,
+    log: pluginLog,
+    logScoped: scoped,
+    config: Object.freeze({ ...settings, dashboardPassword: undefined }),
+    tasks: {
+      register: (type, ...rest) => { (registry.taskOwners ||= {})[type] = name; return queue.register(type, ...rest); }, addGate: queue.addGate, enqueue: queue.enqueue, active: queue.active,
+      // enqueue(type, payload, { botId }) pins a task to one bot. register options lanes:'any'
+      // and exclusive (rc.65) let storage helpers run a task type. busy(id)/blocker(id): one
+      // bot's lane (default the storage bot); anyBusy(); lanes() lists every storage bot's lane.
+      list: queue.list, busy: queue.busy, anyBusy: queue.anyBusy, lanes: queue.lanes, blocker: queue.blocker, cancel: queue.cancel, cancelAll: queue.cancelAll,
+      processQueue: queue.processQueue, events: queue.events,
+      automationPaused: queue.automationPaused, pauseAutomation: queue.pauseAutomation, resumeAutomation: queue.resumeAutomation
+    },
+    // Express router mounted at /api. Route paths are relative to /api.
+    http: router,
+    // Local dashboard commands, matched on the whole lower-cased input (e.g. "scan").
+    commands: { register: (command, handler) => registry.commands.set(command.toLowerCase(), handler) },
+    // fn() returns fields merged into /api/status and the socket "status" event.
+    status: { add: fn => registry.status.push(fn) },
+    // Extra dashboard routes that should serve the single-page app.
+    ui: { addPage: route => { registry.pages.push(route); (registry.pagesByPlugin[name] ||= []).push(route); } },
+    schedule: {
+      // Runs on core's 2-second scheduler, before the queue is polled.
+      tick: fn => registry.ticks.push({ name, fn }),
+      // Independent interval, cleared on shutdown.
+      every: (ms, fn) => {
+        const timer = setInterval(() => { try { const r = fn(); r?.catch?.(e => scoped("warn", "Scheduled job failed", { error: e.message })); } catch (e) { scoped("warn", "Scheduled job failed", { error: e.message }); } }, ms);
+        timer.unref?.();
+        registry.timers.push(timer);
+        return timer;
+      }
+    }
+  };
+  return ctx;
+}
+
+// Available plugins: every folder under plugins/ with an index.js, plus any extra
+// folders listed in PLUGIN_PATHS (for a plugin kept in its own repository).
+function discover(settings, pluginsDir = path.join(ROOT, "plugins")) {
+  const fs = require("fs");
+  const dirs = [];
+  const base = pluginsDir;
+  if (fs.existsSync(base)) for (const entry of fs.readdirSync(base, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.isDirectory() && !entry.name.startsWith(".") && fs.existsSync(path.join(base, entry.name, "index.js"))) dirs.push(path.join(base, entry.name));
+  }
+  for (const extra of settings.pluginPaths || []) dirs.push(path.isAbsolute(extra) ? extra : path.join(ROOT, extra));
+  return dirs;
+}
+
+// Which plugins the user switched off on the Plugins page (core settings table).
+function disabledSet(db) {
+  try { return new Set(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='plugins_disabled'").get()?.value || "[]")); }
+  catch { return new Set(); }
+}
+function setEnabled(db, name, enabled) {
+  const off = disabledSet(db);
+  if (enabled) off.delete(name); else off.add(name);
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('plugins_disabled',?)").run(JSON.stringify([...off].sort()));
+}
+
+function readMeta(dir, plugin) {
+  let pkg = {};
+  try { pkg = require(path.join(dir, "package.json")); } catch {}
+  return { name: plugin?.name || path.basename(dir), version: pkg.version || null, description: plugin?.description || pkg.description || "", dir };
+}
+
+// Loads every enabled plugin. A plugin that fails to load is reported, not fatal,
+// so one broken plugin never stops the bot from starting.
+function loadPlugins(core) {
+  const records = [];
+  const off = disabledSet(core.db);
+  for (const dir of discover(core.settings, core.pluginsDir)) {
+    let plugin = null, record;
+    try { plugin = require(dir); record = readMeta(dir, plugin); }
+    catch (e) { records.push({ ...readMeta(dir, null), enabled: true, loaded: false, error: `Could not read plugin: ${e.message}` }); continue; }
+    record.enabled = !off.has(record.name);
+    record.loaded = false; record.error = null;
+    records.push(record);
+    if (!record.enabled) { core.log("info", `Plugin disabled: ${record.name}`); continue; }
+    try {
+      if (!plugin?.name || typeof plugin.init !== "function") throw new Error(`must export { name, apiVersion, init(ctx) }`);
+      if (plugin.apiVersion !== API_VERSION) throw new Error(`targets plugin API ${plugin.apiVersion}; this core provides ${API_VERSION}`);
+      plugin.init(createContext(plugin.name, core));
+      record.loaded = true; record.instance = plugin;
+      core.log("info", `Plugin loaded: ${plugin.name}`);
+    } catch (e) {
+      record.error = e.message;
+      core.log("error", `Plugin ${record.name} failed to load: ${e.message}`, { stack: String(e.stack || "").split("\n").slice(0, 12).join("\n") }, { plugin: record.name });
+    }
+  }
+  return records;
+}
+
+function createRegistry() {
+  return { commands: new Map(), status: [], pages: [], pagesByPlugin: {}, ticks: [], timers: [], taskOwners: {} };
+}
+
+async function shutdownPlugins(records, registry) {
+  for (const t of registry.timers) clearInterval(t);
+  for (const r of records.slice().reverse()) { try { await r.instance?.shutdown?.(); } catch {} }
+}
+
+module.exports = { API_VERSION, createContext, createRegistry, discover, disabledSet, setEnabled, loadPlugins, shutdownPlugins, Router: express.Router };

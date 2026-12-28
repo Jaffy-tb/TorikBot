@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TorikBot</title>
+  <link rel="stylesheet" href="/css/app.css?v=30">
+  <link rel="stylesheet" href="/css/theme.css?v=3">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></span><div><b>TorikBot</b><small>MINECRAFT AUTOMATION</small></div></a>
+    <button id="open-palette" class="side-search" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"/></svg><span>Search…</span><kbd>Ctrl K</kbd></button>
+    <nav id="global-nav" aria-label="TorikBot">
+      <a href="/">All bots</a>
+      <a href="/bots">Manage bots</a>
+      <a href="/logs">Activity Log</a>
+      <a href="/plugins">Plugins</a>
+    </nav>
+    <div id="bot-nav-wrap" hidden>
+      <div class="nav-bot-head"><span class="nav-eyebrow">THIS BOT</span><select id="nav-bot-switch" aria-label="Switch bot"></select><b id="nav-bot-name" hidden></b><small id="nav-bot-role"></small></div>
+      <nav id="bot-nav" aria-label="This bot"></nav>
+    </div>
+    <div class="side-note">TorikBot · multi-bot automation<button id="sign-out" class="link-button" hidden>Sign out</button></div>
+  </aside>
+  <main>
+    <header><button id="nav-menu" class="nav-menu" type="button" aria-label="Menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><div class="head-text"><div class="eyebrow" id="page-eyebrow"></div><h1 id="page-title">TorikBot</h1></div><button id="open-request" class="button" type="button" data-plugin="storage"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg>Request items</button><a id="errors-badge" class="err-badge" href="/errors" hidden title="Recent errors"></a><div id="connection" class="pill offline">● Offline</div></header>
+    <div id="palette" class="palette" hidden><div class="palette-box" role="dialog" aria-label="Quick search"><div class="palette-search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"/></svg><input id="palette-input" placeholder="Find an item, page or bot" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><ul id="palette-list"></ul><p class="palette-foot">↑ ↓ to move · Enter to open or request · Ctrl K or / anywhere</p></div></div>
+    <section class="panel" id="home" hidden>
+      <div id="home-storage" class="home-storage" data-plugin="storage">
+        <div class="section-head"><h2>Request items</h2><a class="button secondary" href="/storage">Open storage</a></div>
+        <input id="home-search" class="big-search" type="search" placeholder="What do you need from storage?" aria-label="Search storage to request an item" autocomplete="off" spellcheck="false">
+        <div id="home-results" hidden></div>
+        <div class="rq-again" data-again hidden></div>
+        <div class="rq-live" data-deliveries hidden></div>
+      </div>
+      <div id="home-summary" class="home-summary"></div>
+      <div class="section-head"><div><p class="eyebrow">CHOOSE A BOT</p><h2>Your bots</h2></div><a class="button" href="/bots">Add or manage bots</a></div>
+      <p class="muted">Pick a bot to open its page. The switch on each card logs it in or out, and it stays that way after a restart.</p>
+      <div class="login-all"><button class="button" onclick="botLoginAll(true)">Log in all</button><button class="action" onclick="botLoginAll(false)">Log out all</button><small class="muted" id="home-login-count"></small></div>
+      <div id="home-bots" class="home-grid"></div>
+    </section>
+    <dialog id="delivery-dialog" aria-labelledby="delivery-title"><form id="delivery-form">
+      <div class="rq-head"><span class="slot-art"><span class="icon-fallback" aria-hidden="true">?</span><img id="delivery-icon" alt=""></span><div><h2 id="delivery-title">Request items</h2><div id="delivery-info" class="muted"></div></div></div>
+      <label for="delivery-quantity" id="delivery-quantity-label">How many</label>
+      <div class="rq-amount"><input id="delivery-quantity" type="number" min="1" inputmode="numeric" required><select id="delivery-unit" aria-label="Count in"><option value="items">Items</option><option value="stacks">Stacks</option></select></div>
+      <div id="delivery-presets" class="rq-presets"></div>
+      <p id="delivery-total" class="muted" aria-live="polite"></p>
+      <label for="delivery-destination">Deliver to</label><select id="delivery-destination" required></select>
+      <p id="delivery-offline" class="warn" hidden></p>
+      <div class="rq-actions"><button class="action" type="button" id="delivery-cancel">Cancel</button><button class="button" type="submit">Request</button></div></form></dialog>
+    <dialog id="item-detail"><form method="dialog"><button class="action dialog-close" aria-label="Close item details">Close</button></form><h2 id="item-detail-title"></h2><p id="item-detail-id" class="muted"></p><div id="item-detail-info"></div><button id="item-detail-request" class="button">Request this item</button></dialog>
+    <nav id="storage-tabs" class="page-tabs" aria-label="Storage pages" hidden></nav>
+    <section class="scan-progress panel" id="live-scan" hidden><div class="progress-head"><strong id="scan-stage">Scan progress</strong><span id="scan-percent"></span><button id="cancel-active-task" class="action" hidden>Cancel task</button></div><progress id="scan-bar" max="100"></progress><p id="scan-detail" class="muted" aria-live="polite"></p></section>
+    <section id="overview" class="stats">
+      <article class="stat" data-plugin="storage"><span>Unique item types</span><strong id="unique">0</strong></article>
+      <article class="stat" data-plugin="storage"><span>Total indexed items</span><strong id="total">0</strong></article>
+      <article class="stat" data-plugin="storage"><span>Registered chests</span><strong id="chest-count">0</strong></article>
+      <article class="stat"><span>Bot position</span><strong id="position" class="small-value">Unknown</strong></article>
+    </section>
+    <section class="panel" id="storage" hidden>
+      <input id="search" class="big-search" type="search" placeholder="Search your storage: name, enchantment or ID" aria-label="Search your storage" autocomplete="off" spellcheck="false">
+      <div class="rq-again" data-again hidden></div>
+      <div class="rq-live" data-deliveries hidden></div>
+      <div class="control-actions storage-alerts"><button id="storage-resume" class="action" hidden>Resume automatic work</button><button id="storage-recovery" class="action" hidden>Recover Sorting</button></div>
+      <div class="inventory-toolbar"><div class="view-toggle" role="group" aria-label="Inventory view"><button id="icon-view" class="action" aria-pressed="false">Icon view</button><button id="list-view" class="action" aria-pressed="true">List view</button></div><span class="muted" id="inventory-count"></span></div>
+      <details class="storage-controls"><summary>Bot and sorting controls</summary>
+        <div class="control-actions quick-commands">
+          <button id="storage-start" class="action">Start Bot</button><button id="storage-stop" class="action danger">Stop Bot</button>
+          <button class="action" data-command="come">Come to me</button><button class="action" data-command="stop">Stop moving</button>
+          <button id="storage-sort" class="button">Sort All Drop-Offs</button><button id="storage-empty" class="action">Empty Bot Inventory</button>
+          <button id="storage-rescan" class="action">Rescan Registered Chests</button><button id="storage-cancel-all" class="action danger">Cancel All Tasks</button>
+        </div><p class="muted" id="storage-control-status" aria-live="polite"></p>
+      </details>
+      <div class="table-wrap" id="inventory-table"><table><thead><tr><th>Item</th><th>Registry ID</th><th>Total / sorted</th><th>Chests</th><th>Last observed</th><th>Action</th></tr></thead><tbody id="items"><tr><td colspan="6" class="muted">No indexed items yet. Run Discover &amp; Scan Base in Chest Manager.</td></tr></tbody></table></div>
+      <div id="inventory-grid" class="inventory-grid" hidden></div><div class="inventory-toolbar"><button id="items-prev" class="action">Previous</button><span id="items-page"></span><button id="items-next" class="action">Next</button></div>
+      <p class="muted">Totals include items waiting in Drop-Off chests or being carried. Only items already sorted into storage can be requested.</p>
+    </section>
+    <section class="panel" id="chests" hidden>
+      <div class="section-head"><div><p class="eyebrow">PHYSICAL STORAGE</p><h2>Chest Manager</h2></div>
+        <div class="scan-controls"><label for="scan-radius">Search radius</label><input id="scan-radius" type="number" min="8" max="128" step="8" value="32"><span>blocks</span><button id="scan-all" class="button secondary">Discover &amp; Scan Base</button></div>
+      </div>
+      <p class="muted scan-help">Stand near the center of your base. The bot physically walks a grid to load and inspect the chunks in the selected horizontal radius, discovers chests, trapped chests, barrels, and shulker boxes, then walks to each container and records its contents. Use the Role selector below to dedicate any discovered chest as Storage, Drop-Off, Bring-To, Destination, or Food. Only the bot's storage workflows should move items in these managed chests.</p>
+      <form id="chest-form" class="form-grid">
+        <input name="name" placeholder="Manual chest label" required>
+        <input name="x" type="number" placeholder="X" required>
+        <input name="y" type="number" placeholder="Y" required>
+        <input name="z" type="number" placeholder="Z" required>
+        <select name="role"><option value="storage">Storage</option><option value="dropoff">Drop-Off</option><option value="bringto">Bring-To</option><option value="destination">Destination</option><option value="food">Food (bot supplies)</option><option value="ignore">Ignored</option></select>
+        <button class="button">Register chest</button>
+      </form>
+      <div class="scan-controls"><input id="chest-search" placeholder="Search names, roles or coordinates…" aria-label="Search chests"><button id="scan-registered" class="button secondary">Rescan Registered Chests</button><button id="empty-bot-inventory" class="button secondary">Empty Bot Inventory</button><button id="sort-all" class="button">Sort All Drop-Off Chests</button></div>
+      <button id="resume-dropoffs" class="action" hidden>Resume automatic sorting and checks</button><p id="sort-status" class="muted" aria-live="polite"></p><p class="muted scan-help">Rename chests in an anvil before placing them. Scan to detect names. Dump, Dump 01, Drop-Off, Bring-To and Food labels assign roles for automatically managed storage chests; manual roles always take priority. Use the role selector to restore automatic assignment.</p>
+      <div class="table-wrap"><table><thead><tr><th>Minecraft name</th><th>Registered label</th><th>Coordinates</th><th>Role</th><th>Last scan</th><th>Actions</th></tr></thead><tbody id="chests-list"></tbody></table></div>
+    </section>
+    <section class="panel" id="bot-control" hidden>
+      <div class="section-head">
+        <div><p class="eyebrow">LIVE CONTROL</p><h2>Bot Control & Commands</h2></div>
+        <div class="control-actions">
+          <label class="bot-picker-label">Bot <select id="bot-picker" aria-label="Bot to control"></select></label>
+          <button id="bot-start" class="button">Start Bot</button>
+          <button id="bot-stop" class="button danger">Stop Bot</button>
+        </div>
+      </div>
+      <div class="bot-control-grid">
+        <div class="control-card">
+          <b>Connection</b>
+          <strong id="bot-control-status">Offline</strong>
+          <small id="bot-control-detail">Bot is not connected.</small><span id="bot-errors-copy"></span><details><summary>Movement diagnostics</summary><pre id="movement-diagnostics"></pre></details>
+        </div>
+        <div class="control-card">
+          <b>Manual movement test (1 second)</b>
+          <p>Stand on a safe, clear floor. Watch the bot in Minecraft; client coordinates do not prove server movement.</p>
+          <div class="quick-commands"><button class="action" onclick="testMovement('forward')">Forward</button><button class="action" onclick="testMovement('back')">Backward</button><button class="action" onclick="testMovement('left')">Left</button><button class="action" onclick="testMovement('right')">Right</button><button class="action" onclick="testMovement('jump')">Jump</button><button class="action" onclick="testMovement('sneak')">Sneak</button><button class="action" onclick="testMovement('stop')">Stop test</button></div><pre id="movement-test-result"></pre><b>Quick commands</b>
+          <div class="quick-commands">
+            <button class="action" data-command="come">Come to me</button>
+            <button class="action" data-command="stop">Stop moving</button>
+            <button class="action" data-command="status">Status</button>
+            <button class="action" data-command="scan" data-plugin="storage">Discover &amp; Scan</button>
+            <button class="action" data-command="sort" data-plugin="storage">Sort All Drop-Off Chests</button>
+          </div>
+        </div>
+      </div>
+      <div class="command-console">
+        <div class="console-head"><b>Minecraft server chat</b><div class="console-tools"><span>Commands are sent as the bot player</span><button type="button" id="clear-chat" class="action">Clear</button></div></div>
+        <div id="command-output" class="command-output" aria-live="polite">
+          <div class="console-line system">Minecraft chat console ready. Type /help or any server command; messages are sent as the bot player.</div>
+        </div>
+        <form id="command-form" class="command-form">
+          <span class="prompt">&gt;</span>
+          <input id="command-input" autocomplete="off" placeholder="Type Minecraft chat or /tpa PlayerName" maxlength="256" required>
+          <button class="button">Send</button>
+        </form>
+      </div>
+      <p class="muted control-note">Minecraft chat and slash commands are sent through the bot account to the server. Quick controls such as Come, Stop moving, Scan, and Sort remain application actions. Server permissions depend on the bot account. Stop Bot disconnects the account.</p>
+    </section>
+    <section class="panel" id="bots" hidden>
+      <div class="section-head"><div><p class="eyebrow">ACCOUNTS</p><h2>Bots</h2></div></div>
+      <p class="muted">Each bot is its own Minecraft account. The <b>storage bot</b> runs storage work (scanning, sorting, deliveries); the others can connect, chat and move. <b>Help with storage</b> makes a bot a storage helper: it shares the storage work with the storage bot.<span class="vpn-help"> Give bots different VPNs so the server sees different IPs.</span></p>
+      <div id="bots-list" class="bot-list"></div>
+      <h3>Generate new cracked account</h3>
+      <form id="gen-account" class="bot-form">
+        <p class="muted" style="grid-column:1/-1;margin:0">Makes a new offline account with a random name. On its first join it sends <code>/register password password</code>, then reconnects and logs in like any other bot. If the server refuses the account (for example an account limit), the bot stops and says why on its card.</p>
+        <label>Username<span class="gen-name"><input id="gen-username" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" placeholder="Random"><button type="button" id="gen-reroll" class="action" title="Another random name">New name</button></span></label>
+        <label>Password<input id="gen-password" type="password" autocomplete="new-password" maxlength="100" placeholder="Uses your default password"></label>
+        <label>VPN<select id="gen-vpn" class="vpn-select"></select></label>
+        <label class="inline"><input id="gen-start" type="checkbox" checked> Join now</label>
+        <div><button class="button" type="submit">Generate new cracked account</button></div>
+      </form>
+      <details class="login-box gen-defaults"><summary>Default password and register settings <span id="gen-default-state" class="plugin-state">No default password</span></summary>
+        <form id="gen-defaults" class="bot-form">
+          <label>Default password<input id="gen-default-password" type="password" autocomplete="new-password" maxlength="100" placeholder="Type to set or replace"></label>
+          <label>Register message<input id="gen-register-command" maxlength="200" placeholder="/register {password} {password}"></label>
+          <label>Login message<input id="gen-login-command" maxlength="200" placeholder="/login {password}"></label>
+          <label>Login button text<input id="gen-login-button" maxlength="64" placeholder="login"></label>
+          <div class="login-actions"><button class="button" type="submit">Save</button><button type="button" id="gen-clear-password" class="action danger" hidden>Clear default password</button></div>
+        </form>
+      </details>
+      <h3>Add a bot</h3>
+      <form id="bot-add" class="bot-form">
+        <label>Name<input id="bot-add-name" required maxlength="32" placeholder="Alt 1"></label>
+        <label>Minecraft account<input id="bot-add-username" required maxlength="64" placeholder="Microsoft email or username"></label>
+        <label>Login<select id="bot-add-auth"><option value="microsoft">Microsoft</option><option value="offline">Offline (cracked servers)</option></select></label>
+        <label>VPN<select id="bot-add-vpn" class="vpn-select"></select></label>
+        <label id="bot-add-password-label" hidden>Login password (optional)<input id="bot-add-password" type="password" autocomplete="new-password" maxlength="100" placeholder="For the server's login screen"></label>
+        <label class="inline"><input id="bot-add-start" type="checkbox" checked> Start now</label>
+        <div><button class="button" type="submit">Add bot</button></div>
+      </form>
+      <h3>Joining and leaving</h3>
+      <form id="bot-stagger" class="bot-form">
+        <p class="muted" style="grid-column:1/-1;margin:0">Bots join on startup and leave on restart one at a time, with a random gap so they don't all appear or vanish together.</p>
+        <label>Shortest gap (seconds)<input id="stagger-min" type="number" min="0" max="120" step="any"></label>
+        <label>Longest gap (seconds)<input id="stagger-max" type="number" min="0" max="120" step="any"></label>
+        <div><button class="button" type="submit">Save</button></div>
+      </form>
+      <div class="section-head vpn-head"><div><h3>VPNs</h3></div><button id="vpn-refresh" class="action">Check IPs</button></div>
+      <div id="vpn-list" class="vpn-list"></div>
+      <p class="muted vpn-help">Add Windscribe VPNs, set bots per VPN and the server address in <a href="/vpn" style="color:#9fdcb0">Settings → VPN</a>. By hand: put a WireGuard <code>.conf</code> or OpenVPN <code>.ovpn</code> profile in its own folder under <code>vpn/</code> on the server and run <code>./vpn/apply.sh</code>. Step by step: <code>vpn/README.md</code>.</p>
+      <p class="muted vpn-help">Pick <b>Any available VPN (auto)</b> for a bot to let it choose a VPN itself. Bots are spread over the VPNs, and a VPN that won't connect, or leaves the bot stuck on "logged in" for 45 seconds, is skipped for that bot for 10 minutes while it switches to another.</p>
+    </section>
+    <section class="panel" id="tasks" hidden><div class="section-head"><div><p class="eyebrow">AUTOMATION</p><h2>Task Queue</h2></div><button id="cancel-all-tasks" class="action danger">Cancel All Tasks</button></div><p id="queue-status" class="muted" aria-live="polite"></p><div id="recovery-panel" data-plugin="storage" hidden><p class="muted">A previous transfer could not be verified. For sorting, Recover Sorting rechecks the affected chests and the bot inventory before unloading. If items cannot be located or the cursor cannot be verified, inspect manually before clearing the hold.</p><button id="auto-recovery" class="button secondary">Recover Sorting</button><button id="view-recovery" class="action">View recovery details</button><pre id="recovery-details" hidden></pre><button id="clear-recovery" class="action">Confirm reconciliation &amp; clear hold</button></div><p id="task-food-status" class="muted" aria-live="polite"></p><div id="tasks-list" class="task-list"></div></section>
+    <section class="panel" id="errors" hidden><div class="section-head"><div><p class="eyebrow">SYSTEM</p><h2>Errors</h2></div><div class="err-actions"><button id="errors-copy" class="button" type="button">Copy shown</button><button id="errors-clear" class="button secondary" type="button">Clear shown</button></div></div>
+      <p class="muted">Recent errors and warnings since the last restart (newest first). Pick a bot or a plugin to see and copy only those. Copy shown copies exactly what the list shows.</p>
+      <div class="err-filters"><label>Bot<select id="errors-bot"></select></label><label>Plugin<select id="errors-plugin"></select></label><label>Show<select id="errors-level"><option value="">Errors and warnings</option><option value="error">Errors only</option></select></label><label>Search<input id="errors-search" type="search" placeholder="Filter text"></label></div>
+      <div id="errors-new" class="err-new" hidden><button type="button" class="button secondary" id="errors-show-new">New errors: show them</button></div>
+      <div id="errors-list" class="logs"></div></section>
+    <section class="panel" id="logs" hidden><div class="section-head"><div><p class="eyebrow">SYSTEM EVENTS</p><h2>Activity Log</h2></div></div><div id="logs-list" class="logs"></div></section>
+    <section class="panel" id="settings" hidden>
+      <div class="section-head"><div><p class="eyebrow">BOT CONFIGURATION</p><h2>Settings</h2></div></div>
+      <div data-plugin="storage">
+      <h3>Automatic eating</h3>
+      <p id="food-status" class="muted" aria-live="polite">Loading hunger status…</p>
+      <form id="food-settings" class="food-form">
+        <label><input id="food-enabled" type="checkbox"> Enable automatic eating</label>
+        <label for="food-threshold">Eat when hunger is at or below (out of 20)</label>
+        <input id="food-threshold" type="number" min="1" max="19" required>
+        <label for="food-exclusions">Excluded foods — one item ID or name per line</label>
+        <textarea id="food-exclusions" rows="5" placeholder="golden_apple&#10;enchanted_golden_apple"></textarea>
+        <label><input id="food-use-storage" type="checkbox"> Also allow food withdrawal from indexed general Storage chests</label>
+        <p class="muted">Food chests are always preferred. Assign a chest the Food role in Chest Manager or name it Food / Bot Food in Minecraft and scan it. The bot pauses at safe checkpoints, obtains food, and resumes. If no allowed food is available, supply food or disable auto-eat temporarily.</p>
+        <div><button class="button" type="submit">Save food settings</button></div>
+      </form>
+      </div>
+      <p class="muted" data-plugin-off="storage">Automatic eating is part of the Storage plugin. Turn it on in Plugins.</p>
+    </section>
+    <section class="panel" id="plugins" hidden>
+      <div class="section-head"><div><p class="eyebrow">EXTENSIONS</p><h2>Plugins</h2></div><button id="restart-app" class="button" hidden>Restart to apply</button></div>
+      <p id="plugins-note" class="muted" aria-live="polite">Turning a plugin on or off takes effect after TorikBot restarts. Its data is kept while it is off.</p>
+      <div id="plugins-list" class="plugin-list"></div>
+      <h3>Install or update a plugin</h3>
+      <form id="plugin-upload" class="plugin-upload">
+        <p class="muted">Pick a plugin zip, like <code>plugins-inventory-drop.zip</code>. A plugin with the same name is replaced; its saved data is kept. It loads when you restart.</p>
+        <div class="upload-row"><input id="plugin-zip" type="file" accept=".zip,application/zip"><button id="plugin-upload-btn" class="button" type="submit">Upload</button></div>
+        <p id="plugin-upload-note" class="muted" aria-live="polite"></p>
+      </form>
+      <h3>Update TorikBot core</h3>
+      <form id="core-upload" class="plugin-upload">
+        <p id="core-current" class="muted"></p>
+        <p id="core-last" hidden></p>
+        <p class="muted">Pick a <code>core.zip</code>. It is checked now and installed when you restart. The current core is backed up first, and if the new one fails to start, the old one is put back by itself.</p>
+        <div class="upload-row"><input id="core-zip" type="file" accept=".zip,application/zip"><button id="core-upload-btn" class="button" type="submit">Upload core</button></div>
+        <div id="core-staged" class="core-staged" hidden></div>
+        <p id="core-note" class="muted" aria-live="polite"></p>
+        <button id="core-rollback" class="link-button" type="button" hidden>Go back to the previous core</button>
+      </form>
+    </section>
+    <footer data-plugin="storage">Inventory counts reflect the latest successful chest scans. Rescan after manually moving items.</footer>
+  </main>
+  <div id="toast" class="toast"></div>
+  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/settings-vpn.js?v=3"></script><script src="/js/app.js?v=39"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=1"></script>
+</body></html>

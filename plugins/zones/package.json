@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-zones",
+  "version": "0.1.2",
+  "private": true,
+  "description": "Keep-out zones: every bot's walking avoids these boxes (each farm's corners and any added by hand); farm bots may enter their farm.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test test/zones.test.js" }
+}

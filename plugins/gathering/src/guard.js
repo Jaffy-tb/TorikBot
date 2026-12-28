@@ -1,0 +1,84 @@
+// Watching over a bot while it works: lava, fire, drowning, creepers, damage from mobs, being
+// stuck. One clock serves all bots; for a bot with nothing wrong a round is a few comparisons.
+const { ask, between } = require("./util");
+const { heldByOther } = require("./hold");
+
+const EVERY_MS = 250;
+const watched = new Set();
+let clock = null;
+function watch(guard) {
+  watched.add(guard);
+  if (!clock) { clock = setInterval(() => { for (const g of watched) { try { g.round(); } catch {} } }, EVERY_MS); clock.unref?.(); }
+  return () => { watched.delete(guard); if (!watched.size && clock) { clearInterval(clock); clock = null; } };
+}
+
+function createGuard({ bot, id, cfg, terrain, foes, others, signal, progress, situation }) {
+  const losses = [];             // { at, hp } of the last seconds
+  let health = bot.health ?? 20, threatened = false, burnSeen = 0;
+  const muted = new Map();       // danger -> not reported again before this time
+  let anchor = null, anchorAt = 0, water = null, waterAt = 0;
+  const now = () => Date.now();
+  const onFire = () => !!((bot.entity?.metadata?.[0] ?? 0) & 1);
+
+  function danger() {
+    const e = bot.entity;
+    const feet = terrain.at(e.position), wet = e.isInWater || terrain.isWater(feet);
+    if (e.isInLava || terrain.isLava(feet)) return "lava";
+    if (onFire() && !wet) {
+      const hot = [0, 1, -0.4].some(y => /^(fire|soul_fire|lava|magma_block|campfire|soul_campfire)$/.test(terrain.at(e.position.offset(0, y, 0))?.name || ""));
+      if (hot) return "fire";
+      if ((bot.health ?? 20) <= 10) {   // healthier than that: it goes out by itself
+        if (now() - burnSeen >= 8000) { burnSeen = now(); return "burning"; }
+      }
+    }
+    if ((bot.oxygenLevel ?? 20) <= 14 && terrain.isWater(terrain.at(e.position.offset(0, 1.6, 0)))) return "drowning";
+    if (situation().fighting || !situation().atWork) return null;
+    if (foes.within(5).some(f => f.name === "creeper")) return "creeper";
+    const t = now();
+    while (losses.length && t - losses[0].at > 3000) losses.shift();
+    const lost = losses.reduce((n, l) => n + l.hp, 0);
+    if (lost < 4) { threatened = false; return null; }
+    if (!threatened && foes.within(6).length) { threatened = true; return "mobs"; }
+    return null;
+  }
+
+  function stuck() {
+    const s = situation(), p = bot.entity.position, t = now();
+    if (cfg.stuckWatch === false || !s.judged) { anchor = water = null; return null; }
+    const active = progress();
+    if (!anchor || between(p, anchor) >= 2 || active > anchorAt || s.searching) { anchor = p.clone(); anchorAt = t; }
+    const wet = bot.entity.isInWater || terrain.isWater(terrain.at(p));
+    if (!wet) water = null;
+    else if (!water || between(p, water) >= 4 || active > waterAt) { water = p.clone(); waterAt = t; }
+    if (water && t - waterAt > 20000) return "in the water";
+    if (t - anchorAt > 90000) return "in one place";
+    return null;
+  }
+
+  const guard = {
+    danger: null,
+    // Nothing helps against this one right now: get on with the work for a while.
+    mute: (kind, ms) => muted.set(kind, now() + ms),
+    round() {
+      if (!bot.entity?.position) return;
+      const hp = bot.health ?? 20;
+      if (hp < health) losses.push({ at: now(), hp: health - hp });
+      health = hp;
+      // Whoever holds the bot also looks after its safety.
+      if (heldByOther(bot)) { anchor = water = null; guard.danger = null; signal("held", "Combat & safety has the bot"); return; }
+      let d = cfg.avoidDanger ? danger() : null;
+      if (d && muted.get(d) > now()) d = null;
+      guard.danger = d;
+      if (d && (d === "lava" || d === "fire" || d === "burning" || d === "drowning" || situation().atWork)) { signal("danger", d); return; }
+      const c = others.combat();
+      if (c && (ask(() => c.isFighting?.(id), false) || ask(() => c.isEscaping?.(id), false))) { anchor = water = null; signal("yield", "Combat & safety has the bot"); return; }
+      if (situation().atWork && hp < cfg.healthThreshold) { signal("health", `health ${Math.round(hp)}`); return; }
+      const where = stuck();
+      if (where) { anchor = water = null; signal("stuck", where); }
+    },
+    settle() { losses.length = 0; anchor = water = null; }
+  };
+  guard.stop = watch(guard);
+  return guard;
+}
+module.exports = { createGuard, _watched: watched };

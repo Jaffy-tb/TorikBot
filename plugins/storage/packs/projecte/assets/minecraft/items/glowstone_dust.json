@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/glowstone_dust"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/low"}},{"when":"2","model":{"type":"model","model":"item/projecte/medium"}},{"when":"3","model":{"type":"model","model":"item/projecte/high"}}]}}

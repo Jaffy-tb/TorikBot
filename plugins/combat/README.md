@@ -1,0 +1,63 @@
+# Combat & safety (TorikBot plugin)
+
+Utility → Combat & safety. What each bot does about mobs, players and danger. Every option is
+per bot and is saved under the settings key `combat_bots`.
+
+| Feature | In short | At first |
+|---|---|---|
+| Kill Aura | Hits mobs in reach as fast as the weapon recharges, with the best weapon it carries. Defend also walks up to hostile mobs. | off |
+| Player escape | Runs a command when a player who isn't trusted comes close. | off |
+| Auto Totem, Auto Armor | Keeps a totem in the off hand; wears the best armor it carries. | off |
+| NoFall, Flight | No fall damage (packet or water bucket); hover and fly in a straight line. | off |
+| Hide when traced | Waits at spawn after a chat text you set (such as a "someone is following you" warning), never using /home meanwhile. | on, once a chat text is set |
+| Run away at home | Near home a bot leaves when it is hurt or a listed mob comes for it, heals, and comes back. Bots share where they see listed mobs. | on |
+| After a death | Goes home, picks up its items, uses a finished kit (Kits plugin) or gear from storage. | on |
+| Safe at home | Pauses Kill Aura, Defend, Player escape, NoFall and Flight near home. | on |
+
+Kill Aura never hits villagers, golems, allays, happy ghasts, tamed or saddled animals, the
+program's own bots, trusted players, or a mob with a name on the "never hit" list. When one of
+those stands next to the target, a sword is swung before it is fully charged, so the blow
+doesn't sweep.
+
+## For other plugins
+
+`globalThis.TorikBotShared.combat`:
+
+- `isFighting(id)`, `isEscaping(id)`, `isFlying(id)`, `isNearHome(id)`, `isHiding(id)`,
+  `isFleeing(id)`, `isRegearing(id)`, `regearOn(id)`: true or false.
+- `setOverride(id, owner, options)` and `clearOverride(id, owner)`: force options for a while,
+  also near home. With several owners, the one that came last decides. Besides Kill Aura's own
+  options: `auraOnly` (only these mob ids, never players), `auraNoSweep`, `auraYRange` (blocks
+  above or below the bot), `auraWeapon: "sword"`.
+- `stats(id)`, `forced(id)`, `hiding(id)`: what the page shows.
+- `nameOf(bot, entity)`: the plain text of a name tag.
+- `takeFinishedSword(id, { better, walk, say, check })`: one loose sword out of the finished
+  kits chest, when `better({ sharp, xp, tier })` says yes.
+
+While the bot hides, runs away or gets its gear, `bot.torikHold` is a promise that ends when its
+jobs may go on. Its other calls wait meanwhile: walks, digs, chests, teleports. A plugin's
+ongoing job (`TorikBotShared.jobs`, with `pause` and `resume`) is paused and gets
+`resume(id, { back })`, where `back` is the Vec3 where the bot was, if known.
+
+## Routes (under /api)
+
+`GET /combat` · `PUT /combat/:id/config` · `POST /combat/:id/home-here` ·
+`POST /combat/:id/gear-up` · `POST /combat/:id/fly` · `GET /combat/:id/armor`
+
+## How it keeps the load low
+
+A bot with nothing switched on has no work on the game tick. Otherwise each feature says when it
+wants its next turn. All of a bot's creatures are looked through at most twice a second, and
+only the close ones are kept in between. What a mob is, its name and its owner are read once and
+again when the server sends something new. Options are worked out again only when they, the home
+zone or an override change. Movement packets are touched only while NoFall is on.
+
+## Files
+
+`index.js` page, routes and shared functions · `src/guard.js` one bot's connection and its tick ·
+`src/hold.js` making jobs wait · `src/jobs.js` pausing them · `src/aura.js`, `escape.js`,
+`wearing.js`, `falls.js`, `flight.js`, `hide.js`, `flee.js`, `gear.js` + `kitbox.js` one feature
+each · `src/fields.js` all options with their limits · `src/saved.js` what is stored.
+
+Tests: `npm test`, with core next to `plugins/` or `TORIKBOT_CORE` set. They run on a pretend
+server with its own clock (`test/rig.js`). All names and coordinates in them are made up.

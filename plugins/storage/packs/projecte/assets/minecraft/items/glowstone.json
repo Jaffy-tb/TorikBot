@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/glowstone"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/collectors/top_1"}},{"when":"2","model":{"type":"model","model":"item/projecte/collectors/top_2"}},{"when":"3","model":{"type":"model","model":"item/projecte/collectors/top_3"}}]}}

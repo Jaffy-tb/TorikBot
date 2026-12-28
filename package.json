@@ -1,0 +1,15 @@
+{
+  "name": "torikbot",
+  "version": "1.0.1",
+  "private": true,
+  "workspaces": [
+    "core",
+    "plugins/*"
+  ],
+  "scripts": {
+    "start": "node core/src/server.js",
+    "dev": "node --watch core/src/server.js",
+    "test": "npm test --workspaces --if-present"
+  },
+  "license": "GPL-3.0-only"
+}

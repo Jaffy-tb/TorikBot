@@ -1,0 +1,35 @@
+// Getting to ore quickly, and away from places where there is nothing to get.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { Vec3 } = require("vec3");
+const { createWorld } = require("./support/server");
+const { loadPlugin, until } = require("./support/plugin");
+const T = { timeout: 90000 }, PICK = [[36, "diamond_pickaxe"]];
+const run = async (world, cfg) => { const w = await createWorld(world), p = loadPlugin({ jobs: { 1: cfg }, running: { 1: true } }); p.join(w.bot); return { w, p, end: async () => { await p.close(); w.close(); } }; };
+
+test("goes straight down to ore below, never onto lava or into a cave", T, async () => {
+  const { w, end } = await run({ items: PICK, build: ({ fill, set }) => { set(9, 43, 8, "diamond_ore"); fill([6, 50, 6], [10, 53, 10], "air"); fill([6, 49, 6], [10, 49, 10], "lava"); } }, { resources: ["diamond"], homeCommand: "/home", dropUnwanted: "off" });
+  let low = 20, hot = false, fastest = 0; const t = setInterval(() => { low = Math.min(low, w.bot.health); hot ||= w.bot.entity.isInLava; fastest = Math.min(fastest, w.bot.entity.velocity.y); }, 50);
+  await until(() => w.log.broken.includes("diamond_ore"), 70000, "the ore"); clearInterval(t);
+  assert.equal(hot, false); assert.equal(low, 20); assert.ok(fastest > -0.75, `fell no more than three blocks (${fastest})`); await end();
+});
+test("takes stairs when it may have to walk back up", T, async () => {
+  const { w, p, end } = await run({ items: PICK, build: ({ set }) => set(24, 57, 8, "diamond_ore") }, { resources: ["diamond"], homeMethod: "walk", dropUnwanted: "off" });
+  await until(() => w.log.broken.includes("diamond_ore"), 40000, "the ore");
+  await p.call("POST", "/gathering/1/stop");
+  const walk = new w.Movements(w.bot); walk.canDig = false; walk.scafoldingBlocks = []; w.bot.pathfinder.setMovements(walk);
+  await w.bot.pathfinder.goto(new w.goals.GoalNear(8, 65, 8, 1)); await end();
+});
+test("a tunnel stops short of lava and of a drop", T, async () => {
+  const { w, end } = await run({ spawn: new Vec3(8, 50, 8), items: PICK, build: ({ fill, set }) => { fill([8, 50, 8], [8, 51, 8], "air"); set(24, 51, 8, "diamond_ore"); fill([12, 50, 7], [13, 51, 9], "lava"); fill([18, 49, 4], [19, 56, 12], "air"); } }, { resources: ["diamond"], homeCommand: "/home", dropUnwanted: "off" });
+  let hot = false, fastest = 0; const t = setInterval(() => { hot ||= w.bot.entity.isInLava; fastest = Math.min(fastest, w.bot.entity.velocity.y); }, 50);
+  await until(() => w.log.broken.includes("diamond_ore"), 80000, "the ore"); clearInterval(t); assert.equal(hot, false); assert.ok(fastest > -0.75, `no deep fall (${fastest})`); await end();
+});
+test("a big vein comes before a lone block that is a little closer", T, async () => {
+  const { w, end } = await run({ spawn: new Vec3(8, 50, 8), items: PICK, build: ({ fill, set }) => { fill([8, 50, 8], [8, 51, 8], "air"); set(16, 50, 8, "diamond_ore"); fill([-4, 50, 8], [-3, 51, 9], "deepslate_diamond_ore"); } }, { resources: ["diamond"], homeCommand: "/home", dropUnwanted: "off" });
+  await until(() => w.log.broken.some(n => /diamond/.test(n)), 40000); assert.ok(w.log.broken.includes("deepslate_diamond_ore")); await end();
+});
+test("leaves a place without trees within a minute or two, and doesn't teleport all the time", { timeout: 130000 }, async () => {
+  const at = []; const { w, end } = await run({ size: 7, rtp: () => { at.push(Date.now()); return at.length % 2 ? new Vec3(50, 65, 50) : new Vec3(-50, 65, -50); } }, { resources: ["wood"], where: "rtp", teleportWaitSeconds: 0 });
+  await until(() => at.length >= 2, 120000, "moving on"); assert.ok(at[1] - at[0] >= 60000); await end();
+});

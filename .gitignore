@@ -1,0 +1,8 @@
+node_modules
+.env
+data/
+vpn/*
+!vpn/setup.sh
+!vpn/README.md
+!vpn/_example-*
+docker-compose.vpn.yml

@@ -1,0 +1,398 @@
+// rc.108: the physics tick asks for the column under the bot, not a whole block (tick-check.js);
+// that has to be in place before Mineflayer loads its physics plugin, so it comes first.
+require("./tick-check").install();
+const mineflayer = require("mineflayer");
+// rc.83: physics asked minecraft-data for the version's data 20 times a second per bot.
+require("./mcdata-memo").install();
+require("./fast-splitter").install();   // rc.94: packet splitting without a thrown Error per read
+// rc.86: chunk sections remember which block states are fluids (fluid-memo.js).
+require("./fluid-memo").install();
+// rc.107: chunk light read from packets as bytes (light-buffers.js) and a column's light unpacked
+// when something first uses it (lazy-light.js).
+require("./light-buffers").install();
+require("./lazy-light").install();
+// rc.84: route planning paced and shared between bots, blocks read once per search slice.
+require("./path-budget").install();
+const { pathfinder, Movements, goals } = require("mineflayer-pathfinder");
+const settings = require("../config/settings");
+const { log } = require("../utils/logger");
+const { EventEmitter } = require("events");
+
+const vpn = require("./vpn");
+const serverAddress = require("./server-address");
+const { lazyTablist } = require("./lazy-tablist");
+const CHAT_HISTORY_LIMIT = 250;
+
+// One Minecraft account = one session. account: { id, name, username, auth, vpn }.
+// Server address and version are shared by every bot (Settings → General; MC_VERSION in .env).
+function createSession(account) {
+const events = new EventEmitter();
+let bot = null;
+let enabled = false;
+let reconnectTimer = null;
+const chatHistory = [];
+let lastChatFingerprint = null;
+let lastChatAt = 0;
+let state = { id: account.id, name: account.name, status: "offline", enabled: false, username: account.username, vpn: account.vpn || null, vpnActive: null, authCode: null, position: null, health: null, food: null, dimension: null, error: null };
+const label = `[${account.name}] `;
+// The saved login password never reaches the log or the chat history.
+const redact = text => require("./auto-login").redactor(account.loginPassword)(text);
+const redactDetails = d => { if (!d || !account.loginPassword) return d; try { return JSON.parse(redact(JSON.stringify(d))); } catch { return d; } };
+const slog = (level, message, details) => log(level, redact(label + message), redactDetails(details));
+
+function snapshot() {
+  state.enabled = enabled;
+  if (bot && bot.entity?.position) {
+    state.position = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
+    const p = bot.entity.position;
+    const below = bot.blockAt(p.offset(0,-0.1,0));
+    state.movement = {serverCorrection: bot.storageCorrection || null, velocityY: bot.entity.velocity?.y, onGround: bot.entity.onGround, physicsEnabled: bot.physicsEnabled, floor: below?.name || null, moving: bot.pathfinder?.isMoving?.(), minY: settings.storageMinY, version: bot.version};
+    Object.assign(state.movement,{packets:bot.storagePackets,lastTest:bot.storageLastTest, floorShapes:below?.shapes, floorBoundingBox:below?.boundingBox, velocity:bot.entity.velocity, flying:bot.entity.flying ?? null, gameMode:bot.game?.gameMode, manualTest:require('./movement-test').busy(bot), dependencies:Object.fromEntries(['mineflayer','mineflayer-pathfinder','minecraft-protocol','prismarine-physics'].map(n=>{try{return [n,require(n+'/package.json').version]}catch{return [n,'unknown']}}))});
+    state.health = bot.health;
+    state.food = bot.food;
+    state.dimension = bot.game?.dimension || null;
+  }
+  return { ...state };
+}
+function emitState() { events.emit("state", snapshot()); }
+
+function recordChat(text, kind = "server", sender = null, position = null) {
+  const message = redact(String(text ?? "").trim());
+  if (!message) return null;
+  // Mineflayer exposes both parsed chat and formatted message events on some versions.
+  // Suppress exact duplicates arriving in the same short event burst.
+  const fingerprint = `${kind}|${sender || ""}|${message}`;
+  const now = Date.now();
+  if (fingerprint === lastChatFingerprint && now - lastChatAt < 250) return null;
+  lastChatFingerprint = fingerprint;
+  lastChatAt = now;
+  const entry = {
+    id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date(now).toISOString(),
+    text: message,
+    kind,
+    sender: sender || null,
+    position: position == null ? null : String(position)
+  };
+  chatHistory.push(entry);
+  if (chatHistory.length > CHAT_HISTORY_LIMIT) chatHistory.splice(0, chatHistory.length - CHAT_HISTORY_LIMIT);
+  events.emit("chat", entry);
+  return entry;
+}
+
+function sendChat(messageText) {
+  const message = String(messageText ?? "");
+  if (!message.trim()) throw new Error("Enter a Minecraft chat message or command.");
+  if (/[\r\n\u0000-\u001f\u007f]/.test(message)) throw new Error("Minecraft chat messages must be a single line without control characters.");
+  if (Array.from(message).length > 256) throw new Error("Minecraft chat messages are limited to 256 characters.");
+  if (!bot || !bot._client || bot._client.ended) throw new Error("Bot is not connected to the Minecraft server.");
+  // rc.98: refused with the reason (chat-guard.js), so the page says why nothing was sent.
+  require("./chat-guard").assertAllowed(message, slog, bot);
+  bot.torikManualChat = true;   // typed by a person: Combat & safety holds back only the jobs' commands
+  try { bot.chat(message); } finally { bot.torikManualChat = false; }
+  const entry = recordChat(message, "outgoing", bot.username, "outgoing");
+  slog("info", "Minecraft chat sent from web console", { length: Array.from(message).length, command: message.startsWith("/") });
+  return entry;
+}
+
+function getChatHistory() { return chatHistory.slice(); }
+function clearChatHistory() { chatHistory.splice(0, chatHistory.length); events.emit("chat-cleared"); }
+
+// rc.65: a connection never belongs to the task that happened to start it (a reconnect after a
+// session reset inside a task), so the new bot's events don't run as that task.
+function connect() { return require("../tasks/context").detach(connectNow); }
+function connectNow() {
+  if (!enabled || bot) return;
+  if (!account.username) {
+    state.status = "needs_configuration";
+    state.error = "Set the Minecraft username for this bot on the Bots page.";
+    emitState();
+    return;
+  }
+  const target = serverAddress.get();
+  if (!target.host) {
+    state.status = "needs_configuration";
+    state.error = "No Minecraft server is set. Enter its address in Settings → General.";
+    emitState();
+    return;
+  }
+  // "auto": any available VPN, spread over the bots, skipping ones that just failed.
+  const auto = account.vpn === vpn.AUTO;
+  const route = auto ? vpn.pick(account.id) : account.vpn ? vpn.find(account.vpn) : null;
+  if (auto && !route && vpn.full(account.id)) {
+    // Bots per VPN: every VPN has its preferred number of bots and overflow is off.
+    state.status = "waiting_for_vpn";
+    state.error = `Every VPN already has ${vpn.getPolicy().perVpn} bot(s). Waiting for a free place (or allow overflow in Settings → VPN).`;
+    emitState();
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 30000);
+    reconnectTimer.unref?.();
+    return;
+  }
+  if (account.vpn && !route) {
+    state.status = "needs_configuration";
+    state.error = auto ? "This bot is set to use any available VPN, but no VPN is set up. Add one in Settings → VPN, or pick None on the Bots page."
+      : `VPN "${account.vpn}" is not set up. Add it in Settings → VPN, or pick another VPN on the Bots page.`;
+    emitState();
+    return;
+  }
+  state.vpnActive = route ? route.name : null;
+  vpn.use(account.id, state.vpnActive);
+  if (auto) slog("info", `Connecting through VPN ${route.name} (any available VPN)`);
+  state.status = "connecting"; state.error = null; state.authCode = null; emitState();
+  const options = {
+    host: target.host, port: target.port, username: account.username,
+    auth: account.auth || "microsoft", profilesFolder: settings.authFolder, version: settings.version === "auto" ? false : settings.version,
+    hideErrors: false,
+    // rc.106: the tab list is parsed only when something reads it (lazy-tablist.js), not on every update.
+    plugins: { tablist: lazyTablist },
+    // Microsoft device sign-in: show the code on the dashboard instead of only in the container log.
+    onMsaCode: data => { state.authCode = { code: data.user_code, url: data.verification_uri, expiresAt: Date.now() + (data.expires_in || 900) * 1000 }; state.status = "awaiting_sign_in"; slog("warn", `Microsoft sign-in needed: open ${data.verification_uri} and enter ${data.user_code}`); emitState(); }
+  };
+  // Through a VPN, the game connection is tunnelled via that VPN's Gluetun proxy.
+  if (route) options.connect = vpn.connector(route, target.host, target.port);
+  bot = mineflayer.createBot(options);
+  const session = bot;
+  // Every "end" cleanup (core and plugins) runs from one listener: no MaxListeners warning.
+  require("./end-hub").install(bot, slog);
+  // Bot speed (Settings → General): pacing, setback and ghost-block signals for this bot.
+  require("./speed").install(bot, account.id);
+  // rc.82: bot.time follows the server's clock (26.1 sends the day clock only when it changes,
+  // and Mineflayer's own count fell behind whenever physics ticks were dropped).
+  require("./game-time").install(bot, slog);
+  // rc.83: blockAt skips Mineflayer's painting lookup (never filled on 26.1) for every block.
+  require("./fast-blocks").install(bot);
+  // rc.105: each bot's own physics tick reads light blocks instead of whole ones (lite-physics.js).
+  require("./lite-physics").install(bot);
+  // rc.94: one socket write per bot per moment instead of one per packet (write-batch.js).
+  require("./write-batch").install(bot);
+  // rc.98: no message a bot sends may carry coordinates, whichever plugin, page or route it comes from (chat-guard.js).
+  require("./chat-guard").install(bot, { log: slog });
+  // rc.88: entities the server no longer sends are dropped every 30 s (entity-sweep.js).
+  require("./entity-sweep").install(bot, slog);
+  // Every chest it opens and closes (title + contents) for plugins that keep live counts.
+  require("../shared/containers").install(bot, account.id);
+  // Digging with an enchanted tool or helmet (Mineflayer's own dig time crashes on 26.1 items).
+  bot.once("inject_allowed", () => require("../shared/enchants").fix(session));
+  // Enchantment numbers -> names for custom items (red matter gear's built-in enchantments).
+  { const ci = require("../shared/custom-items"); const set = () => { try { ci.setRegistry(bot.registry); } catch {} }; set(); bot.once("login", set); bot.once("spawn", set); }
+  // Plugins hook into every new connection (see bots.js onConnect).
+  events.emit("connected", bot);
+  bot.loadPlugin(pathfinder);
+  // rc.104: the pathfinder keeps its route when a block beside it only opens up, or when it digs a block the route planned to dig (route-resets.js).
+  require("./route-resets").install(bot);
+  require("./movement-test").install(bot);
+  // Offline-mode servers with an authentication step: "online" (and so tasks) waits
+  // for BOTH the world spawn and the server's login confirmation, whichever comes last.
+  // Both flags belong to this connection only; a reconnect starts from scratch.
+  let spawned = false, authenticated = false, loggedIn = false, stuckTimer = null, nextDelay = 15000;
+  // rc.69: a connection that never logs in and never ends (Microsoft auth failed before any
+  // socket opened: "Failed to obtain profile data", 2026-12-19, one bot sat on "connecting" for
+  // 20 min) gets dropped and a new one started.
+  const connectWatch = setTimeout(() => {
+    if (bot !== session || loggedIn || state.status === "awaiting_sign_in") return;
+    slog("warn", `No login within 120s (${state.error || "no answer"}); starting a new connection`);
+    try { session.end("No login within 120s"); } catch { try { session._client?.end?.(); } catch {} }
+    const force = setTimeout(() => {
+      if (bot !== session) return; // the end handler already ran and reconnects
+      vpn.use(account.id, null); state.vpnActive = null; state.status = "offline"; bot = null; emitState();
+      if (enabled) { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connect, 15000); reconnectTimer.unref?.(); }
+    }, 5000);
+    force.unref?.();
+  }, 120000);
+  connectWatch.unref?.();
+  const goOnline = () => {
+    if (bot !== session || !spawned || !authenticated || state.status === "navigation_error") return;
+    state.status = "online"; state.error = null; emitState();
+  };
+  // relog: a new account just registered (or the server refused it); this connection
+  // ends on purpose, so it is not a VPN failure.
+  let relog = false;
+  const autoLogin = require("./auto-login");
+  const login = autoLogin.install(bot, account, slog, {
+    onAuthenticated: () => { authenticated = true; if (account.needsRegister) { account.needsRegister = false; events.emit("registered"); } goOnline(); },
+    onAlreadyRegistered: () => { account.needsRegister = false; events.emit("registered"); },
+    onRegistered: () => {
+      if (bot !== session) return;
+      account.needsRegister = false; events.emit("registered");
+      notice("New account registered. Reconnecting to log in.", "info");
+      relog = true; nextDelay = 5000;
+      setTimeout(() => { if (bot === session) { try { session.end("Registered; reconnecting to log in"); } catch { try { session._client?.end?.(); } catch {} } } }, 1500).unref?.();
+    },
+    onFailed: (kind, text) => {
+      if (bot !== session) return;
+      if (kind === "limit") { refuseAccount(session, text); return; }
+      state.error = kind === "register" ? "The server refused the registration (see the bot's chat). Change the password on the Bots page, then log in again." : "The server says the login password is wrong. Fix it on the Bots page.";
+      emitState();
+    },
+    onTimeout: () => { if (bot === session) { state.error = "No login confirmation from the server yet. Tasks stay paused; check the bot's chat."; emitState(); } }
+  });
+  authenticated = !login; // no saved password: nothing to wait for
+  bot.on("forcedMove", () => { if(bot===session&&bot?.entity) { const {x,y,z}=bot.entity.position; bot.storageCorrection={x,y,z,at:Date.now()}; } });
+  bot.once("login", () => {
+    if(bot!==session)return; loggedIn = true; state.status = "logged_in"; state.authCode = null; slog("info", "Minecraft login successful" + (route ? ` (through VPN ${route.name})` : "")); emitState();
+    // Stuck on "logged in" (no world spawn): drop the connection and, on "any available
+    // VPN", come back through a different VPN.
+    const wait = vpn.stuckSeconds();
+    stuckTimer = setTimeout(() => {
+      if (bot !== session || spawned) return;
+      if (auto && route) vpn.markFailed(account.id, route.name);
+      const msg = `Stuck on "logged in" for ${wait}s${route ? ` through VPN ${route.name}` : ""}; ${auto && route ? "switching to another VPN" : "reconnecting"}`;
+      slog("warn", msg); notice(msg, "info");
+      nextDelay = 3000;
+      try { session.end(msg); } catch { try { session._client?.end?.(msg); } catch {} }
+    }, wait * 1000);
+    stuckTimer.unref?.();
+  });
+  bot.on("spawn", () => {
+    if (bot !== session) return;
+    try {
+      const movements = new Movements(bot);
+      movements.canDig = false;
+      movements.allow1by1towers = false;
+      movements.scafoldingBlocks = [];
+      movements.allowParkour = false;
+      movements.maxDropDown = 1;
+      // The STORAGE_MIN_Y safety floor is for the storage bot only. On every other bot it made
+      // each step below it cost 100, so in a base below that height the
+      // pathfinder found no path at all, even across open floor (trading bot, 2026-12-13).
+      let isStorage = true, checkedAt = 0;
+      const storageBot = () => {
+        if (Date.now() - checkedAt > 2000) { checkedAt = Date.now(); try { isStorage = require("./bots").storageBotId() === account.id; } catch { isStorage = true; } }
+        return isStorage;
+      };
+      // Blocks in unloaded chunks come back from the pathfinder with no position (the owner, 2026-12-14:
+      // "Cannot read properties of undefined (reading 'y')"), so skip those.
+      movements.exclusionAreasStep.push(block => block?.position && block.position.y < settings.storageMinY && storageBot() ? 100 : 0);
+      bot.pathfinder.setMovements(movements);
+      bot.physicsEnabled = true;
+      spawned = true; clearTimeout(stuckTimer);
+      if (!authenticated) state.status = "authenticating";
+      slog("info", authenticated ? "Bot spawned; walking navigation initialized" : "Bot spawned; waiting for the server to confirm the login before starting tasks");
+    } catch (err) {
+      state.status = "navigation_error";
+      state.error = err.message;
+      slog("error", "Pathfinder initialization failed", { error: err.message });
+    }
+    emitState();
+    goOnline();
+  });
+  // Health and food change many times a second in a fight; the 1-second state timer and this
+  // coalesced push are enough (rc.64).
+  let healthTimer = null;
+  bot.on("health", () => { if (healthTimer) return; healthTimer = setTimeout(() => { healthTimer = null; emitState(); }, 250); healthTimer.unref?.(); });
+  // The parsed chat event provides the actual Minecraft username for player messages.
+  bot.on("chat", (username, message) => recordChat(message, "player", username, "chat"));
+  // messagestr supplies server/system messages. Player chat is handled above to
+  // avoid rendering the same chat line twice with a UUID instead of a username.
+  bot.on("messagestr", (message, position) => {
+    const pos = position == null ? "system" : String(position);
+    if (pos !== "chat") recordChat(message, "server", null, pos);
+  });
+  const stateTimer = setInterval(emitState, 1000);
+  stateTimer.unref?.();
+  let ghostKick = false;
+  bot.on("kicked", reason => {
+    // rc.74: "You are already connected to this proxy!" right after a drop means the server
+    // still holds the old session; that isn't the VPN's fault, and retrying every 5 s through
+    // VPN after VPN (13 kicks in a minute, 2026-12-23) only marks good VPNs as failed.
+    if (bot === session && /already connected/i.test(plainReason(reason) || "")) ghostKick = true;
+    if(bot!==session)return; state.error = plainReason(reason) || String(reason); slog("warn", "Bot kicked", { reason: state.error });   // rc.72: was "[object Object]" for chat-component reasons
+    // "Too many accounts on this IP" (registering or logging in): show it and stop.
+    if (autoLogin.ACCOUNT_LIMIT.test(plainReason(reason))) { refuseAccount(session, plainReason(reason)); return; }
+    // Kicked for moving or clicking too fast: fast mode slows this bot right down.
+    if (require("./speed").mode() === "fast" && require("./speed").kicked(account.id, plainReason(reason))) notice("Kicked for what looks like an anticheat check; Fast speed slowed this bot down and stays careful for 30 minutes.", "alert");
+    emitState();
+  });
+  bot.on("error", err => { if(bot!==session)return; state.error = err.message; slog("error", "Minecraft bot error", { error: err.message }); emitState(); });
+  bot.once("end", reason => {
+    clearInterval(stateTimer); clearTimeout(stuckTimer);
+    // A newer connection already owns the VPN slot: leave it alone.
+    if (bot === session || bot === null) { vpn.use(account.id, null); state.vpnActive = null; }
+    if (bot !== session) return;
+    const was = state.status;
+    state.status = "offline";
+    if (reason) state.error = String(reason);
+    // Never reached the world through this VPN (couldn't connect, kicked during login):
+    // on "any available VPN", try another one soon.
+    if (ghostKick && !spawned) { nextDelay = 30000; slog("warn", "The server still has this bot's last session; trying again in 30 s"); }
+    else if (auto && route && !spawned && !relog && nextDelay !== 3000 && was !== "awaiting_sign_in") { vpn.markFailed(account.id, route.name); nextDelay = 5000; slog("warn", `VPN ${route.name} did not get this bot into the server; trying another VPN`); }
+    slog("warn", "Minecraft connection ended", { reason: state.error, willReconnect: enabled });
+    bot = null; emitState();
+    if (enabled) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, nextDelay);
+      reconnectTimer.unref?.();
+    }
+  });
+}
+// Kick reasons arrive as chat JSON; get the readable text.
+function plainReason(reason) {
+  let r = reason;
+  try { if (typeof r === "string" && r.trim().startsWith("{")) r = JSON.parse(r); } catch {}
+  const flat = v => v == null ? "" : typeof v === "string" ? v : Array.isArray(v) ? v.map(flat).join("") : typeof v === "object" ? (flat(v.text) + flat(v.translate) + flat(v.extra) + flat(v.with) + (v.value != null ? flat(v.value) : "")) : String(v);
+  return flat(r).replace(/§./g, "").trim() || String(reason);
+}
+// The server's account-per-IP limit (too many accounts registered or logged in from
+// this IP). Stop for good: no reconnect and no other VPN. The Log in switch turns off
+// and the server's own words are shown on the bot's card and console.
+function refuseAccount(current, text) {
+  const said = String(text || "").replace(/§./g, "").trim().slice(0, 300);
+  const msg = `Server account limit${account.needsRegister ? " (the new account was not registered)" : ""}: "${said}". The bot stopped and will not retry; switch Log in back on to try again.`;
+  state.error = msg;
+  slog("warn", msg);
+  notice(msg, "alert");
+  events.emit("register-refused");
+  enabled = false; clearTimeout(reconnectTimer); reconnectTimer = null;
+  if (current === bot) bot = null;
+  try { current.quit?.("Registration refused"); } catch { try { current.end?.("Registration refused"); } catch {} }
+  state.status = "offline"; state.position = null;
+  emitState();
+}
+function start() {
+  if (enabled && bot) return snapshot();
+  enabled = true;
+  state.error = null;
+  slog("info", "Bot start requested");
+  connect();
+  emitState();
+  return snapshot();
+}
+function stop() {
+  enabled = false;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const current = bot;
+  bot = null;
+  if (current) {
+    try { current.pathfinder?.setGoal(null); current.clearControlStates(); } catch {}
+    if (typeof current.quit === "function") current.quit("Stopped from TorikBot"); else current.end("Stopped from TorikBot");
+  }
+  state.status = "offline";
+  state.position = null;
+  slog("info", "Bot stopped from web control panel");
+  emitState();
+  return snapshot();
+}
+// Abandon an ambiguous window by ending the session, not by dropping or
+// deleting its cursor locally. A fresh login must reconcile the durable hold.
+function resetSession(current, reason) {
+  if (!current || current !== bot) return false;
+  bot = null;
+  state.status = "offline"; state.position = null; state.error = reason;
+  clearTimeout(reconnectTimer);
+  try { current.pathfinder?.setGoal(null); current.clearControlStates(); } catch {}
+  try { if (typeof current.end === 'function') current.end(reason); else current.quit(reason); } catch (e) { try { current._client?.end?.(reason); } catch {} slog('warn','Session close failed',{error:e.message}); }
+  if (enabled) { reconnectTimer=setTimeout(connect,15000); reconnectTimer.unref?.(); }
+  slog('warn','Minecraft session reset to stop an unresolved operation',{reason,willReconnect:enabled}); emitState(); return true;
+}
+function getBot() { return bot; }
+function getState() { return snapshot(); }
+function disconnect() { stop(); }
+// Account details changed on the Bots page; applies on the next connection.
+function update(next) { Object.assign(account, next); state.name = account.name; state.username = account.username; state.vpn = account.vpn || null; emitState(); }
+// A line in this bot's dashboard console from TorikBot itself (e.g. a plugin alert).
+function notice(text, kind = "alert") { return recordChat(text, kind, null, "torikbot"); }
+return { id: account.id, account, notice, resetSession, connect, start, stop, getBot, getState, getChatHistory, clearChatHistory, sendChat, disconnect, update, events };
+}
+module.exports = { createSession, goals };

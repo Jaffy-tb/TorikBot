@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-inventory-drop",
+  "version": "1.6.5",
+  "private": true,
+  "description": "Empties a bot's inventory into a nearby chest, or onto the ground next to a trusted player.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

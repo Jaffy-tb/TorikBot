@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/diamond_chestplate"},"cases":[{"when":"3","model":{"type":"model","model":"item/projecte/gem_armor/chest"}}]}}

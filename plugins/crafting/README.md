@@ -1,0 +1,41 @@
+# Crafting plugin (TorikBot)
+
+Tell it what to craft (Jobs → Crafting), one item or many at once. Orders run one after another.
+
+Where ingredients come from (Settings → Get ingredients from):
+- **The whole storage network** (default, 1.1.0, needs storage 1.18.0): the crafting bot asks storage where the items are, walks to those storage chests, takes exactly what it needs, and before closing each chest hands its live contents to the storage plugin (`TorikBotShared.storage.reportContents`), so the storage counts are right straight away. Then it crafts at the crafting table nearest to it.
+- **A supply chest**: the storage bot brings the ingredients to a Bring-To chest (steps 2-3 below).
+
+How an order runs, round by round:
+1. It plans the crafts from minecraft-data recipes, including in-between items (logs → planks → sticks → ...). Recipes that only differ by wood type (or similar) accept any of them, like the game's tags, so a chest can use mixed planks. Only plain items are used (no custom name, lore or enchantments).
+2. The **storage bot** takes the ingredients out of storage and carries them to the **supply chest** (a Bring-To chest by a crafting table). This uses the storage plugin's own delivery task (storage 1.17.0 shared API `TorikBotShared.storage.deliver`), so the storage index drops as soon as each storage chest is emptied, and queued deliveries reserve their stock.
+3. The **crafting bot** takes them from the supply chest, walks to the nearest crafting table (or the one you set) and crafts. Every click is checked against the server's real window contents; grid stacks are placed with number-key swaps where possible (no cursor).
+4. It puts everything it made, plus leftovers, into the **dumpchest** (the storage Drop-Off chest), and the storage bot sorts it back in.
+
+A round is sized to fit the crafting bot's free inventory and a single supply chest, so big orders take several rounds. If anything fails or you cancel, whatever the bot carries and whatever is left in the supply chest goes back into the dumpchest. The bot keeps its own gear (tools, weapons, armour, totem, shield, elytra, rod) and one plain food stack.
+
+Setup:
+- Storage plugin 1.17.0 or newer.
+- Chest Manager: give a chest next to a crafting table the role **Bring-To** (use it only for crafting).
+- Crafting page → Settings: choose the crafting bot (not the storage bot) and the supply chest.
+
+API: `GET /api/crafting`, `GET /api/crafting/items`, `PUT /api/crafting/config`, `POST /api/crafting/preview {items:[{name,count}]}`, `POST /api/crafting/orders {items}`, `POST /api/crafting/orders/:id/cancel|retry`, `DELETE /api/crafting/orders/:id`, `POST /api/crafting/orders/clear`, `POST /api/crafting/pause {paused}`, `POST /api/crafting/empty-supply`.
+
+Tests: `NODE_PATH=<a folder with mineflayer 4.39 installed>/node_modules node --test test/*.test.js`
+
+## Auto-crafting rules (1.4.0)
+
+Like the smelting plugin's rules, they run whenever the order queue is empty:
+- **Craft all**: turn everything storage has into an item, keeping some of the ingredient back. Example: craft all diamonds into Blocks of Diamond, keep 640 diamonds.
+- **Keep in stock**: keep N of an item in Storage + Drop-Off chests and craft the shortfall.
+
+Keep-in-stock rules are checked first, then craft-all rules. Each check queues one order of up to 2000 items (marked "rule" in the queue). The order never uses the kept items, and when it's done the rule checks again. A rule only uses what storage has and never asks the controller for ingredients. After a failed order the rule rests 10 minutes. Rules are stored in the `crafting_rules` setting; the API is `POST /api/crafting/rules {type: all|keep, output, keep|target}`, `PUT /api/crafting/rules/:id {enabled, keep, target}` and `DELETE /api/crafting/rules/:id`.
+
+## 1.5.0: ProjectE items
+Items may be named by a ProjectE key ("projecte:red_matter_sword", or "Red Matter Sword" in the form). Core rc.51 `customItems` knows ProjectE's items (custom data `projecte:projecte_id`, else base item + custom_model_data) and its default crafting-table recipes (matter, fuels, dark/red matter tools and armour); the planner adds them to minecraft-data's. Storage 1.21.2 counts and finds them by key; the bot matches them by key in chests and the grid (core clicks). ProjectE wants an exact match for its items in recipes, so a red matter piece needs a fresh dark matter piece (one it just crafted is). Supply-chest mode stays plain items only.
+
+## 1.5.1: requests that are no longer needed are cancelled
+- A waiting order checks its open gathering/smelting requests against today's plan. Requests
+  for things the order no longer needs (for example after core rc.52 dropped ProjectE's fuel
+  recipes, an old red matter order kept waiting for popped chorus fruit) are cancelled, and the
+  order plans again.

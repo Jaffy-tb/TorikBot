@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/black_concrete"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/dark_matter_block"}}]}}

@@ -1,0 +1,78 @@
+// Breaking one block: the right tool in hand, and waiting for the server's word that it is gone.
+const { sleep, Interrupt } = require("./util");
+
+const REACH = 4.4;
+const OFF_MINUTES = [10, 20, 40, 60];
+function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded = () => false, stats, say, log = () => {}, now = Date.now }) {
+  let unanswered = 0, offUntil = 0, offTimes = 0;
+  const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+  const inReach = p => eye().distanceTo(p.offset(0.5, 0.5, 0.5)) <= REACH;
+  // Six silent breaks in a row: the server isn't answering (a restart, a waiting room), so
+  // stop asking for a while instead of digging everything twice.
+  function wantsProof() {
+    if (!cfg.noGhostBlocks || !bot._client?.on) return false;
+    if (offUntil && now() >= offUntil) { offUntil = 0; unanswered = 0; log("info", "checking again that the server confirms broken blocks"); }
+    return !offUntil;
+  }
+
+  // The game library clears the block locally as soon as the dig time is over. The server
+  // answers a finished dig with an acknowledgement, and with the old block if it disagrees.
+  // Resolves "gone", "back" (it's still there) or "silent".
+  function verdict(pos, name) {
+    return new Promise(resolve => {
+      const c = bot._client; let timer;
+      const done = v => { clearTimeout(timer); c.removeListener("block_change", changed); c.removeListener("acknowledge_player_digging", acked); resolve(v); };
+      const look = () => { const b = terrain.at(pos); return b && b.name === name ? "back" : "gone"; };
+      const changed = p => { const l = p?.location; if (l && l.x === pos.x && l.y === pos.y && l.z === pos.z) setImmediate(() => done(look())); };
+      const acked = () => setImmediate(() => done(look()));
+      c.on("block_change", changed); c.on("acknowledge_player_digging", acked);
+      timer = setTimeout(() => done(look() === "back" ? "back" : "silent"), Math.max(1500, speed.delay(bot, "verify", 1500)));
+    });
+  }
+
+  // "mined", "gone" (nothing there any more), "far", "notool" or "failed"
+  async function breakAt(pos) {
+    run.check();
+    const block = terrain.at(pos);
+    if (!block || /^(air|cave_air|void_air|water|flowing_water|bubble_column|lava)$/.test(block.name)) return "gone";
+    if (!inReach(pos)) return "far";
+    if (!terrain.mayBreak(block) || guarded(pos)) return "failed";
+    const pick = tools.forBlock(block);
+    if (!pick.ok) return "notool";
+    if (!pick.any && !(await run.race(handling.hold(pick.item)))) {
+      if (pick.item) { await run.pause(300); return "failed"; }   // never fall back to a fist
+    }
+    // Breaking a block in mid-air takes five times as long: land first.
+    for (let i = 0; i < 16 && bot.entity.onGround === false && !bot.entity.isInWater; i++) await run.pause(50);
+    if (!inReach(pos)) return "far";
+    const state = block.stateId;
+    try {
+      const proof = wantsProof();
+      const expected = Number(bot.digTime?.(block)) || 3000;
+      if (expected > 120000) return "failed";
+      await run.race(Promise.race([bot.dig(block, true), sleep(expected + 6000).then(() => { throw new Error("the dig never finished"); })]));
+      if (!proof) { stats.mined++; return "mined"; }
+      const answer = await run.race(verdict(pos, block.name));
+      if (answer === "gone") { unanswered = 0; offTimes = 0; stats.mined++; return "mined"; }
+      stats.ghosts++;
+      if (answer === "silent") {
+        speed.report?.(bot, "ghost", `${block.name} was never confirmed`);
+        // Put the block back in the bot's own picture of the world, so it is tried again.
+        try { if (state !== undefined) await bot.world?.setBlockStateId?.(pos, state); } catch {}
+        if (++unanswered >= 6) {
+          const minutes = OFF_MINUTES[Math.min(offTimes++, OFF_MINUTES.length - 1)];
+          offUntil = now() + minutes * 60000;
+          say(`the server doesn't confirm broken blocks; carrying on without that check for ${minutes} minutes`, "alert");
+        }
+      }
+      return "failed";
+    } catch (e) {
+      try { bot.stopDigging?.(); } catch {}
+      if (e instanceof Interrupt) throw e;
+      speed.report?.(bot, "dig-failed", e.message);
+      return "failed";
+    }
+  }
+  return { breakAt, inReach, eye, REACH };
+}
+module.exports = { createDigger };

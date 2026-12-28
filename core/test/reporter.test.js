@@ -1,0 +1,170 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs"), os = require("os"), path = require("path"), http = require("http");
+const { createCleaner, fingerprint } = require("../src/system/report-clean");
+const spool = require("../src/system/report-spool");
+const reporter = require("../src/system/reporter");
+
+const known = { bots: ["Digger_99", "Main Bot"], players: ["Steve_X"], hosts: ["play.example.org"], vpns: ["ws-us-east-2"] };
+const clean = createCleaner(known);
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "torik-rep-"));
+const entry = (message, details, extra = {}) => ({ level: "error", message, details: typeof details === "string" ? details : details ? JSON.stringify(details) : "", plugin: "storage", ...extra });
+
+test("names, places, addresses and logins are removed", () => {
+  const cases = {
+    "[Digger_99] near it: steve_x and Main Bot": "[<bot>] near it: <player> and <bot>",
+    "chest -3141592,70,2718281 full": "chest <pos> full",
+    "goal (-3141592.5, 70, 2718281.5)": "goal (<pos>)",
+    'pos {"x":12,"y":64,"z":-9} bad': "pos {<pos>} bad",
+    "Stuck at 5000, -900: water": "Stuck at <pos>: water",
+    "The bot is 3141592 blocks away": "The bot is <n> blocks away",
+    "getaddrinfo ENOTFOUND mc.example.com": "getaddrinfo ENOTFOUND <host>",
+    "joined PLAY.example.org:25565 and example.org": "joined <server>:25565 and <server>",
+    "connect 10.1.2.3:8888 failed": "connect <ip> failed",
+    "mail a.b@c.co now": "mail <email> now",
+    "see https://x.test/a?token=1 ok": "see <url> ok",
+    'password: "hunter2", next': "password: <hidden>, next",
+    "sent /login hunter2": "sent /login <hidden>",
+    "open C:\\Users\\Alice One\\a.txt": "open <home>\\a.txt",
+    "moved to hub.example.net and lobby.cool.network": "moved to <host> and <host>",
+    "transfer mc1.example.com:25570 failed": "transfer <host> failed",
+    "to odd.name.zzz now, or odd.zzz:25565.": "to <host> now, or <host>.",
+    "ENOENT: no such file, open 'D:\\Alice One\\TorikBot\\data\\storage.db'": "ENOENT: no such file, open '<path>/storage.db'",
+    "mkdir E:\\Someone\\stuff failed": "mkdir <path> failed",
+    "read \\\\someones-pc\\share\\x failed": "read <path> failed",
+    "open /mnt/someone/torik/data/storage.db": "open <path>/storage.db",
+    "VPN ws-us-east-2 refused": "VPN <vpn> refused"
+  };
+  for (const [from, to] of Object.entries(cases)) assert.equal(clean.text(from), to);
+});
+test("useful text survives", () => {
+  for (const s of ["not enough in storage: missing 9 Diamond", "core 1.0.0-rc.97 raw_iron x64", "Cannot read properties of undefined (reading 'slots')", "timed out at 12:30:45", "bot.players.get is not a function", "Cannot find module 'socket.io'", "index.js failed", "server-address.js: bad", "ctx.db.prepare(...) failed", "0/1 Drop-Off chests", "used /home then /rtp", "GET /api/settings/reports 500", "e.g. raw_iron", "order #2349 failed"]) assert.equal(clean.text(s), s);
+});
+test("stacks keep frames without private folders", () => {
+  const c = createCleaner({ players: ["Object", "run"] });
+  assert.equal(c.stack("Error: bad\n    at Object.run (/app/plugins/kits/src/a.js:3:4)\n    at x (C:\\Users\\Alice One\\Torik\\core\\src\\b.js:1:2)\n    at y (/home/alice/z.js:5:6)\n    at w (C:\\Users\\Alice One\\q.js:5:6)"),
+    "Error: bad\n    at Object.run (plugins/kits/src/a.js:3:4)\n    at x (core/src/b.js:1:2)\n    at y (z.js:5:6)\n    at w (q.js:5:6)");
+  assert.equal(c.stack("Error: a |     at f (/app/core/src/q.js:1:1) |     at g (/app/core/src/q.js:2:1)").split("\n").length, 3);
+});
+test("fingerprints ignore amounts, names and line numbers but not the place", () => {
+  const f = (message, stack) => fingerprint({ kind: "error", component: "kits", message, stack });
+  assert.equal(f("chest 12 full"), f("chest 9 full"));
+  assert.notEqual(f("chest full"), f("chest empty"));
+  const s = (fn, l) => `Error: x\n    at ${fn} (plugins/kits/src/a.js:${l}:1)`;
+  assert.equal(f("not enough in storage: 9 Diamond", s("a", 1)), f("not enough in storage: 2 Coal", s("a", 7)));
+  assert.notEqual(f("not enough in storage: 9", s("a", 1)), f("not enough in storage: 9", s("b", 1)));
+});
+
+async function site(answers = []) {
+  const got = [];
+  const srv = http.createServer((req, res) => { let b = ""; req.on("data", d => b += d); req.on("end", () => { got.push(JSON.parse(b)); const a = answers.shift() || { status: 202 }; res.writeHead(a.status, { "Content-Type": "application/json", ...a.headers }); res.end(JSON.stringify({ accepted: got.at(-1).reports.length })); }); });
+  await new Promise(r => srv.listen(0, "127.0.0.1", r));
+  return { got, url: `http://127.0.0.1:${srv.address().port}/api/v1/reports`, close: () => new Promise(r => { srv.closeAllConnections(); srv.close(r); }) };
+}
+const make = (o = {}) => reporter.create({ dataDir: o.dataDir || tmp(), core: "1.0.0-rc.1", env: {}, bots: () => [{ name: "Main Bot", username: "Digger_99" }], plugins: () => [{ name: "storage", version: "1.2.3" }], settings: { reportUrl: o.url }, ...o });
+
+test("off by default: nothing is kept or sent; the preview still works", async () => {
+  const s = await site(), r = make({ url: s.url });
+  r.onEntry(entry("boom"));
+  assert.equal((await r.send()).sent, 0); assert.equal(s.got.length, 0);
+  assert.equal(r.status().enabled, false); assert.equal(r.status().asked, false); assert.equal(r._entries.size, 0);
+  assert.equal(r.preview([entry("[Digger_99] boom")])[0].message, "[<bot>] boom");
+  await s.close();
+});
+test("the server's address goes in its own field, only after a yes to it", async () => {
+  let t = 1e12; const s = await site(), dataDir = tmp();
+  const o = { url: s.url, dataDir, now: () => t, server: () => ({ host: "play.example.org", port: 25570 }), hosts: () => ["play.example.org"] };
+  let r = make(o); r.setEnabled(true);
+  assert.equal(r.status().server, null, "a yes to reports alone doesn't cover the address");
+  r.onEntry(entry("lost play.example.org one")); await r.send();
+  assert.ok(!JSON.stringify(s.got[0]).includes("example.org"));
+  r.setServer(true); r.onEntry(entry("lost play.example.org two")); await r.send();
+  assert.equal(s.got[1].reports[0].context.server, "play.example.org:25570");
+  assert.equal(s.got[1].reports[0].message, "lost <server> two");
+  assert.equal(JSON.stringify(s.got[1]).split("example.org").length, 2, "only in its own field");
+  assert.equal(make(o).status().server, true, "remembered");
+  r.onEntry(entry("three things")); r.setServer(false); await r.send();
+  assert.ok(!JSON.stringify(s.got[2]).includes("example.org")); assert.equal(r.previewServer(), null);
+  await s.close();
+});
+test("a no takes the address off a report that is being retried", async () => {
+  let t = 1e12; const s = await site([{ status: 503 }]);
+  const r = make({ url: s.url, now: () => t, server: () => ({ host: "play.example.org" }) }); r.setEnabled(true); r.setServer(true);
+  r.onEntry(entry("boom")); await r.send(); assert.equal(s.got[0].reports[0].context.server, "play.example.org:25565");
+  r.setServer(false); t += 3600000; await r.send();
+  assert.equal(s.got[1].reports[0].reportId, s.got[0].reports[0].reportId); assert.equal(s.got[1].reports[0].context.server, undefined);
+  await s.close();
+});
+test("home network addresses are left out", () => {
+  for (const host of ["localhost", "", "minecraft", "192.168.1.5", "10.0.0.2", "172.20.0.3", "127.0.0.1", "100.100.1.1", "mc.lan", null]) assert.equal(make({ server: () => ({ host, port: 25565 }) }).previewServer(), null, String(host));
+  for (const host of ["203.0.113.7", "mc.example.org", "10.example.org", "198.51.100.7"]) assert.equal(make({ server: () => ({ host, port: 1234 }) }).previewServer(), host + ":1234");
+});
+test("a refused chat line is not quoted", () => {
+  const m = make().preview([entry('[Digger_99] Chat guard: refused coordinates in public chat; not sent ("my secret base", via chat, from console)')])[0].message;
+  assert.equal(m, "[<bot>] Chat guard: refused coordinates in public chat");
+});
+test("sends the agreed format, counts repeats, keeps details private", async () => {
+  let t = Date.parse("2026-01-01T00:00:00Z"); const s = await site(), r = make({ url: s.url, now: () => t });
+  r.setEnabled(true);
+  for (let i = 0; i < 3; i++) r.onEntry(entry(`Task #${i} failed: Lost ${i} items (sort)`, { error: "x", stack: "Error: Lost\n    at go (/app/plugins/storage/src/a.js:1:1)", chest: "secret chest" }));
+  r.onEntry({ ...entry("just a warning"), level: "warn" });
+  r.onEntry(entry("Minecraft bot error", { error: "write EPIPE" }));
+  r.onEntry(entry("Caught an error that would have crashed TorikBot (uncaughtException): x", {}));
+  assert.equal((await r.send()).sent, 1);
+  const b = s.got[0], p = b.reports[0];
+  assert.equal(b.schema, 1); assert.match(b.installId, /^[0-9a-f-]{36}$/); assert.equal(b.app.core, "1.0.0-rc.1");
+  assert.equal(p.kind, "task_failed"); assert.equal(p.component, "storage"); assert.equal(p.componentVersion, "1.2.3"); assert.equal(p.context.taskType, "sort");
+  assert.equal(p.count, 3); assert.match(p.fingerprint, /^[0-9a-f]{64}$/); assert.ok(!JSON.stringify(b).includes("secret chest"));
+  r.onEntry(entry("Task #9 failed: Lost 9 items (sort)", { stack: "Error: Lost\n    at go (/app/plugins/storage/src/a.js:1:1)" }));
+  assert.equal((await r.send()).sent, 0, "a repeat waits an hour");
+  t += 3600001; assert.equal((await r.send()).sent, 1); assert.equal(s.got[1].reports[0].count, 1);
+  await s.close();
+});
+test("a retry keeps its reportId and count, also over a restart", async () => {
+  let t = 1e12; const dataDir = tmp(), s = await site([{ status: 503 }, { status: 429, headers: { "Retry-After": "600" } }]);
+  let r = make({ url: s.url, dataDir, now: () => t }); r.setEnabled(true);
+  r.onEntry(entry("boom one")); await r.send(); r.onEntry(entry("boom one"));
+  await r.send(); assert.equal(s.got.length, 1, "backs off");
+  r.stop(); r = make({ url: s.url, dataDir, now: () => t }); r.start(); r.stop();
+  await r.send(); assert.equal(s.got.length, 2);
+  t += 599000; await r.send(); assert.equal(s.got.length, 2, "Retry-After is kept");
+  t += 2000; await r.send(); assert.equal(s.got.length, 3);
+  assert.equal(new Set(s.got.map(g => g.reports[0].reportId)).size, 1); assert.equal(s.got[2].reports[0].count, 1);
+  t += 3600001; await r.send(); assert.equal(s.got[3].reports[0].count, 1); assert.notEqual(s.got[3].reports[0].reportId, s.got[2].reports[0].reportId);
+  await s.close();
+});
+test("400 drops the batch and 410 stops for good", async () => {
+  const s = await site([{ status: 400 }, { status: 410 }]), r = make({ url: s.url }); r.setEnabled(true);
+  r.onEntry(entry("bad one")); await r.send(); assert.equal(r.status().waiting, 0);
+  r.onEntry(entry("bad two")); await r.send(); r.onEntry(entry("bad three")); await r.send();
+  assert.equal(s.got.length, 2); assert.equal(r.status().stopped, true); await s.close();
+});
+test("batches stay within 20 reports and 64 KB", async () => {
+  const s = await site(), r = make({ url: s.url }); r.setEnabled(true);
+  const stack = n => "Error: é\n" + Array.from({ length: 25 }, (_, i) => `    at fn${"x".repeat(200)}${n}_${i} (/app/core/src/a.js:1:1)`).join("\n");
+  for (let i = 0; i < 45; i++) r.onEntry(entry(`problem ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${i > 25 ? "z" : ""}`, stack("q" + "w".repeat(i))));
+  for (let i = 0; i < 20; i++) await r.send();
+  assert.equal(s.got.flatMap(g => g.reports).length, 45);
+  for (const g of s.got) { assert.ok(g.reports.length <= 20); assert.ok(Buffer.byteLength(JSON.stringify(g)) <= 65536); }
+  await s.close();
+});
+test("only https, or this machine", async () => {
+  let calls = 0; const r = make({ url: "http://example.org/api", fetch: () => { calls++; } }); r.setEnabled(true); r.onEntry(entry("x y")); await r.send();
+  assert.equal(calls, 0); assert.equal(r.status().ready, false);
+});
+test("notes from a failed start and a killed run are sent by the next run", async () => {
+  const dataDir = tmp(), dir = spool.dirFor(dataDir), s = await site();
+  assert.equal(spool.note(dir, { kind: "startup", message: "no" }, {}), false, "nothing kept before a yes");
+  let r = make({ url: s.url, dataDir }); r.setEnabled(true);
+  spool.writeJson(path.join(dir, "running.json"), { core: "1.0.0-rc.0", at: "2026-01-01T00:00:00.000Z", uptimeSec: 9, rssMb: 7 });
+  assert.equal(spool.note(dir, { kind: "startup", component: "core", version: "1.0.0-rc.0", message: "failed at 1, 2, 3", stack: "Error: x\n    at a (/app/core/src/app.js:1:1)" }, {}), true);
+  r = make({ url: s.url, dataDir }).start(); await r.send();
+  assert.ok(fs.existsSync(path.join(dir, "running.json"))); r.stop(); assert.ok(!fs.existsSync(path.join(dir, "running.json")));
+  const got = s.got[0].reports; assert.deepEqual(got.map(g => g.kind).sort(), ["crash", "startup"]);
+  assert.equal(got.find(g => g.kind === "crash").context.uptimeSec, 9); assert.equal(got.find(g => g.kind === "startup").message, "failed at <pos>");
+  await s.close();
+});
+test(".env wins over the switch, and a no clears what was waiting", () => {
+  const on = make({ env: { TORIKBOT_REPORTS: "on" } }); assert.equal(on.status().enabled, true); assert.throws(() => on.setEnabled(false), /\.env/);
+  const r = make(); r.setEnabled(true); r.onEntry(entry("boom")); assert.equal(r.status().waiting, 1); r.setEnabled(false); assert.equal(r.status().waiting, 0); assert.equal(r.status().asked, true);
+});

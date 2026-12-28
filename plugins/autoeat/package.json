@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-autoeat",
+  "version": "1.3.4",
+  "private": true,
+  "description": "Auto eat for every bot: eats allowed food when hungry, fetches more (Food chest, storage network or home) when it runs out, then goes back to its job.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+}

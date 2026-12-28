@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/redstone_block"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/red_matter_block"}}]}}

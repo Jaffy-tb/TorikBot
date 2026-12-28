@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-smelting",
+  "version": "1.4.5",
+  "private": true,
+  "description": "Smelts items from storage in your furnaces: always smelt an item, keep a stock level, or one-off orders.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

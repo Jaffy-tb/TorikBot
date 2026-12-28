@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/barrel"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/alchemy_chest"}},{"when":"2","model":{"type":"model","model":"item/projecte/condenser"}},{"when":"3","model":{"type":"model","model":"item/projecte/condenser_mk2"}}]}}

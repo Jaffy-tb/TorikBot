@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-gathering",
+  "version": "2.0.3",
+  "private": true,
+  "description": "Sends bots out to mine and collect what you list, keeps them alive, and brings the haul home.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+}

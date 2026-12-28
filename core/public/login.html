@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TorikBot · Sign in</title><link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/theme.css"><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>body{display:grid;place-items:center;min-height:100vh;margin:0}.login{width:min(360px,90vw);background:var(--surface-2);border:1px solid var(--border-2);border-radius:14px;padding:30px;box-shadow:0 30px 80px -30px rgba(0,0,0,.8)}.login .button{width:100%}.login h1{margin:0 0 6px;font-size:22px}.login input{width:100%;box-sizing:border-box;background:#101913;border:1px solid #35443a;color:#e8eee9;border-radius:7px;padding:10px;font:inherit;margin:14px 0}.login .err{color:#ff9b8a;min-height:1.2em;margin:0 0 10px}</style>
+</head><body>
+<form class="login" id="f"><p class="eyebrow">TORIKBOT</p><h1>Sign in</h1>
+<input id="pw" type="password" autocomplete="current-password" placeholder="Dashboard password" required autofocus>
+<p class="err" id="err" aria-live="polite"></p><button class="button" type="submit">Sign in</button></form>
+<script>
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const err=document.getElementById('err');err.textContent='';
+ try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});const d=await r.json();
+ if(!r.ok)throw new Error(d.error||'Sign in failed');const n=new URLSearchParams(location.search).get('next')||'/';location.href=n.startsWith('/')&&!n.startsWith('//')?n:'/';}
+ catch(x){err.textContent=x.message;}};
+</script></body></html>

@@ -1,0 +1,29 @@
+services:
+  minecraft-storage:
+    build: .
+    container_name: minecraft-storage
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      WEB_HOST: "0.0.0.0"
+      WEB_PORT: "3000"
+      # Lets the Plugins page restart the app; Docker starts it again (restart: unless-stopped).
+      TORIKBOT_SUPERVISED: "true"
+      # On stop or restart the bots leave one at a time, all within this many seconds.
+      # Keep it below stop_grace_period.
+      STOP_STAGGER_MAX_SECONDS: "90"
+    ports:
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
+      # Code comes straight from this folder, so new plugins (uploaded on the Plugins
+      # page or copied in) and core updates only need a restart. Rebuild only when
+      # package dependencies change.
+      - ./core:/app/core
+      - ./plugins:/app/plugins
+      # VPN folders: Settings → VPN adds Windscribe VPNs here, and TorikBot reads the
+      # running list from vpn/active.txt (no restart needed when VPNs change).
+      - ./vpn:/app/vpn
+    init: true
+    stop_grace_period: 120s

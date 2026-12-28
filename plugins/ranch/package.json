@@ -1,0 +1,9 @@
+{
+  "name": "torikbot-ranch",
+  "version": "1.0.2",
+  "private": true,
+  "description": "Animal farming: breed animals in a pen, keep a breeding stock, collect meat, leather, wool and eggs into storage.",
+  "main": "index.js",
+  "torikbot": { "apiVersion": 1 },
+  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+}

@@ -1,0 +1,1 @@
+{"model":{"type":"select","property":"custom_model_data","fallback":{"type":"model","model":"item/coal_block"},"cases":[{"when":"1","model":{"type":"model","model":"item/projecte/alchemical_coal_block"}},{"when":"2","model":{"type":"model","model":"item/projecte/mobius_fuel_block"}},{"when":"3","model":{"type":"model","model":"item/projecte/aeternalis_fuel_block"}}]}}

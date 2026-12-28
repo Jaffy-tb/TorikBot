@@ -1,0 +1,28 @@
+TorikBot for Windows
+====================
+
+Start it from the Start menu (TorikBot). A window opens and stays open while TorikBot runs, and the
+dashboard opens in your browser at http://localhost:3000. Close the window to stop TorikBot; the bots
+leave the server first.
+
+First steps
+1. Settings > General: enter your Minecraft server's address.
+2. Bots: add a Minecraft account. For a Microsoft account the dashboard shows a code to enter on
+   Microsoft's own page; TorikBot never sees your Microsoft password.
+
+Good to know
+- Only this computer can open the dashboard.
+- Your bots, logins and settings are in %LOCALAPPDATA%\TorikBot. Updates keep that folder. Logins and
+  server passwords in it are not encrypted, so don't share it.
+- The first time it runs, TorikBot downloads Minecraft's item pictures from Mojang (about 30 MB).
+- Error reports to the TorikBot website are off until you say yes on the Errors page.
+- This version has no VPN feature.
+- If the bot can't tell which Minecraft version your server runs, create a file named .env in
+  %LOCALAPPDATA%\TorikBot with a line such as MC_VERSION=1.21.8 and start TorikBot again.
+- The log is in %LOCALAPPDATA%\TorikBot\logs.
+
+Many servers don't allow bots. Check your server's rules first.
+
+TorikBot is free software under the GNU GPL version 3 (LICENSE.txt), with no warranty. The source code
+is at https://www.toriknet.workers.dev. Other software in it: THIRD_PARTY_NOTICES.txt.
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

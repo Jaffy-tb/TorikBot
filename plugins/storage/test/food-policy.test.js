@@ -1,0 +1,11 @@
+require('./helpers/host');const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {defaults,validate,choices}=require('../src/automation/food-policy');
+const {namedRole}=require('../src/storage/chest-name');
+const food=(name,foodPoints,saturation)=>({name,foodPoints,saturation});
+const foods=Object.fromEntries([food('golden_apple',4,9),food('enchanted_golden_apple',4,9),food('cooked_beef',8,12),food('bread',5,6),food('rotten_flesh',4,.8)].map(f=>[f.name,f]));
+const items=['golden_apple','enchanted_golden_apple','cooked_beef','bread','rotten_flesh','diamond'].map(name=>({name,count:10}));
+test('default exclusions protect both golden apples and ignore non-food',()=>assert.deepEqual(choices(items,foods,defaults).map(i=>i.name),['cooked_beef','bread','rotten_flesh']));
+test('settings accept item IDs and normal names, normalize and dedupe',()=>assert.deepEqual(validate({...defaults,exclusions:['Minecraft:golden_apple','Golden Apple','Cooked Beef']}).exclusions,['golden_apple','cooked_beef']));
+test('invalid settings rejected',()=>{for(const x of [0,20,1.5,'16'])assert.throws(()=>validate({...defaults,threshold:x}));assert.throws(()=>validate({...defaults,exclusions:['bad/id']}));});
+test('food chest recognition is narrow',()=>{for(const n of ['Food','Bot Food','Food Chest 01','food 02'])assert.equal(namedRole(n),'food');assert.equal(namedRole('Food Supplies'),null);});
