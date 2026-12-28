@@ -1,20 +1,24 @@
 TorikBot for Windows
 ====================
 
-Start it from the Start menu (TorikBot). A window opens and stays open while TorikBot runs, and the
-dashboard opens in your browser at http://localhost:3000. Close the window to stop TorikBot; the bots
-leave the server first.
+Start it from the Start menu (TorikBot). It opens in its own window. When you close the window the bots
+can keep playing: TorikBot's icon by the clock opens it again or quits it. When it quits, the bots leave
+the server first.
 
 First steps
 1. Settings > General: enter your Minecraft server's address.
-2. Bots: add a Minecraft account. For a Microsoft account the dashboard shows a code to enter on
+2. Bots: add a Minecraft account. For a Microsoft account TorikBot shows a code to enter on
    Microsoft's own page; TorikBot never sees your Microsoft password.
 
 Good to know
-- Only this computer can open the dashboard.
+- TorikBot opens only in its own window. It can't be opened from a browser or another computer.
+- F5 reloads the window, Ctrl and + or - make everything bigger or smaller.
 - Your bots, logins and settings are in %LOCALAPPDATA%\TorikBot. Updates keep that folder. Logins and
   server passwords in it are not encrypted, so don't share it.
 - The first time it runs, TorikBot downloads Minecraft's item pictures from Mojang (about 30 MB).
+- TorikBot looks for new versions on its website a few times a day and asks before it installs one. Settings >
+  General can make that automatic. The check sends nothing about you, and an update only counts if it is
+  signed with TorikBot's own key.
 - Error reports to the TorikBot website are off until you say yes on the Errors page.
 - This version has no VPN feature.
 - If the bot can't tell which Minecraft version your server runs, create a file named .env in

@@ -622,6 +622,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
           set("working", `back to ${first.name} ${roman(first.level)} to check for more books`, "info");
           return "paused";
         }
+        await shared().storage?.refresh?.(bot, { goals, walk, say, check });   // no storage plugin: look into the picked chests
         const before = state.combines, held = carried(order).length;
         const g = await gatherBooks(order);
         if (g?.short) {

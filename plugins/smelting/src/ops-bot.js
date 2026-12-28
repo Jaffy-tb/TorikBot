@@ -109,7 +109,7 @@ function botOps({ ctx, S, cfg, bot, botId, log, isCancelled = () => false, isLiv
     // Everything but keep(item, slot) into the dumpchest, then tell storage what it holds.
     async deposit(keep, { force = false } = {}) {
       const chest = S.dropoffChest(bot, cfg.dumpChestName);
-      if (!chest) throw new Error(`no Drop-Off chest named "${cfg.dumpChestName}"`);
+      if (!chest) throw new Error(S.basic ? "no chest to put things into. Pick one on the Your chests page" : `no Drop-Off chest named "${cfg.dumpChestName}"`);
       const label = chest.detected_name || chest.name;
       const w = await openBox(chest, label, force);
       let stored = 0, left = 0;

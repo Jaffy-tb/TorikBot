@@ -330,8 +330,8 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       why.push(`${miss} ${label(x.item)} not in storage`);
     }
     if (o.type === "kit") {
-      const names = shulkerNames(o);
-      if (!items().some(it => names.includes(it.name) && !contents(it).length && !it.customName) && !names.some(n => emptyBoxRows(n).length)) {
+      const names = shulkerNames(o), named = c.namedShulkers !== false;
+      if (!items().some(it => names.includes(it.name) && !contents(it).length && (named || !it.customName)) && !names.some(n => emptyBoxRows(n, named).length)) {
         const want = names[0];
         if (c.craftShulkers && cr?.request) {
           const r = ask(`craft:${want}`, { request: () => cr.request(want, 1, { requester: "kits" }), status: i => cr.orderStatus?.(i) });
@@ -342,13 +342,17 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     return why.length ? { ready: false, why, make } : { ready: true };
   }
   const shulkerNames = o => { const s = o.snapshot.shulker || "any"; return s === "any" ? require("./store").SHULKERS : [s]; };
-  // Empty shulker boxes in storage: no name, no contents on the row, and no shulker_contents rows
-  // for that chest slot (storage's record of what a box holds when the server hides it).
-  function emptyBoxRows(n) {
+  // Empty shulker boxes in storage: no contents on the row, and no shulker_contents rows for that
+  // chest slot (storage's record of what a box holds when the server hides it). Plain boxes only;
+  // with named = true boxes that have a name too (1.1.37).
+  function emptyBoxRows(n, named = false) {
     let full = new Set();
     try { full = new Set(store.db.prepare("SELECT DISTINCT chest_id, slot FROM shulker_contents").all().map(r => `${r.chest_id}:${r.slot}`)); } catch {}
-    return rowsOf(n).filter(r => !contents(r.item).length && !r.item.customName && !full.has(`${r.chest.id}:${r.slot}`));
+    return rowsOf(n).filter(r => !contents(r.item).length && (named || !r.item.customName) && !full.has(`${r.chest.id}:${r.slot}`));
   }
+  // 1.1.37: a box name with "kit" in it ("Starter Kit", fullwidth letters too). Those named boxes
+  // are used before the others: a kit in a box called "Helmets" or "Food" reads oddly.
+  const kitName = it => { const v = it?.customName; return /kit/i.test((typeof v === "string" ? v : JSON.stringify(v ?? "")).normalize("NFKC")); };
 
   // A book storage or its chest promised but the bot couldn't find: the Auto anvil makes one
   // (the owner: "in this case have it just go make its own fortune VII book"). Returns text for the message.
@@ -718,15 +722,26 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     // index row has no contents; storage keeps them in shulker_contents). Only boxes in slots
     // storage knows nothing about are taken, slot by slot. A placed box that turns out not to be
     // empty goes back to the dumpchest (checked below).
-    const fresh = () => items().find(it => names.includes(it.name) && !contents(it).length && !it.customName);
+    // 1.1.37: with no plain empty box, an empty box
+    // that has a name ("Starter Kit", "Food") is used, when the Kits page allows it. The kit keeps
+    // that name; the regear, the kits count and the delivery all go by colour and contents.
+    const named = c.namedShulkers !== false;
+    const empty = it => names.includes(it.name) && !contents(it).length;
+    const fresh = () => items().find(it => empty(it) && !it.customName) || (named ? items().find(it => empty(it) && it.customName) : undefined);
     if (!fresh()) {
-      for (const n of names) {
-        const rows = emptyBoxRows(n); if (!rows.length) continue;
-        const byChest = new Map(); for (const r of rows) { if (!byChest.has(r.chest.id)) byChest.set(r.chest.id, { chest: r.chest, slots: new Set() }); byChest.get(r.chest.id).slots.add(r.slot); }
-        for (const { chest, slots } of byChest.values()) {
-          const r = await CH().takeFromNetwork(bot, { api: api(), item: n, need: 1, pick: it => it.name === n && !contents(it).length && !it.customName && slots.has(it.slot), chests: [chest], maxVisits: 1, goals, walk, say, check, by: "kits", keepFree: 0 });
-          for (const p of r.problems) problem(p);
-          if (r.got || fresh()) break;
+      // Plain boxes first, then named ones with "kit" in the name, then the other named ones.
+      const tiers = [{ row: r => !r.item.customName, live: it => !it.customName }];
+      if (named) tiers.push({ row: r => !!r.item.customName && kitName(r.item), live: it => !!it.customName }, { row: r => !!r.item.customName && !kitName(r.item), live: it => !!it.customName });
+      take: for (const tier of tiers) {
+        for (const n of names) {
+          const rows = emptyBoxRows(n, named).filter(tier.row); if (!rows.length) continue;
+          const byChest = new Map(); for (const r of rows) { if (!byChest.has(r.chest.id)) byChest.set(r.chest.id, { chest: r.chest, slots: new Set() }); byChest.get(r.chest.id).slots.add(r.slot); }
+          for (const { chest, slots } of byChest.values()) {
+            const r = await CH().takeFromNetwork(bot, { api: api(), item: n, need: 1, pick: it => it.name === n && !contents(it).length && tier.live(it) && slots.has(it.slot), chests: [chest], maxVisits: 1, goals, walk, say, check, by: "kits", keepFree: 0 });
+            for (const p of r.problems) problem(p);
+            if (r.got || fresh()) break;
+          }
+          if (fresh()) break take;
         }
         if (fresh()) break;
       }
@@ -754,9 +769,9 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
         await bot.dig(bl, true);
         for (let t = 0; t < 30 && !items().some(it => isShulker(it) && contents(it).length); t++) { if (t === 3 || t === 15) { try { await walk(new goals.GoalBlock(p.x, p.y, p.z), "the dropped shulker box", 10000); } catch {} } await nap(300); }
       }
-      // Its contents may not show in the inventory either, so every plain box of that colour goes
-      // (an empty one going back too is harmless).
-      const full = it => isShulker(it) && (contents(it).length > 0 || (it.name === box.name && !it.customName));
+      // Its contents may not show in the inventory either, so every box of that colour goes that is
+      // plain, or named when the one taken was (1.1.37); an empty one going back too is harmless.
+      const full = it => isShulker(it) && (contents(it).length > 0 || (it.name === box.name && !it.customName === !box.customName));
       if (items().some(full) && api()) { try { await deliver(full, "the full shulker box", { dumpOnly: true }); } catch (e) { if (e?.name === "CancelledError") throw e; problem(`putting the full shulker box back: ${e.message}`); } }
       throw Object.assign(new Error("the shulker box it took wasn't empty; it went back to storage and the bot takes another"), { retry: true });
     }
@@ -1007,6 +1022,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     state.order = o.id; state.problems = []; state.steps = [];
     for (let made = o.made || 0; made < o.count; ) {
       check();
+      await api()?.refresh?.(bot, { goals, walk, say, check });   // no storage plugin: look into the picked chests
       let sv = survey(o);
       // Books of level II and up: this bot makes them itself with the Auto anvil plugin's code.
       let mk = null;   // (not "made": that is the unit counter of this loop)
@@ -1294,6 +1310,6 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     set("stopped");
   }
   const view = () => ({ ...state, id, name, helper, xp: bot.experience ? { level: bot.experience.level } : null, lent: false });
-  return { start, stop, view, state, _goNear: goNear, _leftovers: leftovers, _looks: () => looks, _orderSig: () => orderSig(), _survey: survey, _enchant: enchant, _pack: pack, _buildUnit: buildUnit, _spare: spare, _spareMatter: spareMatter, _one: one, _enchSet: enchSet, _covered: covered, _finished: finished, _runOrder: runOrder, _start: () => { active = true; } };
+  return { start, stop, view, state, _goNear: goNear, _leftovers: leftovers, _looks: () => looks, _orderSig: () => orderSig(), _survey: survey, _emptyBoxRows: emptyBoxRows, _enchant: enchant, _pack: pack, _buildUnit: buildUnit, _spare: spare, _spareMatter: spareMatter, _one: one, _enchSet: enchSet, _covered: covered, _finished: finished, _runOrder: runOrder, _start: () => { active = true; } };
 }
 module.exports = { createRunner, contents, newTeam };

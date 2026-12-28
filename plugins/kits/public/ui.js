@@ -79,6 +79,7 @@
           <div class="kt-chest" style="display:flex;gap:8px;align-items:end"><button class="action" type="button" data-act="output-here">Output chest is the block the bot looks at</button></div>
           <label><input type="checkbox" name="craftGear"> Ask the crafting plugin for gear storage hasn't got</label>
           <label><input type="checkbox" name="craftShulkers"> Ask the crafting plugin for a shulker box when storage has no empty one</label>
+          <label><input type="checkbox" name="namedShulkers"> Use an empty shulker box that has a name (like "Starter Kit") when storage has no plain one; the kit keeps that name</label>
           <label>Take books first from<select name="bookFirst"><option value="chest">the enchantment's own chest (the librarian's "Critical" chest)</option><option value="storage">the storage network</option></select></label>
           <label><input type="checkbox" name="mergeBooks"> Combine books with each other first (fewer XP levels in total; off = every book goes straight onto the piece)</label>
           <label><input type="checkbox" name="askAnvil"> Ask the Auto anvil for books storage hasn't got (level II and up)</label>
@@ -98,7 +99,7 @@
       f.addEventListener("input", () => { f.dataset.dirty = "1"; showChest(); });
       const showChest = () => { for (const el of f.querySelectorAll(".kt-chest")) el.style.display = f.output.value === "chest" ? "" : "none"; };
       const readCfg = () => ({ botId: f.botId.value ? Number(f.botId.value) : null, anvil: f.anvil.value.trim() || null, packSpot: f.packSpot.value.trim() || null, output: f.output.value, outputChest: f.outputChest.value.trim() || null,
-        bookFirst: f.bookFirst.value, craftGear: f.craftGear.checked, craftShulkers: f.craftShulkers.checked, askAnvil: f.askAnvil.checked, mergeBooks: f.mergeBooks.checked, helpers: [...f.querySelectorAll("[name=helper]:checked")].map(x => Number(x.value)), checkMinutes: Number(f.checkMinutes.value), limit: Number(f.limit.value), costCap: Number(f.costCap.value), keepFree: Number(f.keepFree.value) });
+        bookFirst: f.bookFirst.value, craftGear: f.craftGear.checked, craftShulkers: f.craftShulkers.checked, namedShulkers: f.namedShulkers.checked, askAnvil: f.askAnvil.checked, mergeBooks: f.mergeBooks.checked, helpers: [...f.querySelectorAll("[name=helper]:checked")].map(x => Number(x.value)), checkMinutes: Number(f.checkMinutes.value), limit: Number(f.limit.value), costCap: Number(f.costCap.value), keepFree: Number(f.keepFree.value) });
       f.onsubmit = async e => { e.preventDefault(); try { await call("/config", "PUT", readCfg()); f.dataset.dirty = "0"; document.activeElement?.blur?.(); draw(); TorikUI.toast("Kits settings saved"); } catch (err) { TorikUI.toast(err.message); } };
       of.onsubmit = async e => {
         e.preventDefault();
@@ -187,7 +188,7 @@
           f.botId.innerHTML = `<option value="">Pick a bot</option>` + (d.bots || []).map(b => `<option value="${b.id}" ${b.id === c.botId ? "selected" : ""}>${esc(b.name)}</option>`).join("");
           f.anvil.value = xyz(c.anvil);
           f.packSpot.value = xyz(c.packSpot); f.output.value = c.output; f.bookFirst.value = c.bookFirst || "chest"; f.outputChest.value = xyz(c.outputChest);
-          for (const k of ["craftGear", "craftShulkers", "askAnvil", "mergeBooks"]) f[k].checked = !!c[k];
+          for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks"]) f[k].checked = !!c[k];
           for (const k of ["checkMinutes", "limit", "costCap", "keepFree"]) f[k].value = c[k];
           $(".kt-helper-picks").innerHTML = (d.bots || []).filter(b => b.id !== c.botId).map(b => `<label><input type="checkbox" name="helper" value="${b.id}" ${(c.helpers || []).includes(b.id) ? "checked" : ""}> ${esc(b.name)}</label>`).join("") || '<span class="muted">No other bots yet.</span>';
           showChest();

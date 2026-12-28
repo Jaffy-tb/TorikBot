@@ -17,9 +17,45 @@ test("hurt at home: /rtp, heal to 18, /home, back to its job", async () => {
   bot.heal(17); await wait(2 * MIN); assert.deepStrictEqual(commands(bot), ["/rtp"]); bot.heal(18); await wait(15000);
   assert.deepStrictEqual(commands(bot), ["/rtp", "/home"]); assert.deepStrictEqual(j.calls, ["pause", "resume"]); assert.ok(j.back instanceof Vec3); assert.strictEqual(bot.torikHold, null); assert.strictEqual(w.combat.forced(7).killAura, false); assert.deepStrictEqual(w.read("combat_flee"), {}); w.close();
 });
-test("hit during the warm-up: it moves away and sends the command again", async () => {
-  const { w, bot } = start(); const z = near(bot, "zombie", 3); bot.hurt(9, z); await wait(20000, () => bot.chats.length === 1); await wait(1000); bot.hurt(8, z); await wait(20000, () => bot.chats.length === 2);
-  assert.deepStrictEqual(bot.chats, ["/rtp", "/rtp"]); assert.ok(bot.entity.position.distanceTo(z.position) > 8); w.close();
+test("hit during the warm-up: once more at once, then it moves away and sends the command again", async () => {
+  const { w, bot } = start(); const z = near(bot, "zombie", 3); bot.hurt(9, z); await wait(20000, () => bot.chats.length === 1); assert.strictEqual(bot.pathfinder.walks, 0, "the first one goes out at once");
+  await wait(1000); bot.hurt(8, z); await wait(20000, () => bot.chats.length === 2); assert.ok(bot.entity.position.distanceTo(z.position) < 5, "the second one too, where it stands");
+  await wait(1000); bot.hurt(7, z); await wait(20000, () => bot.chats.length === 3);
+  assert.deepStrictEqual(bot.chats, ["/rtp", "/rtp", "/rtp"]); assert.ok(bot.entity.position.distanceTo(z.position) > 8); w.close();
+});
+// 2.0.2: where /rtp is instant, a strong mob took a bot from 20 to 0 in four seconds while it ran and
+// then waited to stand still before sending /rtp.
+const instant = bot => { bot.warmup = c => c !== "/rtp"; bot.teleportMs = c => c === "/rtp" ? 150 : 3000; };
+// A fast mob that stays next to the bot and hits it every `every` ms while it is near.
+function chaser(bot, mob, every = 500, damage = 6) {
+  const t = setInterval(() => {
+    if (!(bot.health > 0) || bot.entity.position.distanceTo(mob.position) > 16) return;
+    mob.position = bot.entity.position.offset(1.5, 0, 0); bot.hurt(Math.max(0, bot.health - damage), mob);
+  }, every);
+  return () => clearInterval(t);
+}
+test("an instant /rtp goes out at once: a fast mob that hits hard can't stop it (2.0.2)", async () => {
+  const { w, bot } = start(); instant(bot); let walks = null; const chat = bot.chat;
+  bot.chat = text => { if (walks === null && text === "/rtp") walks = bot.pathfinder.walks; return chat(text); };
+  const d = near(bot, "zombie", 6, DAEMON), from = bot.entity.position.clone(), stop = chaser(bot, d);
+  await wait(10000, () => bot.entity.position.distanceTo(from) > 1000 || !(bot.health > 0)); stop();
+  assert.ok(bot.health > 0, `died: health ${bot.health}`); assert.ok(bot.entity.position.distanceTo(from) > 1000, "jumped away");
+  assert.strictEqual(commands(bot)[0], "/rtp"); assert.strictEqual(walks, 0, "sent before any running"); w.close();
+});
+test("not hit and no jump (a cooldown): it gets away first instead of sending again where it stands (2.0.2)", async () => {
+  const { w, bot } = start(); let refuse = 1; bot.teleportsWork = c => !(c === "/rtp" && refuse-- > 0);
+  const d = near(bot, "zombie", 5, DAEMON); await wait(30000, () => commands(bot).length === 2);
+  assert.deepStrictEqual(commands(bot), ["/rtp", "/rtp"]); assert.ok(bot.sent[1].t - bot.sent[0].t >= 4500, "waited for the first one");
+  assert.ok(bot.entity.position.distanceTo(d.position) > 8, "moved away before the second one"); assert.ok(w.logged(/sent at once didn't move the bot within 4.5 s/).length);
+  await wait(10000); assert.ok(bot.entity.position.x > 1000, "the second one went through"); w.close();
+});
+test("hurt again out in the wild by a mob that keeps hitting: /rtp at once there too (2.0.2)", async () => {
+  const { w, bot } = start(); instant(bot); near(bot); bot.hurt(8);
+  await wait(10000, () => bot.entity.position.x > 1000); const out = bot.entity.position.clone(); await wait(3000);
+  const m = bot.spawnMob("zombie", out.x + 2, out.y, out.z), stop = chaser(bot, m, 500, 2);
+  await wait(10000, () => bot.entity.position.distanceTo(out) > 500 || !(bot.health > 0)); stop();
+  assert.ok(bot.health > 0, `died: health ${bot.health}`); assert.ok(bot.entity.position.distanceTo(out) > 500, "jumped again");
+  assert.strictEqual(commands(bot).filter(c => c === "/rtp").length, 2); w.close();
 });
 test("when it doesn't run", async () => {
   for (const [config, at, food] of [[{}, [5000.5, 64, 0.5], 20], [{ fleeLow: false }, null, 20], [{}, null, 0]]) {
@@ -41,7 +77,7 @@ test("hard hits: 8 of 20 at once from a mob, not from a fall or spread out", asy
   ({ w, bot } = start()); const y = near(bot); bot.heal(20); for (const h of [18, 16, 14, 12]) { bot.hurt(h, y); await wait(2600); } assert.ok(!w.combat.isFleeing(7)); w.close();
 });
 test("the log names who hit it; a spider and a far skeleton count too", async () => {
-  for (const [name, far] of [["spider", 3], ["skeleton", 15]]) { const { w, bot } = start(), e = near(bot, name, far); bot.hurt(8, e); await wait(15000, () => bot.chats.length > 0); assert.ok(w.logged(new RegExp(`last hit by ${name}, ${far} blocks`)).length, name); assert.ok(bot.pathfinder.walks > 0); w.close(); }
+  for (const [name, far] of [["spider", 3], ["skeleton", 15]]) { const { w, bot } = start(), e = near(bot, name, far); bot.hurt(8, e); await wait(15000, () => bot.chats.length > 0); assert.ok(w.logged(new RegExp(`last hit by ${name}, ${far} blocks`)).length, name); assert.strictEqual(bot.pathfinder.walks, 0, `${name}: the command goes out before any running (2.0.2)`); w.close(); }
   const { w, bot } = start(); bot.hurt(8); await wait(3000); assert.ok(w.logged(/no attacker/).length); assert.strictEqual(bot.pathfinder.walks, 0); w.close();
 });
 test("away because of a listed mob: 45 s, the next time 90 s", async () => {

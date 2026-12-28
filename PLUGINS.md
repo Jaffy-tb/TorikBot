@@ -20,6 +20,25 @@ The dashboard's **Plugins** tab lists every plugin with an on/off switch.
 - A plugin that fails to load is shown as **Failed to load** with the error, and the rest of the bot still starts.
 - API: `GET /api/plugins`, `PUT /api/plugins/:name` with `{ "enabled": true|false }`, and `POST /api/system/restart`.
 
+## Adding and removing plugins one by one
+
+- `plugin-library/` holds one zip per plugin and an `index.json`, made by `node packaging/plugin-library.js <folder>`. The Plugins page adds and removes them with a click, without internet. Changes apply after a restart; saved data stays. Without that folder the page only has the on/off switches. `TORIKBOT_PLUGIN_LIBRARY` points somewhere else.
+- A new install unpacks all of them, or none when `plugins-choice.txt` in the data folder says `none`. An install that already has plugins keeps them and gets their updates.
+- A zip from the library is checked against its checksum. That shows it arrived undamaged; it is as trustworthy as the program it came with. Any other zip asks first, because a plugin can do anything TorikBot can.
+- The same source gives the same zips, byte for byte, so anyone can check them.
+
+## Working without the others
+
+A plugin must work when the others aren't installed. It asks `globalThis.TorikBotShared` for them when it needs them, and core (`core/src/standalone/`) answers for three that are missing or off, marked `basic: true`:
+
+| Missing | Core's stand-in |
+| --- | --- |
+| storage | Your chests: the owner picks chests to take from and put into. `storage.refresh(bot)` looks into the ones nobody opened lately; call it before planning. |
+| inventory-drop | `homeDump`: the home command, then the nearest chest that takes items. |
+| combat | `setOverride`: hits mobs in reach at a farm. |
+
+`torikbot` in a plugin's `package.json` holds its `title`, `needs` (can't work without), `worksWith`, `chests` (`take`, `put`, `food`) and `without`: a sentence per missing plugin, shown on its page and in the library.
+
 ## Running
 
 ```bash

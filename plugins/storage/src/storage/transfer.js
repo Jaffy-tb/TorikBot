@@ -43,7 +43,13 @@ function trackCursor(bot){
  if(require('../config/click-mode').classic())return;
  if(bot?.inventory)guardCursor(bot,bot.inventory);
  const c=bot?._client;if(!c?.on||trackedBots.has(bot))return;trackedBots.add(bot);
- if(typeof c.write==='function'){const write=c.write.bind(c);c.write=(name,params,...rest)=>{if(name==='window_click'&&params){if(!require('../config/click-mode').classic())params=fixClickPacket(bot,params);for(const h of sentHooks)try{h({name,params,client:c});}catch{}}return write(name,params,...rest);};}
+ if(typeof c.write==='function'){const write=c.write.bind(c),sq=statsQueue(c);c.write=(name,params,...rest)=>{if(name==='window_click'&&params){if(!require('../config/click-mode').classic())params=fixClickPacket(bot,params);for(const h of sentHooks)try{h({name,params,client:c});}catch{}}
+  else if(name==='client_command'&&isStatsRequest(params))sq.sent();   // every statistics request keeps its place in the answer queue, whoever sends it
+  return write(name,params,...rest);};sq.hooked=true;}
+ // How many players have each chest open (block event 1 of a chest or shulker box): 1.27.0.
+ // Only chests the bot is opening are followed (markLid).
+ c.on('block_action',p=>{const l=p?.location;if(!l||Number(p.byte1)!==1)return;const r=lidCounts.get(c)?.get(`${l.x},${l.y},${l.z}`);if(!r)return;
+  const n=Math.max(0,Number(p.byte2)||0);r.n=n;r.peak=Math.max(r.peak,n);});
  let Item=null;try{Item=require('prismarine-item')(bot.registry||bot.version);}catch{}
  c.on('set_cursor_item',p=>{if(require('../config/click-mode').classic())return;
   const win=bot.currentWindow||bot.inventory;if(!win)return;const d=p?.contents;
@@ -61,6 +67,61 @@ function settlePackets(bot,quiet=80,max=600){
   const fn=(d,m)=>{const n=m?.name;if(n==='set_slot'||n==='window_items'||n==='set_cursor_item'||n==='set_player_inventory')arm();};
   c.on('packet',fn);arm();});
 }
+// --- Proof that every click has been answered (1.27.0) ---
+// TorikNet reports on 1.26.15 ("expected 11 bamboo, had 0"; stacks of 64 counted as missing at the
+// Drop-Off chest and later found as extra): the bot sent up to 12 quick shift-clicks and then asked
+// for the full state, but Mineflayer's sync ends at the FIRST full-state packet for the window, and
+// the server sends one for almost every quick click. A late answer to an earlier click could end the
+// wait, and when the server paused between two ticks for longer than the 80 ms quiet wait, the bot
+// counted items from before its last clicks. Now a statistics request goes out right after the
+// full-state request. The server answers it on its main thread in the order it got it, so once the
+// answer is here, everything the server sent for the bot's earlier packets is here and applied. (The
+// patched Mineflayer checks creative-mode slots the same way.) An answer belongs to the oldest
+// request; a request that timed out keeps its place, so a late answer can never be taken for a newer
+// request's. A server that never answers them switches the connection back to the old way.
+const statsQueues=new WeakMap(),lidCounts=new WeakMap(),STATS_LOST_MS=30000,FIRST_ANSWER_MS=2000;
+function isStatsRequest(p){return !!p&&(p.actionId==='request_stats'||p.actionId===1||p.payload===1);}
+function statsQueue(c){
+ let s=statsQueues.get(c);if(s)return s;
+ s={q:[],next:null,replies:0,dry:0,off:false,hooked:false,
+  sent(){const e=s.next||{resolve:null,at:Date.now()};s.next=null;
+   while(s.q.length&&!s.q[0].resolve&&Date.now()-s.q[0].at>STATS_LOST_MS)s.q.shift();   // answers that never came
+   s.q.push(e);}};
+ statsQueues.set(c,s);
+ // Any answer (also a late one after the switch-off) shows the server answers: the proof is used again.
+ c.on('statistics',()=>{s.replies++;s.dry=0;s.off=false;const e=s.q.shift();if(e?.resolve)e.resolve(true);});
+ return s;
+}
+function lids(c){let m=lidCounts.get(c);if(!m){m=new Map();lidCounts.set(c,m);}return m;}
+// Resolves true once the server has answered everything sent before it, false after ms (at most
+// FIRST_ANSWER_MS until the connection's first answer).
+function statsBarrier(bot,ms){
+ const c=bot._client,s=statsQueue(c);
+ return new Promise(res=>{
+  const e={resolve:null,at:Date.now()},before=s.replies;let t=null;
+  e.resolve=ok=>{e.resolve=null;clearTimeout(t);res(ok);};
+  s.next=e;
+  try{c.write('client_command',bot.supportFeature?.('respawnIsPayload')?{payload:1}:{actionId:'request_stats'});}
+  catch{if(s.next===e)s.next=null;else{const i=s.q.indexOf(e);if(i>=0)s.q.splice(i,1);}e.resolve=null;res(false);return;}
+  if(s.next===e){s.next=null;s.q.push(e);}
+  t=setTimeout(()=>{if(!e.resolve)return;e.resolve=null;   // stays queued: a late answer lands on it
+   if(s.replies===before&&++s.dry>=2&&!s.off){s.off=true;log('warn','The server does not answer statistics requests; storage clicks on this connection are checked the older, slower way');}
+   res(false);},Math.max(1,s.replies?ms:Math.min(ms,FIRST_ANSWER_MS)));
+ });
+}
+const barrierReady=bot=>{const c=bot?._client,s=c&&statsQueues.get(c);return !!(s&&s.hooked&&!s.off&&!require('../config/click-mode').classic()&&typeof bot._syncWindow==='function');};
+// The full-state request, then the statistics request. 'proved': the statistics answer came, with
+// a full state for this window before it. 'unproved': the full state came but the statistics answer
+// didn't (yet), so the caller waits for a quiet moment as before. Neither: the sync failed.
+async function fullState(bot,w,ms,message){
+ let got=0;const ev=`setWindowItems:${w.id}`,on=()=>{got++;};bot.on?.(ev,on);
+ try{
+  bot._syncWindow(w)?.catch?.(()=>{});
+  const ok=await statsBarrier(bot,ms);
+  if(got)return ok?'proved':'unproved';
+  throw Error(message);
+ }finally{bot.removeListener?.(ev,on);}
+}
 // Ask the server for its complete container + player + cursor state and wait for it.
 // The sync request is re-sent up to SYNC_TRIES times when the server doesn't answer
 // (a lagging server can drop or ignore it; a late reply to an earlier request still
@@ -69,17 +130,42 @@ function settlePackets(bot,quiet=80,max=600){
 const SYNC_TRIES=3;
 async function serverSync(bot,w,timeout,message,opts){
  trackCursor(bot);
- const each=Math.max(1000,Math.min(6000,Math.floor(timeout/2)));
+ const each=Math.max(1000,Math.min(6000,Math.floor(timeout/2)));let proved=false,tried=false;
  for(let attempt=1;;attempt++){
   if(w!==bot.inventory&&bot.currentWindow!==w)throw Error('Container closed or changed during transfer; reconcile before retrying');
-  if(attempt>=SYNC_TRIES){await cancel.network(()=>bot._syncWindow(w),timeout,message,bot,opts);break;}
-  try{await cancel.bounded(()=>bot._syncWindow(w),each,message,{grace:opts?.grace??cancel.GRACE_MS??0});break;}
+  const barrier=barrierReady(bot);tried=tried||barrier;
+  const run=ms=>barrier?()=>fullState(bot,w,ms,message).then(r=>{proved=r==='proved';}):()=>bot._syncWindow(w);
+  // The last try's own wait is longer than its limit, so the limit ends it and the session is reset as before.
+  if(attempt>=SYNC_TRIES){await cancel.network(run(timeout+1000),timeout,message,bot,opts);break;}
+  try{await cancel.bounded(run(Math.max(1,each-50)),each,message,{grace:opts?.grace??cancel.GRACE_MS??0});break;}
   catch(e){if(e instanceof cancel.CancelledError||e.message!==message)throw e;
    log('warn',`${message.replace(/; no further clicks sent$/,'')} (try ${attempt}/${SYNC_TRIES}); asking again`);
    cancel.check();await wait(250*attempt);}
  }
- if(!require('../config/click-mode').classic())await settlePackets(bot);
+ if(require('../config/click-mode').classic())return;
+ // Then a quiet moment, which also catches corrections a server plugin sends a tick later; longer
+ // when the statistics answer didn't come.
+ const slow=!proved&&(tried||!!statsQueues.get(bot?._client)?.off);
+ await settlePackets(bot,slow?300:80,slow?2000:600);
 }
+// Others using the chest of an open window (1.27.0): the most players the server said had it open
+// since the bot started opening it, minus the bot itself.
+const lidOf=new WeakMap();
+const lidKey=chest=>chest&&Number.isFinite(Number(chest.x))?`${Math.floor(chest.x)},${Math.floor(chest.y)},${Math.floor(chest.z)}`:null;
+// Opening it makes the server send the count again, the bot included, so it starts from nothing.
+function markLid(bot,chest){
+ const c=bot?._client,k=lidKey(chest);if(!c?.on||!k)return null;trackCursor(bot);const m=lids(c),now=Date.now();
+ if(m.size>256)for(const [key,v] of m)if(now-v.at>600000)m.delete(key);
+ m.set(k,{n:0,peak:0,at:now});return k;
+}
+function othersUsing(w){const o=lidOf.get(w);if(!o)return 0;const r=lidCounts.get(o.client)?.get(o.key);return r?Math.max(0,r.peak-1):0;}
+function sharedNote(w,name,put,gained){
+ const id=windowOrigins.get(w);let chest=null;try{if(Number.isInteger(id))chest=registry.list().find(c=>c.id===id);}catch{}
+ const what=gained<put?`${put-gained} of the ${put} ${name} the bot put in were taken out at the same time`:`${gained-put} more ${name} than the bot put in were added at the same time`;
+ log('warn',`${chest?.name||'Chest'} (#${id}): ${what} by someone else with the chest open (another bot or a player); counted as stored`);
+ if(Number.isInteger(id))require('./others').note(id,'someone else with the chest open',{item:name,put,gained});
+}
+function describeName(w,f){const i=w.slots.find(x=>x&&fp(x)===f);return i?.displayName||i?.name||'items';}
 // Item totals by name over every slot of the window plus the cursor. Clicks only move
 // items around inside this set, so a total that went down means items really left.
 function totals(w){const t=new Map();for(const i of [...w.slots,w.selectedItem])if(i)t.set(i.name,(t.get(i.name)||0)+i.count);return t;}
@@ -104,7 +190,8 @@ async function closeWindow(bot,w){return cancel.network(()=>w.close(),5000,'Cont
 // which no click translation can get wrong), opened again and fn runs again.
 async function withWindow(bot,chest,fn){
  for(let round=0;;round++){
-  const w=await openChest(bot,chest);windowOrigins.set(w,chest.id);recentByBot.set(bot,[chest.id,...recentChests(bot).filter(id=>id!==chest.id)].slice(0,2));
+  const lk=markLid(bot,chest);
+  const w=await openChest(bot,chest);windowOrigins.set(w,chest.id);if(lk)lidOf.set(w,{client:bot._client,key:lk});recentByBot.set(bot,[chest.id,...recentChests(bot).filter(id=>id!==chest.id)].slice(0,2));
   try{await wait(require('../config/speed').profile().openSettleMs);assertWindow(bot,w);
    // A leftover cursor item from an earlier click (and no transfer waiting for recovery): put it away first.
    if(!require('../config/click-mode').classic()&&w.selectedItem&&!holds.get()){await syncWindow(bot,w);assertWindow(bot,w);if(w.selectedItem)await putAwayCursor(bot,w,'left on the cursor from an earlier click');}
@@ -499,20 +586,25 @@ async function depositOnce(bot,w,f,amount,baseline,concurrent=false,interruptibl
   if(require('../config/speed').profile().shiftBatch){
    // Fast: shift-click every stack needed (whole stacks) in one go, checked once.
    const pick=[];let sum=0;for(const t of order){const x=w.slots[t];if(fp(x)!==f)continue;if(sum>=remaining)break;pick.push(t);sum+=x.count;}
-   const before=count(w,f),playerBefore=playerCount(w,f);
+   const before=count(w,f),playerBefore=playerCount(w,f),nm=describeName(w,f);
    try{await shiftMany(bot,w,pick);}catch(e){e.deposited=amount-remaining;throw e;}
-   const left=playerBefore-playerCount(w,f),gained=count(w,f)-before;
-   if(left<0||gained<0||(!concurrent&&gained!==left)||(concurrent&&gained<left)){const e=Error(`Deposit verification failed: the bot lost ${left} and the chest gained ${gained}`);if(gained>=Math.max(0,left))e.code='REPLAN';throw e;}
+   const left=playerBefore-playerCount(w,f),gained=count(w,f)-before,others=othersUsing(w)>0;
+   // 1.27.0: with someone else in the chest at the same time (TorikNet: "the bot lost 256 and the
+   // chest gained 192": the crafting bot was taking the same item), the chest's count says nothing
+   // about this bot's deposit; what left the bot's inventory (read after every click was answered) went in.
+   if(left<0||(!others&&(gained<0||(!concurrent&&gained!==left)||(concurrent&&gained<left)))){const e=Error(`Deposit verification failed: the bot lost ${left} and the chest gained ${gained}`);if(gained>=Math.max(0,left))e.code='REPLAN';throw e;}
+   if(others&&gained!==left)sharedNote(w,nm,left,gained);
    if(!left)break;   // the chest has no room left for these
    const cargo=Math.min(left,remaining);acct.extra+=left-cargo;remaining-=cargo;
    continue;
   }
   const n=Math.min(i.count,room(w,f,i));if(n<=0)break;
-  const before=count(w,f), playerBefore=playerCount(w,f);
+  const before=count(w,f), playerBefore=playerCount(w,f),nm=describeName(w,f);
   try{await moveSlots(bot,w,s,compatibleTargets(w,slots,f,i),n,f);}catch(e){e.deposited=amount-remaining;throw e;}
   // The chest gaining exactly n is the proof; the bot may have picked up more of the same meanwhile.
-  const left=playerBefore-playerCount(w,f),gained=count(w,f)-before;
-  if(left>n||(!concurrent&&gained!==n)||(concurrent&&left!==n&&gained<n))throw Error('Deposit verification failed');
+  const left=playerBefore-playerCount(w,f),gained=count(w,f)-before,others=othersUsing(w)>0;
+  if(left>n||(!others&&((!concurrent&&gained!==n)||(concurrent&&left!==n&&gained<n))))throw Error('Deposit verification failed');
+  if(others&&gained!==n)sharedNote(w,nm,n,gained);
   const cargo=Math.min(n,remaining);acct.extra+=n-cargo;remaining-=cargo;
  }
  // Whatever is left sits only in the hand stack: the bot keeps it as its hand food.
@@ -633,4 +725,4 @@ async function settleRecoveryWindow(bot){
  snapshot(chest,w,{allowRoleChange:true});pendingMoves.delete(w);
  await closeWindow(bot,w);return id;
 }
-module.exports={shiftMany,isGhost,fixClickPacket,trackCursor,totals,putAwayCursor,shiftPickup,shrinkMissing,canCloseWindow,absorbExtra,closeWindow,recentChests,syncWindow,settleRecoveryWindow,transfer,fp,moveSlots,playerSlots,playerCount,depositCargo,snapshot,invalidate,room,withWindow,capacity,compatibleTargets,assertWindow,canCloseWindow,confirmedClick};
+module.exports={othersUsing,statsBarrier,_statsQueue:c=>statsQueues.get(c),shiftMany,isGhost,fixClickPacket,trackCursor,totals,putAwayCursor,shiftPickup,shrinkMissing,canCloseWindow,absorbExtra,closeWindow,recentChests,syncWindow,settleRecoveryWindow,transfer,fp,moveSlots,playerSlots,playerCount,depositCargo,snapshot,invalidate,room,withWindow,capacity,compatibleTargets,assertWindow,canCloseWindow,confirmedClick};

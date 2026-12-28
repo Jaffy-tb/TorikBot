@@ -35,7 +35,7 @@
     const warn = [];
     if (!data.storageApi) warn.push("The storage plugin 1.17.0 or newer is needed: crafting gets its ingredients through it. Update it on the Plugins page.");
     if (c.botId == null) warn.push("Choose the crafting bot below.");
-    if (c.source === "supply" && !data.supplyChests.length) warn.push("Set up a supply chest: in Chest Manager give a chest next to a crafting table the role Bring-To. The storage bot brings the ingredients there.");
+    if (c.source === "supply" && !window.torikPlugins?.yourChests && !data.supplyChests.length) warn.push("Set up a supply chest: in Chest Manager give a chest next to a crafting table the role Bring-To. The storage bot brings the ingredients there.");
     const cond = data.condenser;
     if (cond?.role && cond.role !== "ignore") warn.push(`The Matter Condenser is registered as a ${cond.role} chest. Set it to Ignore in Chest Manager, or the storage bot puts items in it.`);
     section.querySelector("#cr-condenser").innerHTML = !cond ? "" : cond.stopped

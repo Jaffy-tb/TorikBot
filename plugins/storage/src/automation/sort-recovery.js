@@ -163,7 +163,14 @@ async function reconcile(bot,report=()=>{}){
   found.push({item:e.displayName,fingerprint:e.fingerprint,expected,carried,locations,total});
  }
  log('info','Sorting recovery: fresh item observations',{checked:ids,found});
- if(found.some(x=>x.total<x.expected))throw Error('Recovery could not locate all expected items in the affected chests and bot inventory; hold retained');
+ const short=found.filter(x=>x.total<x.expected);
+ if(short.length){
+  // 1.27.0: another bot (crafting, librarian) or a player took from these chests during the
+  // transfer: that explains the shortfall, so the transfer is closed instead of held.
+  const seen=require('../storage/others').since(Number(j.startedAt)||Date.now()-15*60*1000,ids);
+  if(!seen.length)throw Error('Recovery could not locate all expected items in the affected chests and bot inventory; hold retained');
+  log('warn',`Sorting recovery: ${short.map(x=>`${x.expected-x.total} ${x.item||'items'}`).join(', ')} not found in the affected chests or the bot, but ${[...new Set(seen.map(e=>e.by))].join(', ')} took from them during the transfer; closing it`);
+ }
  cancel.check();if(bot.currentWindow||bot.inventory?.selectedItem)throw Error('Recovery cannot clear an open window or cursor');
  holds.clear();
  log('info','Sorting recovery verified; stale transfer plan discarded',{checked:ids});

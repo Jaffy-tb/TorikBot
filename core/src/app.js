@@ -34,6 +34,7 @@ app.use(auth.middleware);
 auth.routes(app, path.join(__dirname, "../public/login.html"), { onChanged: () => io.disconnectSockets(true) });
 require("./system/env-import").run({ log });
 io.use(auth.socketGuard);
+// rc.110: plugins come from a library and work without each other (plugins/library.js, standalone/).
 // rc.108: API calls skip the dashboard's files (web/public-files.js).
 app.use(require("./web/public-files").skipApi(express.static(path.join(__dirname, "../public"), { index: "index.html" })));
 
@@ -48,7 +49,15 @@ require("./bot/chat-guard").setConsoleWords(() => registry.commands.keys());
 const pluginRouter = pluginHost.Router();
 // The storage bot can't change while tasks are queued or running: they belong to it.
 bots.addStorageBotVeto(() => queue.anyBusy() || queue.active().length ? "Wait for queued tasks to finish (or cancel them) before changing the storage bot." : null);
-const plugins = pluginHost.loadPlugins({ connection: bot, bots, navigation, cancellation, queue, db, log, settings, router: pluginRouter, registry });
+const PLUGINS_DIR = path.resolve(__dirname, "../../plugins");
+const library = require("./plugins/library").create({ db, dir: settings.pluginLibrary, pluginsDir: PLUGINS_DIR, log,
+  choiceFile: path.join(process.env.TORIKBOT_DATA_DIR || path.resolve(__dirname, "../../data"), "plugins-choice.txt") });
+library.sync();
+// Small versions of what plugins ask each other for, when the plugin that gives it isn't used.
+const uses = name => pluginHost.uses({ db, settings }, name);
+const standalone = require("./standalone").start({ db, bots, goals: bot.goals, log, uses });
+const plugins = pluginHost.loadPlugins({ connection: bot, bots, navigation, cancellation, queue, db, log, settings, router: pluginRouter, registry, storageOff: standalone.on.chests });
+require("./standalone").routes(app, { ...standalone, bots, goals: bot.goals, log });
 // ---- Errors page: recent errors/warnings tagged by bot and plugin ---------
 errorLog.configure({
   plugins: plugins.map(p => p.name),
@@ -217,12 +226,11 @@ function pluginList() {
   const off = pluginHost.disabledSet(db);
   return plugins.map(p => {
     const enabled = !off.has(p.name);
-    return { name: p.name, version: p.version, description: p.description, enabled, loaded: p.loaded, error: p.error,
-      restartNeeded: p.error ? enabled !== p.enabled : enabled !== p.loaded };
+    return { name: p.name, title: library.entry(p.name)?.title || p.name, removing: library.removing(p.name), version: p.version, description: p.description, enabled, loaded: p.loaded, error: p.error,
+      restartNeeded: library.removing(p.name) || (p.error ? enabled !== p.enabled : enabled !== p.loaded) };
   });
 }
 const bootId = Date.now().toString(36);
-const PLUGINS_DIR = path.resolve(__dirname, "../../plugins");
 const pluginInstall = require("./plugins/install");
 const pluginsMounted = settings.localOnly || pluginInstall.isMounted(PLUGINS_DIR);
 const coreUpdate = require("./system/core-update");
@@ -230,7 +238,7 @@ const runningBuild = coreUpdate.buildId(path.resolve(__dirname, ".."));
 const coreMounted = settings.localOnly || pluginInstall.isMounted(path.resolve(__dirname, ".."));
 const coreInfo = () => ({ ...coreUpdate.status({ runningBuild }), mounted: coreMounted });
 const pluginsInfo = () => ({ plugins: pluginList(), supervised: settings.supervised, busy: queue.busy(), bootId,
-  upload: { enabled: auth.enabled, mounted: pluginsMounted }, auth: auth.enabled, installed: installedSinceBoot, core: coreInfo() });
+  upload: { enabled: auth.enabled, mounted: pluginsMounted }, auth: auth.enabled, installed: installedSinceBoot, library: library.available ? library.list() : null, core: coreInfo() });
 const installedSinceBoot = [];
 app.get("/api/plugins", (req,res) => res.json(pluginsInfo()));
 // Upload a plugin zip (same zips as releases/plugins-<name>.zip). Needs the dashboard
@@ -238,15 +246,37 @@ app.get("/api/plugins", (req,res) => res.json(pluginsInfo()));
 app.post("/api/plugins/upload", express.raw({ type: () => true, limit: "60mb" }), (req,res) => {
   if (!auth.enabled) return res.status(403).json({ error: (settings.localOnly ? "Set a dashboard password in Settings → General first. " : "Set DASHBOARD_PASSWORD in .env first. ") + "Uploading a plugin runs its code on your server, so it is only allowed when the dashboard has a password." });
   if (!req.body?.length) return res.status(400).json({ error: "Choose a .zip file" });
+  // A zip that isn't one of the plugins this version came with: the owner says yes first.
+  const official = library.available && library.official(req.body);
+  if (library.available && !official && req.query.trust !== "1") return res.status(409).json({ unknown: true, error: "This plugin didn't come with this version of TorikBot. A plugin can do anything on your computer that TorikBot can, so only add it if you trust where you got it." });
   try {
     const r = pluginInstall.installZip(req.body, PLUGINS_DIR, { requireFrom: __dirname });
-    installedSinceBoot.push(r.name);
+    installedSinceBoot.push(r.name); library.keep(r.name);
     log("warn", `Plugin ${r.name} ${r.replaced ? `updated${r.previousVersion ? " from " + r.previousVersion : ""}` : "installed"}${r.version ? " to " + r.version : ""} from the dashboard; loads after restart`, { files: r.files, missingPackages: r.missingPackages });
     res.json({ result: r, ...pluginsInfo() });
   } catch (e) {
     log("warn", `Plugin upload refused: ${e.message}`);
     res.status(400).json({ error: e.message });
   }
+});
+// One click on the Plugins page: add a plugin from the library, or take one out.
+app.post("/api/plugins/library/:name", (req,res) => {
+  try {
+    const added = library.add(req.params.name);
+    for (const n of added) { installedSinceBoot.push(n); pluginHost.setEnabled(db, n, true); }
+    if (added.length) log("info", `Plugins added from the dashboard: ${added.join(", ")}; they load after restart`);
+    res.json({ added, ...pluginsInfo() });
+  } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+app.post("/api/plugins/library/:name/keep", (req,res) => { library.keep(req.params.name); res.json(pluginsInfo()); });
+app.delete("/api/plugins/library/:name", (req,res) => {
+  try {
+    if (!library.available) return res.status(404).json({ error: "This install has no plugin library" });
+    const i = installedSinceBoot.indexOf(req.params.name); if (i >= 0) installedSinceBoot.splice(i, 1);
+    library.remove(req.params.name);
+    log("info", `Plugin ${req.params.name} is removed at the next start; its saved data stays`);
+    res.json(pluginsInfo());
+  } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 // ---- Core updates (Plugins page) -------------------------------------------
 // Upload a core zip (releases/core.zip). It is checked and staged now; system/core-guard.js
@@ -320,14 +350,20 @@ for (const p of plugins.filter(p => p.loaded)) {
   app.use(`/plugins/${encodeURIComponent(p.name)}`, express.static(pub, { maxAge: 0 }));
   if (fs.existsSync(path.join(pub, "ui.js"))) pluginUi.push(`/plugins/${encodeURIComponent(p.name)}/ui.js?v=${encodeURIComponent(p.version || "0")}-${bootId}`);
 }
+// What a page tells about plugins that aren't used: { plugin: { chests: ["take","put"], notes: [text] } },
+// from the "without" part of each plugin's package.json ("a,b" = none of these).
+const pageNotes = Object.fromEntries(plugins.filter(p => p.loaded && p.torikbot).map(p => [p.name, {
+  chests: standalone.on.chests ? p.torikbot.chests || [] : [],
+  notes: Object.entries(p.torikbot.without || {}).filter(([names]) => names.split(",").every(n => !uses(n))).map(([names, text]) => ({ without: names.split(",").map(n => library.entry(n)?.title || n), text }))
+}]).filter(([, v]) => v.chests.length || v.notes.length));
 app.get("/api/plugins.js", (req,res) => {
   const loaded = plugins.filter(p => p.loaded).map(p => p.name);
   // Plugin scripts call TorikUI.registerPage(...) before app.js runs; app.js builds those pages.
   res.type("application/javascript").set("Cache-Control", "no-store")
-    .send(`window.torikPlugins=${JSON.stringify({ loaded, pages: registry.pagesByPlugin, auth: auth.enabled, localOnly: settings.localOnly })};
+    .send(`window.torikPlugins=${JSON.stringify({ loaded, pages: registry.pagesByPlugin, auth: auth.enabled, localOnly: settings.localOnly, yourChests: standalone.on.chests, homeTrip: standalone.on.trip, pageNotes })};
 ${settings.localOnly ? 'document.documentElement.classList.add("local-only");' : ""}
 window.TorikUI={queue:[],registerPage(page){this.queue.push(page);}};
-${pluginUi.map(src => `document.write(${JSON.stringify(`<script src="${src}"></script>`)});`).join("\n")}`);
+${[...(standalone.on.chests || standalone.on.trip ? [`/js/your-chests.js?v=${bootId}`] : []), ...pluginUi].map(src => `document.write(${JSON.stringify(`<script src="${src}"></script>`)});`).join("\n")}`);
 });
 app.put("/api/plugins/:name", (req,res) => {
   const plugin = plugins.find(p => p.name === req.params.name);
@@ -347,7 +383,7 @@ app.post("/api/system/restart", (req,res) => {
 
 // Plugin routes live under /api too, so the rc.18 dashboard URLs keep working.
 app.use("/api", pluginRouter);
-app.get(['/overview','/bot-control','/tasks','/logs','/errors','/settings','/plugins',...registry.pages],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
+app.get(['/overview','/bot-control','/tasks','/logs','/errors','/settings','/plugins','/your-chests',...registry.pages],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
 // Any other single-segment page (e.g. /storage while its plugin is off) opens the
 // dashboard, which falls back to Overview.
 app.get(['/bot/:id','/bot/:id/:page'],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
@@ -390,8 +426,8 @@ setInterval(()=>{
  queue.processQueue().catch(e=>log("error","Queue polling failed",{error:e.message}));
 },2000).unref();
 
-server.listen(settings.webPort, settings.webHost, () => {
-  log("info", `TorikBot dashboard listening on ${settings.webHost}:${settings.webPort} (core ${require("../package.json").version}, build ${runningBuild || "?"})`);
+server.listen(settings.webPipe ? { path: settings.webPipe } : { port: settings.webPort, host: settings.webHost }, () => {
+  log("info", `TorikBot dashboard ${settings.webPipe ? "ready for its window" : `listening on ${settings.webHost}:${settings.webPort}`} (core ${require("../package.json").version}, build ${runningBuild || "?"})`);
   // The dashboard is up: a just-installed core update passes its trial in 15 seconds.
   require("./system/core-guard").ready();
   bot.autoStart().catch(e => log("error", "Auto start failed", { error: e.message }));
@@ -431,6 +467,7 @@ async function shutdown() {
   // restart (rc.60). Then plugins shut down and the bots leave.
   try { await queue.stop(Math.min(10000, stopStaggerMs())); } catch {}
   try { await pluginHost.shutdownPlugins(plugins, registry); } catch {}
+  try { standalone.stop(); } catch {}
   await bot.disconnect({ staggered: true, maxTotalMs: Math.max(0, stopStaggerMs() - (Date.now() - started)) });
   await new Promise(r => setTimeout(r, 500));
   io.close(); server.close(() => process.exit(0));

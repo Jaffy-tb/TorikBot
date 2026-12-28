@@ -254,8 +254,30 @@
     };
     try { ui().socket?.on?.("speed", d => { speed = d; if (!sec.hidden) drawSpeed(sec); }); } catch {}
   }
+  // Windows: TorikBot's window answers /window/updates itself (packaging/windows/window).
+  async function mountUpdates(sec) {
+    const call = body => fetch("/window/updates", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}).then(r => r.ok ? r.json() : null);
+    let now = await call().catch(() => null); if (!now) return;
+    const box = document.createElement("div"); box.className = "set-block";
+    box.innerHTML = `<h3>Updates</h3><p id="sv-update-note" role="status"></p>
+<label class="inline"><input type="checkbox" id="sv-update-auto"> Install updates automatically</label>
+<p class="muted">The bots leave the server for a minute or two and come back after the update. It waits until you aren't using this window.</p>
+<div style="margin-top:8px"><button class="action" type="button" id="sv-update-go"></button></div>`;
+    sec.append(box);
+    const auto = $s(box, "#sv-update-auto"), go = $s(box, "#sv-update-go"), note = $s(box, "#sv-update-note");
+    const show = s => {
+      if (!s) return; now = s; const working = s.step !== "idle";
+      auto.checked = s.automatic; go.disabled = working; go.textContent = s.latest ? `Update to ${s.latest}` : "Check for updates";
+      note.textContent = s.step === "checking" ? "Checking..." : s.step === "downloading" ? `Downloading ${s.latest}: ${s.percent}%` : s.step === "installing" ? "Installing. TorikBot closes and opens again..."
+        : `You have ${s.version}. ${s.error ? `${s.error}.` : s.latest ? `${s.latest} is available.${s.failed ? " The last try did not install it." : ""}` : s.checkedAt ? "This is the newest version." : ""}`;
+    };
+    auto.onchange = () => call({ automatic: auto.checked }).then(show, () => {});
+    go.onclick = () => { go.disabled = true; call({ action: now.latest ? "install" : "check" }).then(show, () => {}); };
+    show(now); setInterval(() => { if (!sec.hidden) call().then(show, () => {}); }, 2000);
+  }
   function mountGeneral(sec) {
     mountSpeed(sec);
+    if (window.torikPlugins?.localOnly) mountUpdates(sec);
     try { $s(sec, "#sv-tz").innerHTML = (Intl.supportedValuesOf?.("timeZone") || []).map(z => `<option value="${z}">`).join(""); } catch {}
     $s(sec, "#sv-server").onsubmit = e => { e.preventDefault(); const f = e.target; send(sec, "/api/settings/server", "PUT", { host: f.host.value, port: f.port.value }, "Server saved. Bots use it on their next connection"); document.activeElement?.blur(); };
     $s(sec, "#sv-owner").onsubmit = e => { e.preventDefault(); send(sec, "/api/settings/owner", "PUT", { owner: e.target.owner.value }, "Owner saved"); document.activeElement?.blur(); };

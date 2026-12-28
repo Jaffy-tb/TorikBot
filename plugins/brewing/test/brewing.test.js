@@ -480,3 +480,25 @@ test("1.3.2: started before auto-login finished (bot not 'online' yet): waits, t
   assert.match(s.rules()[0].note, /1 in the chest of 1/);
   r.stop();
 });
+
+test("1.3.4: without the storage plugin: ingredients from the chest you picked, potions into the other one", async t => {
+  const Database = require("better-sqlite3");
+  const st = new Vec3(3, 64, 0), take = new Vec3(10, 64, 10), put = new Vec3(-4, 64, 0);
+  const bot = fakeBot({ stands: [st], chests: { [take.toString()]: { items: [stack("glass_bottle", 16), stack("nether_wart", 16), stack("sugar", 16), stack("blaze_powder", 8)] }, [put.toString()]: { title: "Potions", items: [] } } });
+  bot.registry = { ...require("prismarine-registry")("1.21.4") };
+  const db = new Database(":memory:"); db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
+  const chests = require("../../../core/src/standalone/chests").create({ db, goals, bots: { list: () => [{ id: 1 }], get: () => ({ getBot: () => bot }) } });
+  const before = globalThis.TorikBotShared; globalThis.TorikBotShared = { ...before, storage: chests.api };
+  t.after(() => { globalThis.TorikBotShared = before; chests.stop(); });
+  chests.add({ x: take.x, y: take.y, z: take.z, use: "take" }); chests.add({ x: put.x, y: put.y, z: put.z, use: "put" });
+  const s = store.create(db);
+  s.setConfig({ botId: 1, stands: [st], water: { x: 0, y: 64, z: 4 }, output: "storage" });
+  s.addOrder({ potion: "swiftness", count: 3 });
+  const r = createRunner({ bot, id: 1, store: s, goals, walk: walkOf(bot), brewMs: 1200, shared: () => globalThis.TorikBotShared });
+  r.start();
+  const done = await runUntil(r, () => s.orders()[0].status === "done", 60000); r.stop();
+  assert.ok(done, JSON.stringify(s.orders()[0]) + JSON.stringify(r.view()));
+  const got = bot.chestMap.get(put.toString()).slots.filter(it => it?.name === "potion");
+  assert.strictEqual(got.length, 3); assert.ok(got.every(it => contentsOf(it) === "swiftness"));
+  assert.deepStrictEqual(chests.contents(1), [], "it took whole stacks and knows the chest is empty now");
+});

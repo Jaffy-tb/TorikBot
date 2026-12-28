@@ -139,12 +139,12 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
         if (r?.refused?.length) return `${R.itemLabel(item)}: ${r.refused[0].reason}`;
       } catch (e) { problem(`the controller couldn't take a request for ${R.itemLabel(item)}: ${e.message}`); }
     }
-    return `${R.itemLabel(item)}: nothing can make it here; put some into storage`;
+    return `${R.itemLabel(item)}: nothing can make it here; put some into ${shared().storage?.basic ? "a chest it takes from" : "storage"}`;
   }
   function describeAsk(item, a, st) {
     const who = { craft: `crafting order #${a.id}`, smelt: `smelting order #${a.id}`, controller: "a controller request" }[a.kind];
     if (!st) return `${R.itemLabel(item)}: asked ${who}`;
-    if (st.status === "done") return `${R.itemLabel(item)}: ${who} is done, waiting for the storage bot to sort it`;
+    if (st.status === "done") return `${R.itemLabel(item)}: ${who} is done, waiting for ${shared().storage?.basic ? "it to reach a chest the bot takes from" : "the storage bot to sort it"}`;
     return `${R.itemLabel(item)}: waiting for ${who}${st.count ? ` (${st.made || 0}/${st.count}, ${st.status})` : ` (${st.status})`}`;
   }
 
@@ -316,7 +316,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       return stored;
     }
     const dump = tradeChests().dumpChestName(store.db);
-    say(`putting ${n} ${R.label(target)} into "${dump}" (the storage bot sorts them)`);
+    say(`putting ${n} ${R.label(target)} into ${shared().storage?.basic ? "your chest" : `"${dump}" (the storage bot sorts them)`}`);
     let stored = 0, r = null;
     for (let t = 0; t < 3 && countState(target); t++) {
       r = await tradeChests().depositNamed(bot, { goals, walk, say, check, name: dump, known: tradeChests().namedSpots(store.db, dump), pick, probeRadius: 24, probeMax: 32, alsoHold: i => BREWING_ITEMS.has(i.name) || P.isBottle(i) });
@@ -363,6 +363,8 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       lookForStands();
       const c = cfg();
       if (!c.stands.length) throw new Error(`no brewing stands: none set and none found within ${c.findRadius} blocks of the water or the bot`);
+      // Without the storage plugin: look into the picked chests nobody opened lately (core's Your chests).
+      await shared().storage?.refresh?.(bot, { goals, walk, say, check });
       const pl = R.plan(order, item => carried(item) + storageStock(item));
       // Finished potions it already carries (a delivery the server half ignored) count first.
       if (countState(pl.target)) {

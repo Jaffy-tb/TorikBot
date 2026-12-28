@@ -20,6 +20,8 @@ module.exports = {
   owner: process.env.BOT_OWNER || "",
   webPort: number(process.env.WEB_PORT, 3000),
   webHost: process.env.WEB_HOST || "0.0.0.0",
+  // Windows version: a named pipe that only its own window uses, instead of a network port.
+  webPipe: process.env.TORIKBOT_PIPE || "",
   // Navigation safety floor. The storage plugin reads the same STORAGE_MIN_Y.
   storageMinY: Math.floor(number(process.env.STORAGE_MIN_Y || -64, -64)),
   autoStart: String(process.env.BOT_AUTO_START || "true").toLowerCase() === "true",
@@ -29,6 +31,8 @@ module.exports = {
   // Every folder in plugins/ is available automatically. PLUGIN_PATHS adds more
   // (comma-separated, absolute or relative to the project root), e.g. a plugin in its own repo.
   pluginPaths: (process.env.PLUGIN_PATHS || "").split(",").map(s => s.trim()).filter(Boolean),
+  // Plugins that come with the program as zips (plugins/library.js); the folder may be missing.
+  pluginLibrary: process.env.TORIKBOT_PLUGIN_LIBRARY || require("path").resolve(__dirname, "../../../plugin-library"),
   // Set by docker-compose: the container restarts by itself when the app exits.
   // Windows version: the dashboard answers on this computer only (web/local-only.js).
   localOnly: String(process.env.TORIKBOT_LOCAL_ONLY || "false").toLowerCase() === "true",

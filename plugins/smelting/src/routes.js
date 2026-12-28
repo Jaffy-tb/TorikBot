@@ -32,7 +32,7 @@ function mount(router, { ctx, store, storage, preview, enqueue, stop, recipes, c
     return {
       chests, chestPick: chestPick(S),
       config: cfg,
-      storageOn: !!S,
+      storageOn: !!S, ownChests: !!S?.basic,
       storageBot: (() => { const id = ctx.bots.storageBotId(); const b = ctx.bots.list().find(x => x.id === id); return b ? { id, name: b.name, online: ctx.bot.getState().status === "online" } : null; })(),
       // Who smelts: the storage bot (botId null) or another bot.
       smelter: (() => { const id = otherBot(); if (id == null) return null; return { id, name: nameOf(id), online: !!live.get(id)?.entity, stage: running()?.botId === id ? running().stage : null }; })(),
@@ -78,8 +78,10 @@ function mount(router, { ctx, store, storage, preview, enqueue, stop, recipes, c
   }));
   // Find furnaces, blast furnaces and smokers near the storage bot and add them.
   router.post("/smelting/furnaces/find", wrap(req => {
-    const bot = ctx.bot.getBot();
-    if (!bot?.entity) throw Object.assign(new Error("The storage bot needs to be in the world to look for furnaces"), { status: 409 });
+    const own = !!storage()?.basic, id = otherBot();   // no storage plugin: the chosen bot looks
+    if (own && id == null) throw Object.assign(new Error("Choose the bot that smelts first"), { status: 409 });
+    const bot = own ? live.get(id) : ctx.bot.getBot();
+    if (!bot?.entity) throw Object.assign(new Error(`${own ? nameOf(id) : "The storage bot"} needs to be in the world to look for furnaces`), { status: 409 });
     const radius = Math.max(4, Math.min(48, Math.floor(Number(req.body?.radius) || 24)));
     const ids = ["furnace", "blast_furnace", "smoker"].map(n => bot.registry.blocksByName[n]?.id).filter(x => x != null);
     const found = findBlocks(bot, { matching: ids, point: bot.entity.position, maxDistance: radius, count: 64, budgetMs: 300 });

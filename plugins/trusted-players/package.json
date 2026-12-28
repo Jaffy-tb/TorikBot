@@ -1,9 +1,14 @@
 {
   "name": "torikbot-trusted-players",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Trusted players: auto-accept their /tpa requests and only alert about untrusted players nearby.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Trusted players"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

@@ -1,9 +1,26 @@
 {
   "name": "torikbot-trading",
-  "version": "1.4.19",
+  "version": "1.4.20",
   "private": true,
   "description": "Emerald trading: a bot takes the trade item from supply chests, trades it to villagers for emeralds on a timer, and puts the emeralds away.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Emerald trading",
+    "worksWith": [
+      "storage",
+      "crafting"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "trades what is in the supply chests you set here, then what is in your chests.",
+      "crafting": "can craft sticks itself, but nothing makes other items when they run out."
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

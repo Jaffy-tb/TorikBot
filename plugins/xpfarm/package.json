@@ -1,9 +1,29 @@
 {
   "name": "torikbot-xpfarm",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "private": true,
   "description": "XP farm: armadillo + Infestation farm (silverfish only) or a mob grinder (stand and kill the chosen mobs).",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "XP farm",
+    "worksWith": [
+      "combat",
+      "storage",
+      "inventory-drop",
+      "anvil"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "combat": "hits mobs in reach by itself, but doesn't put on armor, use totems, run from danger or go back after dying.",
+      "storage": "takes a sword and armor from your chests, and puts drops it can't sell into your chests.",
+      "inventory-drop": "goes home with the home command on the Your chests page and puts its things into your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

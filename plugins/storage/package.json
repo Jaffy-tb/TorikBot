@@ -1,10 +1,16 @@
 {
   "name": "torikbot-storage",
-  "version": "1.26.15",
+  "version": "1.27.1",
   "private": true,
   "description": "Storage plugin for TorikBot: chest registry, item index, sorting, delivery and auto-eat.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Storage",
+    "worksWith": [
+      "inventory-drop"
+    ]
+  },
   "scripts": {
     "test": "node --test test/*.test.js"
   },

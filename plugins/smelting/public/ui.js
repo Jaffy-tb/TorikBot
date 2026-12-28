@@ -45,9 +45,9 @@
     const st = data.status || {}, sb = data.storageBot;
     section.querySelector("#sm-status").innerHTML = `
       ${data.storageOn ? "" : '<p class="warn">The storage plugin (1.17.0 or newer) must be on: smelting takes its input and fuel out of storage.</p>'}
-      ${data.smelter ? `<p><b>${esc(data.smelter.name)}</b> smelts (${data.smelter.online ? "online" : "offline"}). It takes items from the chests itself and tells the storage bot what it took.
+      ${data.smelter ? `<p><b>${esc(data.smelter.name)}</b> smelts (${data.smelter.online ? "online" : "offline"}). It takes items from the chests itself${data.ownChests ? "" : " and tells the storage bot what it took"}.
         ${data.smelter.stage ? `<b>Running: ${esc(data.smelter.stage)}</b>` : ""}</p>${data.reportContents ? "" : '<p class="warn">A smelting bot other than the storage bot needs the storage plugin 1.18.0 or newer.</p>'}`
-      : `<p>Runs on the storage bot${sb ? ` <b>${esc(sb.name)}</b> (${sb.online ? "online" : "offline"})` : ""}, as a task in its queue between sorting jobs.
+      : data.ownChests ? '<p class="warn">Choose the bot that smelts below.</p>' : `<p>Runs on the storage bot${sb ? ` <b>${esc(sb.name)}</b> (${sb.online ? "online" : "offline"})` : ""}, as a task in its queue between sorting jobs.
       ${data.queued.length ? `<b>Run ${data.queued[0].status === "running" ? "in progress" : "queued"} (task #${data.queued[0].id}).</b>` : ""}</p>`}
       <p class="muted">Last run ${ago(st.lastRunAt)}${st.lastMessage ? `: ${esc(st.lastMessage)}` : ""}</p>
       ${st.lastError ? `<p class="warn">Last run failed: ${esc(st.lastError)}</p>` : ""}
@@ -60,7 +60,7 @@
     section.querySelector("#sm-rules").innerHTML = (["order", "keep", "all"].map(t => groups[t].map(ruleLine).join("")).join("")) || '<p class="muted">No rules yet. Add one below.</p>';
     section.querySelector("#sm-furnaces").innerHTML = data.furnaces.length
       ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Kind</th><th>Where</th><th>Contents (last seen)</th><th></th></tr></thead><tbody>${data.furnaces.map(furnaceLine).join("")}</tbody></table></div>`
-      : '<p class="muted">No furnaces yet. Stand the storage bot near them and press Find furnaces, or add one by its coordinates.</p>';
+      : `<p class="muted">No furnaces yet. Stand ${data.ownChests ? "the smelting bot" : "the storage bot"} near them and press Find furnaces, or add one by its coordinates.</p>`;
   }
 
   function fillForms(section) {
@@ -80,10 +80,10 @@
   function fillBot(section) {
     const f = section.querySelector("#sm-bot"), c = data.config;
     const sb = data.bots.find(b => b.storage);
-    f.bot.innerHTML = `<option value="">The storage bot${sb ? ` (${esc(sb.name)})` : ""}</option>` + data.bots.filter(b => !b.storage).map(b =>
+    f.bot.innerHTML = `<option value="">${data.ownChests ? "Choose a bot" : "The storage bot"}${sb ? ` (${esc(sb.name)})` : ""}</option>` + data.bots.filter(b => !b.storage).map(b =>
       `<option value="${b.id}" ${b.jobs.length && c.botId !== b.id ? "disabled" : ""}>${esc(b.name)}${b.online ? "" : " (offline)"}${b.jobs.length ? ` (${esc(b.jobs.join(", "))})` : ""}</option>`).join("");
     f.bot.value = data.smelter ? String(data.smelter.id) : "";
-    section.querySelector("#sm-bot-note").textContent = data.smelter
+    section.querySelector("#sm-bot-note").textContent = data.ownChests ? "This bot takes the input and fuel from your chests, loads the furnaces and puts the results into your chests. Bots with another job are greyed out." : data.smelter
       ? "This bot walks to the storage chests, takes the input and fuel, reports what it took so the counts stay right, loads the furnaces and puts the results into the dumpchest."
       : "The storage bot does it between its sorting jobs. Pick another bot to keep the storage bot free. Bots with another job are greyed out.";
   }
@@ -125,7 +125,7 @@
           <div><button class="button" type="submit">Add always-smelt rule</button></div></form>
         <p class="muted">Orders go first (oldest first), then keep-stock rules, then always-smelt rules. "Keep" counts the item in Storage and Drop-Off chests plus what's already in the furnaces.</p>
         <h3>Furnaces</h3>
-        <form id="sm-find" class="bot-form"><label>Find furnaces, blast furnaces and smokers within <input name="radius" type="number" min="4" max="48" value="24" style="width:70px"> blocks of the storage bot</label><div><button class="button" type="submit">Find furnaces</button></div></form>
+        <form id="sm-find" class="bot-form"><label>Find furnaces, blast furnaces and smokers within <input name="radius" type="number" min="4" max="48" value="24" style="width:70px"> blocks of the ${window.torikPlugins?.yourChests ? "smelting" : "storage"} bot</label><div><button class="button" type="submit">Find furnaces</button></div></form>
         <form id="sm-add-furnace" class="bot-form"><label>X <input name="x" type="number" required style="width:110px"></label><label>Y <input name="y" type="number" required style="width:80px"></label><label>Z <input name="z" type="number" required style="width:110px"></label><div><button class="button secondary" type="submit">Add by coordinates</button></div></form>
         <div id="sm-furnaces"></div>
         <p class="muted">Blast furnaces only take ores, raw metal and iron or gold gear; smokers only take food. Both work twice as fast, so they're used first for those.</p>
@@ -145,7 +145,7 @@
         if (source === "chest" && !f.chest.value) { TorikUI.toast("Pick the chest"); return; }
         call("/api/smelting/config", "PUT", { source, sourceChestId: f.chest.value || null }).then(() => { TorikUI.toast(source === "chest" ? "Takes from that chest" : "Takes from the whole storage network"); render(section); }).catch(() => fillSource(section)); };
       $("#sm-source").onchange = e => { if (e.target.name === "chest" && e.target.value) $("#sm-source").querySelector('input[value="chest"]').checked = true; saveSource(); };
-      $("#sm-bot").onchange = e => call("/api/smelting/config", "PUT", { botId: e.target.value || null }).then(() => { TorikUI.toast(data.smelter ? `${data.smelter.name} smelts now` : "The storage bot smelts now"); render(section); }).catch(() => fillBot(section));
+      $("#sm-bot").onchange = e => call("/api/smelting/config", "PUT", { botId: e.target.value || null }).then(() => { TorikUI.toast(data.smelter ? `${data.smelter.name} smelts now` : data.ownChests ? "No bot smelts now" : "The storage bot smelts now"); render(section); }).catch(() => fillBot(section));
       $("#sm-stop").onclick = () => call("/api/smelting/stop", "POST", {}).then(() => render(section)).catch(() => {});
       $("#sm-run").onclick = () => call("/api/smelting/run", "POST", {}).then(() => render(section)).catch(() => {});
       $("#sm-auto").onchange = e => call("/api/smelting/config", "PUT", { enabled: e.target.checked }).then(() => render(section)).catch(() => {});

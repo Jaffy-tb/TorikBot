@@ -1,9 +1,14 @@
 {
   "name": "torikbot-shop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Server shop: open /shop for a bot, read the window (names, labels, lore, prices) and click slots to browse.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Shop"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

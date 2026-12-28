@@ -50,7 +50,7 @@ async function sortOwnInventory(bot,report=()=>{},{only:onlyItems=null}={}){
  if(bot.currentWindow||bot.inventory?.selectedItem)throw Error('Close the current container or reconcile the cursor first');
  await require('./food').ensureHandFood?.(bot);cancel.check();
  const cargo=inventoryPlan(bot,onlyItems), total=cargo.reduce((n,e)=>n+e.count,0);if(!total){if(!onlyItems)await returnMixedBoxes(bot,report);const left=mixedHeld(bot).length;return {moved:0,remaining:left,message:left?`${left} mixed shulker box(es) could not go back to the Drop-Off chest`:'Bot inventory already clear (food reserve excluded)'};}
- const journal={kind:'sort_batch',origin:'bot_inventory',source:null,affected:recentChests(bot).slice(),cargo,confirmedMoved:0,confirmedReturned:0};
+ const journal={kind:'sort_batch',origin:'bot_inventory',source:null,affected:recentChests(bot).slice(),cargo,confirmedMoved:0,confirmedReturned:0,startedAt:Date.now()};
  const targets=active();if(!targets.length)throw Error('Cannot empty bot inventory: no enabled Storage chests above minimum Y');
  const count=()=>cargo.reduce((n,e)=>n+e.count,0);
  const route=placement.router();const want=()=>cargo.map(e=>({fingerprint:e.fingerprint,name:e.name,count:e.count}));

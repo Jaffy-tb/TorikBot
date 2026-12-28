@@ -1,9 +1,23 @@
 {
   "name": "torikbot-autoeat",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "Auto eat for every bot: eats allowed food when hungry, fetches more (Food chest, storage network or home) when it runs out, then goes back to its job.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Auto eat",
+    "worksWith": [
+      "storage"
+    ],
+    "chests": [
+      "food"
+    ],
+    "without": {
+      "storage": "takes food from chests marked as food on the Your chests page, or the ones you list here."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

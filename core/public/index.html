@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>TorikBot</title>
   <link rel="stylesheet" href="/css/app.css?v=30">
-  <link rel="stylesheet" href="/css/theme.css?v=3">
+  <link rel="stylesheet" href="/css/theme.css?v=4">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -136,7 +136,7 @@
     </section>
     <section class="panel" id="bots" hidden>
       <div class="section-head"><div><p class="eyebrow">ACCOUNTS</p><h2>Bots</h2></div></div>
-      <p class="muted">Each bot is its own Minecraft account. The <b>storage bot</b> runs storage work (scanning, sorting, deliveries); the others can connect, chat and move. <b>Help with storage</b> makes a bot a storage helper: it shares the storage work with the storage bot.<span class="vpn-help"> Give bots different VPNs so the server sees different IPs.</span></p>
+      <p class="muted">Each bot is its own Minecraft account. <span data-plugin="storage">The <b>storage bot</b> runs storage work (scanning, sorting, deliveries); the others can connect, chat and move. <b>Help with storage</b> makes a bot a storage helper: it shares the storage work with the storage bot.</span><span class="vpn-help"> Give bots different VPNs so the server sees different IPs.</span></p>
       <div id="bots-list" class="bot-list"></div>
       <h3>Generate new cracked account</h3>
       <form id="gen-account" class="bot-form">
@@ -207,6 +207,11 @@
       <div class="section-head"><div><p class="eyebrow">EXTENSIONS</p><h2>Plugins</h2></div><button id="restart-app" class="button" hidden>Restart to apply</button></div>
       <p id="plugins-note" class="muted" aria-live="polite">Turning a plugin on or off takes effect after TorikBot restarts. Its data is kept while it is off.</p>
       <div id="plugins-list" class="plugin-list"></div>
+      <div id="plugin-library" hidden>
+        <div class="section-head"><h3>Add plugins</h3><button id="plugin-library-all" class="action" type="button">Add all</button></div>
+        <p id="plugin-library-note" class="muted"></p>
+        <div id="plugin-library-list" class="plugin-list"></div>
+      </div>
       <h3>Install or update a plugin</h3>
       <form id="plugin-upload" class="plugin-upload">
         <p class="muted">Pick a plugin zip, like <code>plugins-inventory-drop.zip</code>. A plugin with the same name is replaced; its saved data is kept. It loads when you restart.</p>
@@ -227,5 +232,5 @@
     <footer data-plugin="storage">Inventory counts reflect the latest successful chest scans. Rescan after manually moving items.</footer>
   </main>
   <div id="toast" class="toast"></div>
-  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/settings-vpn.js?v=3"></script><script src="/js/app.js?v=39"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=1"></script>
+  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/settings-vpn.js?v=3"></script><script src="/js/app.js?v=40"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=1"></script>
 </body></html>

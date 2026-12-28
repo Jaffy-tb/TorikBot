@@ -186,6 +186,7 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
     // 1.3.10: no storage sword while any order was open, unless this bot had none, then no XP Boost one).
     const kits = shared().jobs?.kits;
     const kitsOpen = (() => { try { return !!kits?.openOrders?.(); } catch { return false; } })();
+    if (!mine && api.needsLook?.(bot)) { aura(false); await api.refresh(bot, { goals, walk, say, check, maxAgeMs: 3600000 }); }   // no storage plugin: look into the picked chests
     if (kitsOpen && !kits.claims && mine) return false;
     const claimed = (d, sc) => { try { return kits?.claims ? !!kits.claims(d) : kitsOpen && sc.xp > 0; } catch { return true; } };
     let best = null;
@@ -225,6 +226,7 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
     const chests = require("./core-lib")("trade").chests, say = (t, k) => log(k === "alert" ? "warn" : "info", `XP farm: armor: ${t}`);
     const SLOTS = [["helmet", 5, "head"], ["chestplate", 6, "torso"], ["leggings", 7, "legs"], ["boots", 8, "feet"]];
     let did = false;
+    if (api.needsLook?.(bot) && SLOTS.some(([part, slot]) => !bot.inventory?.slots?.[slot])) { aura(false); await api.refresh(bot, { goals, walk, say, maxAgeMs: 3600000, check: () => { if (!active) throw new Error("the XP farm stopped"); } }); }
     for (const [part, slot, dest] of SLOTS) {
       if (!active) break;
       if (bot.inventory?.slots?.[slot]) continue;

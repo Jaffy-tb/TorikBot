@@ -128,6 +128,8 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       if (!wentHome) say(`${cfg.homeCommand} didn't go through; looking for food where it is`, "alert");
       check();
     }
+    // No storage plugin: look into the picked chests first, so it knows which hold food.
+    if (cfg.useStorage && storageApi()?.refresh) { await storageApi().refresh(bot, { goals, walk: walker(bot), say, check }); check(); }
     let list = near();
     if (cfg.source === "home") {
       // Food chests, then the chests and barrels around home, then storage chests.
@@ -137,8 +139,8 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     }
     if (!list.length) {
       const why = cfg.source === "home" ? `no chest or barrel within ${cfg.homeSearch} blocks of home`
-        : cfg.useStorage ? (storageApi() ? `no Food chest within ${cfg.walkMax} blocks and no storage chest within ${Math.max(cfg.walkMax, cfg.storageRange)} that the storage index says holds allowed food` : "no Food chest within reach, and the storage plugin isn't running (needed for the storage network option)")
-        : "no Food chest within reach (give a chest the Food role in Chest Manager, name it Food, or list one on the Auto eat page)";
+        : cfg.useStorage ? (storageApi() ? `no Food chest within ${cfg.walkMax} blocks and no ${storageApi().basic ? "chest it takes from" : "storage chest"} within ${Math.max(cfg.walkMax, cfg.storageRange)} that ${storageApi().basic ? "" : "the storage index says "}holds allowed food` : "no Food chest within reach, and the storage plugin isn't running (needed for the storage network option)")
+        : `no Food chest within reach (${storageApi()?.basic ? "mark a chest as food for the bots on the Your chests page" : "give a chest the Food role in Chest Manager, name it Food"}, or list one on the Auto eat page)`;
       return { took: 0, have: have0, wanted, wentHome, message: why };
     }
     let took = 0, tried = 0;

@@ -48,6 +48,12 @@ function air(b){return !!b&&(b.name==='air'||b.name==='cave_air'||b.name==='void
 // 1.26.5: other players standing near a box pick up its drop when it is broken (a packed box
 // was lost that way in the hall where the bots wait), so keep boxes away from them.
 const othersNear=(bot,p,r=2.5)=>Object.values(bot.players||{}).map(x=>x?.entity).filter(e=>e&&e!==bot.entity&&e.position&&e.position.distanceTo(p.offset(.5,.5,.5))<r);
+// Other bots' packing boxes standing within r blocks of this bot (1.27.0: sorting waits for them).
+const dimName=d=>String(d||'').replace(/^minecraft:/,'');
+function otherBoxesNear(bot,r=4){
+ const me=bot?.entity?.position;if(!me)return [];const dim=dimName(bot.game?.dimension);
+ return othersPending().filter(p=>(!p.dimension||!dim||dimName(p.dimension)===dim)&&Math.hypot(p.x+.5-me.x,p.z+.5-me.z)<=r&&Math.abs(p.y-me.y)<=3);
+}
 // 1.26.12: timings of the pick-up after a break (the tests shorten them).
 const PICKUP={settleMs:600,pollMs:200,clearMs:500,clearWaitMs:60000};
 const CLEAR_STILL=2.5,CLEAR_MOVING=7,MISSED='storage_missed_box_pickups';
@@ -109,9 +115,11 @@ function findSpot(bot,exclude=[]){
   // The bot must see the top face of the floor block.
   const delta=top.minus(eye),hit=bot.world?.raycast?.(eye,delta.scaled(1/d),d+.1);
   if(hit&&!(hit.position.x===p.x&&hit.position.y===p.y-1&&hit.position.z===p.z))continue;
-  out.push({p,d,crowd:othersNear(bot,p).length});
+  out.push({p,d,crowd:othersNear(bot,p).length,next:othersNear(bot,p,1.8).length});
  }
- return out.sort((a,b)=>(a.crowd>0)-(b.crowd>0)||a.d-b.d).map(x=>x.p);
+ // 1.27.0: right next to another bot or player only when nothing else is free (TorikNet: a packing
+ // box there boxed a storage bot in, and it gave up on every chest).
+ return out.sort((a,b)=>(a.next>0)-(b.next>0)||(a.crowd>0)-(b.crowd>0)||a.d-b.d).map(x=>x.p);
 }
 async function holdFood(bot){
  const ok=await require('./food').ensureHandFood?.(bot);
@@ -218,6 +226,7 @@ async function place(bot,item,name,{at=null}={}){
   // a free spot next to it.
   for(let k=0;k<30&&taken(at);k++){cancel.activity('Waiting for another storage bot to finish at the shulker work spot');await cancel.sleep(require('../config/speed').delay('wait',2000,1000));}
   if(taken(at)){log('info',`Another storage bot is still using the shulker work spot ${key(at)}; using a free spot next to it`);at=null;}
+  else if(othersNear(bot,at,1.8).length){log('info',`Someone is standing right next to the shulker work spot ${key(at)}; using a free spot instead`);at=null;}   // 1.27.0
   else if(!air(bot.blockAt(at)))throw Error(`The shulker work spot ${key(at)} isn't free (it needs air, with a solid block under it)`);
  }
  const tried=[];let placed=null;
@@ -272,4 +281,4 @@ async function fromDump(bot,drop,report=()=>{}){
  }
  return {boxes,items,reason};
 }
-module.exports={enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,_pickup:PICKUP};
+module.exports={otherBoxesNear,enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,_pickup:PICKUP};

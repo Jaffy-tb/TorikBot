@@ -74,6 +74,8 @@ function create(db) {
   }
   // The storage network's Drop-Off chests (storage plugin), read-only.
   function dropoffs() {
+    const picked = globalThis.TorikBotShared?.storage?.putChests?.();   // no storage plugin: the owner's picked chests
+    if (picked) return picked;
     if (!tableExists("chests")) return [];
     try { return db.prepare("SELECT x,y,z FROM chests WHERE role='dropoff' AND enabled=1").all(); } catch { return []; }
   }

@@ -162,7 +162,7 @@ function showPage(){
  // Scan and Sort belong to the storage role.
  for(const btn of document.querySelectorAll('[data-command=scan],[data-command=sort]'))btn.hidden=!(workspaceBot&&botRoles(workspaceBot).includes('storage'));
  const extra=pluginPageDefs[page];
- if(extra){const sec=$(page);try{if(!extra.mounted){extra.mounted=true;extra.mount?.(sec,{bot:workspaceBot});}extra.onShow?.(sec,{bot:workspaceBot});}catch(e){console.error(e);toast(`${extra.title}: ${e.message}`);}}
+ if(extra){const sec=$(page);try{if(!extra.mounted){extra.mounted=true;extra.mount?.(sec,{bot:workspaceBot});}extra.onShow?.(sec,{bot:workspaceBot});}catch(e){console.error(e);toast(`${extra.title}: ${e.message}`);}pageNote(page,sec);}
  markDuplicateHead(page);document.body.classList.remove('nav-open');
  window.TorikRequests?.pageShown(page);
  if(page==='home'){renderHome();loadSpeedMode();}
@@ -322,6 +322,21 @@ for(const def of (window.TorikUI.queue||[]).splice(0))registerPluginPage(def);
 // ---- Errors page: recent errors by bot and plugin, one-click copy ----
 // The plugin a page belongs to (for the header badge and bot console links).
 function pagePlugin(page){const d=pluginPageDefs[page];if(!d)return rolePages.storage.pages.includes(page)?'storage':null;if(d.plugin)return d.plugin;if(d.scope==='role'&&rolePages[d.role]?.plugin)return rolePages[d.role].plugin;return torikPlugins.loaded.find(n=>page===n||page.startsWith(n+'-'))||null;}
+// A plugin page says what it does without the plugins it works with, and which chests it still needs.
+async function pageNote(page,sec){
+ const n=torikPlugins.pageNotes?.[pagePlugin(page)];if(!n)return;
+ let el=sec.querySelector(':scope > .page-note');
+ if(!el){el=document.createElement('div');el.className='page-note';const head=sec.querySelector(':scope > .section-head');if(head)head.after(el);else sec.prepend(el);}
+ const list=n.notes.map(x=>`<li>Without ${x.without.map(esc).join(', ')}, it ${esc(x.text)}</li>`).join('');
+ let need='';
+ if(n.chests.length){
+  const uses=await api('/api/your-chests').then(d=>new Set(d.chests.map(c=>c.use))).catch(()=>null);
+  const lack=!uses?[]:n.chests.filter(k=>!(uses.has(k)||(k!=='food'&&uses.has('both'))));
+  const words={take:'a chest to take items from',put:'a chest to put items into',food:'a chest with food'};
+  need=lack.length?`<p class="warn">Still needed: ${lack.map(k=>words[k]).join(' and ')}. <a href="/your-chests">Pick it under Your chests</a></p>`:'<p class="muted">Where this page says storage or dumpchest, it means the chests you picked under <a href="/your-chests">Your chests</a>.</p>';
+ }
+ el.innerHTML=need+(list?`<details${need.includes('warn')?' open':''}><summary class="muted">What this does without other plugins</summary><ul class="muted">${list}</ul></details>`:'');
+}
 let errState={entries:[],bots:[],plugins:[]},errPending=false,errTimer=null,errLoadSeq=0;
 const errSeenKey='torik-errors-seen';
 function errFilters(){return {bot:$('errors-bot').value,plugin:$('errors-plugin').value,level:$('errors-level').value};}
@@ -451,7 +466,7 @@ function renderBots(){
  const {bots,storageBotId}=botsState;
  const ipOf=b=>b.vpn==='auto'?(b.state?.vpnActive||'auto:'+b.id):(b.vpn||'');const counts={};for(const b of bots)counts[ipOf(b)]=(counts[ipOf(b)]||0)+1;
  $('bots-list').innerHTML=bots.length?bots.map(b=>{const st=b.state||{};const shared=counts[ipOf(b)]>1&&!torikPlugins.localOnly;
-  return `<article class="bot-card"><div class="bot-main"><div class="bot-title"><b>${esc(b.name)}</b>${b.id===storageBotId?'<span class="plugin-state running">Storage bot</span>':b.storageHelper?'<span class="plugin-state running">Storage helper</span>':''}<span class="pill ${statusClass(st.status)}">● ${esc(st.status||'offline')}</span></div>
+  return `<article class="bot-card"><div class="bot-main"><div class="bot-title"><b>${esc(b.name)}</b>${!pluginOn('storage')?'':b.id===storageBotId?'<span class="plugin-state running">Storage bot</span>':b.storageHelper?'<span class="plugin-state running">Storage helper</span>':''}<span class="pill ${statusClass(st.status)}">● ${esc(st.status||'offline')}</span></div>
   <p class="muted">${esc(b.username)} · ${b.auth==='offline'?'offline login':'Microsoft login'}${shared?` · <span class="warn">shares its IP with ${counts[ipOf(b)]-1} other bot(s)</span>`:''}${b.vpn==='auto'?` · ${st.vpnActive?`using VPN ${esc(st.vpnActive)}`:'picks a VPN when it connects'}`:''}${b.needsRegister?' · <span class="plugin-state">Registers on first join</span>':''}</p>
   ${st.authCode?`<p class="auth-code">Sign in this account: open <a href="${esc(st.authCode.url)}" target="_blank" rel="noopener">${esc(st.authCode.url)}</a> and enter <b>${esc(st.authCode.code)}</b></p>`:''}
   ${st.error&&!st.authCode?`<p class="plugin-error">${esc(st.error)}</p>`:''}
@@ -464,12 +479,12 @@ function renderBots(){
   </details></div>
   <div class="bot-actions"><label class="vpn-label">VPN <select onchange="setBotVpn(${b.id},this.value,this)">${vpnOptions(b.vpn)}</select></label>
   ${loginSwitch(b)}
-  ${b.id===storageBotId?'':`<button class="action" onclick="makeStorageBot(${b.id})">Make storage bot</button>`}
-  ${b.id===storageBotId?'':`<button class="action" title="Storage helpers share the storage work (Drop-Off sorting, trash and compacting, deliveries) with the storage bot. They use the storage bot's settings and never open the same chest at the same time." onclick="setStorageHelper(${b.id},${!b.storageHelper})">${b.storageHelper?'Stop helping storage':'Help with storage'}</button>`}
+  ${b.id===storageBotId||!pluginOn('storage')?'':`<button class="action" onclick="makeStorageBot(${b.id})">Make storage bot</button>`}
+  ${b.id===storageBotId||!pluginOn('storage')?'':`<button class="action" title="Storage helpers share the storage work (Drop-Off sorting, trash and compacting, deliveries) with the storage bot. They use the storage bot's settings and never open the same chest at the same time." onclick="setStorageHelper(${b.id},${!b.storageHelper})">${b.storageHelper?'Stop helping storage':'Help with storage'}</button>`}
   <button class="action" onclick="controlThisBot(${b.id})">Control</button>
   <button class="action danger" onclick="removeBot(${b.id},'${esc(b.name)}')">Remove</button></div></article>`;}).join(''):'<p class="muted">No bots yet. Add your first account below.</p>';
  for(const id of ['bot-add-vpn','gen-vpn']){const sel=$(id);const keep=sel.dataset.touched?sel.value:(botsState.vpns.length?'auto':'');sel.innerHTML=vpnOptions(keep);if(!sel.dataset.bound){sel.dataset.bound=1;sel.addEventListener('change',()=>sel.dataset.touched=1);}}
- const picker=$('bot-picker');picker.innerHTML=bots.map(b=>`<option value="${b.id}" ${b.id===selectedBotId?'selected':''}>${esc(b.name)}${b.id===storageBotId?' (storage)':''}</option>`).join('');picker.hidden=bots.length<2;
+ const picker=$('bot-picker');picker.innerHTML=bots.map(b=>`<option value="${b.id}" ${b.id===selectedBotId?'selected':''}>${esc(b.name)}${b.id===storageBotId&&pluginOn('storage')?' (storage)':''}</option>`).join('');picker.hidden=bots.length<2;
 }
 // Generate new cracked account: random name (editable), password or the saved default.
 let genDefaults=null;
@@ -519,20 +534,40 @@ var pluginState=null;
 function renderPlugins(){
  const {plugins,supervised,busy}=pluginState;
  $('plugins-list').innerHTML=plugins.length?plugins.map(p=>{
-  const state=p.error&&p.enabled&&!p.restartNeeded?['failed','Failed to load']:p.restartNeeded?['pending',p.enabled?'On after restart':'Off after restart']:p.loaded?['running','Running']:['off','Off'];
-  return `<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.name)}</b>${p.version?`<small>v${esc(p.version)}</small>`:''}<span class="plugin-state ${state[0]}">${state[1]}</span></div><p class="muted">${esc(p.description||'No description')}</p>${p.error?`<p class="plugin-error">${esc(p.error)}</p>`:''}</div><label class="login-switch" title="${p.enabled?'Turn off':'Turn on'}"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePlugin('${esc(p.name)}',this.checked,this)" aria-label="Enable ${esc(p.name)}"><span></span></label></article>`;
- }).join(''):'<p class="muted">No plugins found. Put plugin folders in plugins/.</p>';
+  const state=p.error&&p.enabled&&!p.restartNeeded?['failed','Failed to load']:p.removing?['pending','Removed after restart']:p.restartNeeded?['pending',p.enabled?'On after restart':'Off after restart']:p.loaded?['running','Running']:['off','Off'];
+  return `<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.title||p.name)}</b>${p.version?`<small>v${esc(p.version)}</small>`:''}<span class="plugin-state ${state[0]}">${state[1]}</span></div><p class="muted">${esc(p.description||'No description')}</p>${p.error?`<p class="plugin-error">${esc(p.error)}</p>`:''}</div><div class="bot-actions"><label class="login-switch" title="${p.enabled?'Turn off':'Turn on'}"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePlugin('${esc(p.name)}',this.checked,this)" aria-label="Enable ${esc(p.name)}"><span></span></label>${pluginState.library&&!p.removing?`<button type="button" class="action danger" onclick="removePlugin('${esc(p.name)}')">Remove</button>`:p.removing?`<button type="button" class="action" onclick="keepPlugin('${esc(p.name)}')">Keep</button>`:''}</div></article>`;
+ }).join(''):'<p class="muted">'+(pluginState.library?'No plugins yet. Add the ones you want below.':'No plugins found. Put plugin folders in plugins/.')+'</p>';
  const installed=[...new Set(pluginState.installed||[])];
  const pending=plugins.some(p=>p.restartNeeded)||installed.length>0;
  $('restart-app').hidden=!pending;$('restart-app').disabled=!supervised;
  $('plugins-note').textContent=pending?(supervised?(busy?'Restart needed. The running task stops at a safe point and carries on after the restart.':'Restart needed to apply your changes. The bot reconnects automatically.'):'Restart needed to apply your changes. Run "docker compose restart" (or restart the app) on the server.'):'Turning a plugin on or off takes effect after TorikBot restarts. Its data is kept while it is off.';
- if(installed.length)$('plugins-note').textContent=`Uploaded since the last start: ${installed.join(', ')}. `+$('plugins-note').textContent;
+ if(installed.length)$('plugins-note').textContent=`Added since the last start: ${installed.map(n=>pluginState.library?.find(p=>p.name===n)?.title||n).join(', ')}. `+$('plugins-note').textContent;
  const up=pluginState.upload||{};$('plugin-zip').disabled=$('plugin-upload-btn').disabled=!up.enabled;
  if(!up.enabled)$('plugin-upload-note').innerHTML='<span class="warn">Uploads are off until the dashboard has a password. '+(torikPlugins.localOnly?'Set one in <a href="/general">Settings → General</a>.':'Add <code>DASHBOARD_PASSWORD=something-long</code> to <code>.env</code> on the server and restart.')+' Uploading a plugin runs its code on your '+(torikPlugins.localOnly?'computer':'server')+', so it needs a password.</span>';
  else if(up.mounted===false&&!$('plugin-upload-note').dataset.result)$('plugin-upload-note').innerHTML='<span class="warn">plugins/ is not shared with the server folder, so uploads are lost when the container is rebuilt. Add <code>./plugins:/app/plugins</code> under volumes in docker-compose.yml.</span>';
  $('sign-out').hidden=!pluginState.auth;
- renderCore();
+ renderLibrary();renderCore();
 }
+// ---- Plugin library: add or remove the plugins that come with TorikBot ----
+function renderLibrary(){
+ const all=pluginState.library,box=$('plugin-library');box.hidden=!all;if(!all)return;
+ const missing=all.filter(p=>!p.installed),title=n=>all.find(p=>p.name===n)?.title||n,names=l=>l.map(n=>esc(title(n))).join(', ');
+ $('plugin-library-note').textContent=missing.length?'These come with TorikBot, checked against the copies it was released with. Adding one needs no internet. Each works by itself unless it says otherwise.':'You have every plugin that comes with TorikBot.';
+ $('plugin-library-list').innerHTML=missing.map(p=>`<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.title)}</b><small>v${esc(p.version)}</small></div><p class="muted">${esc(p.description)}</p>${p.needs.length?`<p class="muted"><b>Needs:</b> ${names(p.needs)} (added with it)</p>`:''}${p.worksWith.length?`<p class="muted"><b>Does more with:</b> ${names(p.worksWith)}</p>`:''}${Object.keys(p.without).length?`<details><summary class="muted">What it does without them</summary>${Object.entries(p.without).map(([k,t])=>`<p class="muted">Without ${names(k.split(','))}, it ${esc(t)}</p>`).join('')}</details>`:''}</div><button type="button" class="button" data-add-plugin="${esc(p.name)}">Add</button></article>`).join('');
+ $('plugin-library-all').hidden=missing.length<2;
+}
+async function addPlugins(names){
+ try{for(const n of names)pluginState=await api('/api/plugins/library/'+encodeURIComponent(n),{method:'POST'});renderPlugins();toast(names.length>1?'All plugins added. Restart to use them.':'Added. Restart to use it.');}
+ catch(e){renderPlugins();toast(e.message);}
+}
+$('plugin-library').addEventListener('click',e=>{const b=e.target.closest('[data-add-plugin]');if(b){b.disabled=true;addPlugins([b.dataset.addPlugin]);}});
+$('plugin-library-all').onclick=()=>addPlugins(pluginState.library.filter(p=>!p.installed).map(p=>p.name));
+window.keepPlugin=async name=>{try{pluginState=await api('/api/plugins/library/'+encodeURIComponent(name)+'/keep',{method:'POST'});renderPlugins();}catch(e){toast(e.message);}};
+window.removePlugin=async name=>{
+ const p=pluginState.plugins.find(x=>x.name===name),t=p?.title||name;
+ if(!confirm(`Remove ${t}? Its pages and jobs stop after the restart. Its saved settings are kept, so you can add it again later.`))return;
+ try{pluginState=await api('/api/plugins/library/'+encodeURIComponent(name),{method:'DELETE'});renderPlugins();toast(`${t} is removed at the next restart`);}catch(e){toast(e.message);}
+};
 // ---- Core updates ----
 const fmtWhen=t=>t?new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
 const coreLabel=(v,b)=>`${v?'v'+esc(v):'unknown version'}${b?` <small>build ${esc(b)}</small>`:''}`;
@@ -577,9 +612,12 @@ $('plugin-upload').onsubmit=async e=>{
  e.preventDefault();const file=$('plugin-zip').files[0];if(!file)return toast('Choose a .zip file first');
  const note=$('plugin-upload-note');note.textContent='Uploading…';$('plugin-upload-btn').disabled=true;
  try{
-  const res=await fetch('/api/plugins/upload',{method:'POST',headers:{'Content-Type':'application/zip'},body:file});
+  const send=trust=>fetch('/api/plugins/upload'+(trust?'?trust=1':''),{method:'POST',headers:{'Content-Type':'application/zip'},body:file});
+  let res=await send();
   if(res.status===401){location.href='/login?next=/plugins';return;}
-  const data=await res.json();if(!res.ok)throw new Error(data.error||'Upload failed');
+  let data=await res.json();
+  if(data.unknown){if(!confirm(data.error+'\n\nAdd it?')){note.textContent='Not added.';return;}res=await send(true);data=await res.json();}
+  if(!res.ok)throw new Error(data.error||'Upload failed');
   const r=data.result;pluginState=data;note.dataset.result='1';
   note.innerHTML=`<b>${esc(r.name)}</b> ${r.replaced?`updated${r.previousVersion?` from v${esc(r.previousVersion)}`:''}`:'installed'}${r.version?` to v${esc(r.version)}`:''}. `+(r.missingPackages.length?`<span class="warn">It needs packages that aren't installed (${esc(r.missingPackages.join(', '))}), so it will fail to load until the image is rebuilt with them.</span>`:(pluginState.supervised?'Press <b>Restart to apply</b> to load it.':'Restart TorikBot to load it.'));
   $('plugin-zip').value='';renderPlugins();

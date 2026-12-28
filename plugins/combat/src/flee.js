@@ -8,7 +8,10 @@ const OWNER = "flee";
 const HURT_MS = 3000, LEAVE_UNDER = 5, AGAIN_MS = 5000, HIT_MEMORY_MS = 15000;
 const REST = [10000, 60000, 180000, 300000], REST_MOB = [45000, 90000, 180000, 300000], REST_WINDOW = 15 * 60000;
 const LONGEST_REST = 10 * 60000, FAR = 32;
-const WATCH = { radius: 32, everyMs: 2000, keepMs: 5 * 60000, near: 24, stayMs: 30000, returnMs: 10000, settleMs: 2500, trips: 3 };
+// 2.0.2: how long a run-away command sent at once may take: after a hit, and with no hit
+// (long enough for a 3 s warm-up elsewhere), then a short settle after the jump.
+const QUICK = { hitMs: 1500, stillMs: 4500, settleMs: 600 };
+const WATCH ={ radius: 32, everyMs: 2000, keepMs: 5 * 60000, near: 24, stayMs: 30000, returnMs: 10000, settleMs: 2500, trips: 3 };
 
 // Listed mobs any bot has seen near home: entity id -> { name, x, y, z, t, id, by }.
 function createWatch() {
@@ -171,10 +174,39 @@ function createFlee(guard) {
     if (hitter && Date.now() - hitAt <= HIT_MEMORY_MS && hitter.isValid !== false && hitter.position && distSq(hitter.position, bot.entity.position) <= 24 * 24 && !out.includes(hitter)) out.unshift(hitter);
     return out.slice(0, 5);
   }
+  // 2.0.2: the run-away command goes out at once. Where /rtp is instant, running first and then
+  // standing still for it, as for a /home warm-up, let a strong mob kill a bot before /rtp was even
+  // sent: every hit started the wait for stillness over. Sent, then kept still: an instant teleport
+  // lands within a second whether the bot is hit or not, and a warm-up gets its chance.
+  async function jumpNow(cmd) {
+    const from = bot.entity.position.clone(), sent = Date.now();
+    guard.stopMoving();
+    bot.chat(cmd);
+    for (;;) {
+      await guard.nap(100);
+      if (interrupted()) return false;
+      if (distSq(from, bot.entity.position) >= FAR * FAR) { await guard.nap(QUICK.settleMs); return true; }
+      if (Date.now() - sent >= (hurtAt > sent ? QUICK.hitMs : QUICK.stillMs)) return false;
+      guard.stopMoving();
+    }
+  }
   async function leave() {
+    // At once, and once more at once if a hit came before the jump (a lost command, or a warm-up the
+    // hit cancelled). Not hit and still here (a cooldown?): sending it again where it stands won't
+    // help, so the careful way below: get away from the mobs, stand still, send.
+    const cmd = mode().fleeCommand;
+    for (let q = 0; q < 2 && alive(); q++) {
+      await myTurn(); if (!alive()) return false;
+      const sent = Date.now();
+      if (await jumpNow(cmd)) return true;
+      if (!alive()) return false;
+      const hit = hurtAt > sent;
+      guard.log("info", `Running away: ${cmd} sent at once didn't move the bot ${hit ? `before a hit (try ${q + 1}), health ${Math.round(bot.health)}/20${hitter ? `, by ${creatures.label(bot, hitter)}` : ""}` : `within ${QUICK.stillMs / 1000} s`}`);
+      if (!hit) break;
+    }
     for (let i = 0; i < 8 && alive(); i++) {
       await myTurn(); if (!alive()) return false;
-      if (i > 0 && !guard.nearHome() && state.from && distSq(state.from, bot.entity.position) >= FAR * FAR) return true;
+      if (!guard.nearHome() && state.from && distSq(state.from, bot.entity.position) >= FAR * FAR) return true;
       const from = threats(i ? 12 : 8);
       if (from.length) await guard.runFrom(from, i ? 20 : 14, i ? 8000 : 5000, interrupted);
       if (!alive()) return false;
@@ -209,6 +241,7 @@ function createFlee(guard) {
         }
         if (bot.health < o.fleeHealth && justHurt() && moves < 3 && t - moved >= 15000) {
           moved = t; moves++;
+          if (await jumpNow(o.fleeCommand) || !alive()) continue;   // 2.0.2: at once out here too
           const sent = Date.now();
           await lib("teleport").teleportStill(bot, o.fleeCommand, { waitMs: 15000, minDistance: FAR, interrupted: () => interrupted() || hurtAt > sent });
           continue;

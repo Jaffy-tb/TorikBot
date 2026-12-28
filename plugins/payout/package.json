@@ -1,9 +1,14 @@
 {
   "name": "torikbot-payout",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Checks each bot's /bal and pays it to a player you choose.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Payout"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

@@ -1,9 +1,25 @@
 {
   "name": "torikbot-farming",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "private": true,
   "description": "Crop farming: harvest ripe crops between two corners, replant, keep stock targets, deliver to storage or farm chests.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Farming",
+    "worksWith": [
+      "storage",
+      "inventory-drop"
+    ],
+    "chests": [
+      "put"
+    ],
+    "without": {
+      "storage": "puts crops into your chests, or the farm chests you set here. Stock targets count what is in your chests.",
+      "inventory-drop": "goes home with the home command on the Your chests page and puts its things into your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

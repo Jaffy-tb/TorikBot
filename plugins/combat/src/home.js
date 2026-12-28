@@ -9,6 +9,7 @@ function createHomes(saved, now = Date.now) {
       ["this page", () => saved.options(id).homeSpot],
       ["the gathering job", () => saved.table("gathering_jobs")[id]?.homePosition],
       ["Drop inventory", () => saved.table("inventory_drop_config").homeSpot],
+      ["your chests", () => globalThis.TorikBotShared?.storage?.putChests?.()[0]],   // no storage plugin
       ["the storage Drop-Off chest", () => saved.rows("SELECT x,y,z FROM chests WHERE role='dropoff' AND enabled=1 ORDER BY id LIMIT 1")[0]]
     ];
     for (const [from, read] of choices) { const spot = spotOf(read()); if (spot) return { ...spot, from }; }

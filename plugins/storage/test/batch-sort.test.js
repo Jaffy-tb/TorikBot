@@ -6,7 +6,9 @@ const item=(name,count)=>({name,count,stackSize:64});const copy=i=>i?{...i}:null
 const bot={entity:{position:{x:0,y:64,z:0}},registry:{},currentWindow:null,inventory:{},supportFeature:f=>f==='stateIdUsed',async _syncWindow(w){syncs++;if(serverSync)await serverSync(w);}};
 const db={transaction:fn=>(...args)=>fn(...args),prepare(sql){return {get:()=>rows.has('transfer_hold')?{value:rows.get('transfer_hold')}:undefined,run(...a){const value=sql.startsWith('INSERT')&&a.length>1?a[1]:a[0];if(sql.startsWith('INSERT')||sql.startsWith('UPDATE settings'))rows.set('transfer_hold',value);if(sql.startsWith('DELETE'))rows.delete('transfer_hold');}};}};
 stub('../src/host/database',db);stub('../src/storage/chest-registry',{list:()=>registered,recordDetectedName:id=>{const c=registered.find(x=>x.id===id);if(roles[id]){c.role=roles[id];}return {...c};},updateScan(){}});stub('../src/storage/inventory-index',{locations:()=>[],replaceChestContents:(id,items)=>snapshots.set(id,items.map(copy))});stub('../src/host/logger',{log(){}});stub('../src/host/connection',{getBot:()=>bot});stub('../src/automation/food',{checkpoint:async()=>{},getSettings:()=>({enabled:true,threshold:16,exclusions:['golden_apple','enchanted_golden_apple'],useStorage:false})});stub('../src/config/settings',{dropBatchWaitMs:15,transferClickDelayMs:0,transferSyncTimeoutMs:50,transferClickRetries:1});
+let refuse=null;   // c => an Error to fail opening chest c (the bot can't get to it), or null
 stub('../src/bot/chest-interaction',{openChest:async(b,c)=>{
+ if(refuse){const e=refuse(c);if(e)throw e;}
  opens.push(c.id);if(c.id===2&&swap){player.reverse();swap=false;}if(c.id===2&&lose){player[0]=null;lose=false;}
  const slots=[...containers[c.id].map(copy),...player.map(copy)];const start=containers[c.id].length;
  const w={slots,inventoryStart:start,inventoryEnd:slots.length,selectedItem:cursorOnOpen?(()=>{const c=cursorOnOpen;cursorOnOpen=null;return c;})():null,title:'Chest',containerItems(){return this.slots.slice(0,start).map((i,s)=>i?{...i,slot:s}:null).filter(Boolean);},async close(){if(this.selectedItem&&!this.selectedItem.ghost){const k=this.slots.findIndex((x,i)=>i>=start&&!x);if(k>=0)this.slots[k]=this.selectedItem;this.selectedItem=null;}containers[c.id]=this.slots.slice(0,start).map(copy);player=this.slots.slice(start).map(copy);bot.currentWindow=null;closeCount++;}};bot.currentWindow=w;return w;
@@ -31,7 +33,7 @@ const counts=(items,name)=>items.filter(i=>i?.name===name).reduce((n,i)=>n+i.cou
 const clickMode=require('../src/config/click-mode');const MODE=process.env.CLICK_MODE||'modern';
 // Tests of 1.8.1+ Drop-Off behaviour (modern mode only).
 const mtest=(name,fn)=>test(name,{skip:MODE!=='modern'},fn);
-beforeEach(()=>{clickMode.useMode(MODE);ground=null;rows.clear();snapshots.clear();registered=[{...source},{...dest}];roles={};clicks=[];serverSync=null;serverBefore=null;syncs=0;containers={1:[item('stone',64),item('bread',32),null],2:[null,null,null,null]};player=[null,null,null];opens=[];inject=null;swap=false;lose=false;closeCount=0;bot.currentWindow=null;bot.inventory.items=()=>player.map((i,s)=>i?{...i,slot:9+s}:null).filter(Boolean);bot.registry={foodsByName:{bread:{foodPoints:5,saturation:6},golden_apple:{foodPoints:4,saturation:9.6}}};cancel.end();});
+beforeEach(()=>{clickMode.useMode(MODE);refuse=null;ground=null;rows.clear();snapshots.clear();registered=[{...source},{...dest}];roles={};clicks=[];serverSync=null;serverBefore=null;syncs=0;containers={1:[item('stone',64),item('bread',32),null],2:[null,null,null,null]};player=[null,null,null];opens=[];inject=null;swap=false;lose=false;closeCount=0;bot.currentWindow=null;bot.inventory.items=()=>player.map((i,s)=>i?{...i,slot:9+s}:null).filter(Boolean);bot.registry={foodsByName:{bread:{foodPoints:5,saturation:6},golden_apple:{foodPoints:4,saturation:9.6}}};cancel.end();});
 test('one batch collects different stacks then opens a destination once; handles changed player slot positions',async()=>{swap=true;const result=await runBatch(bot,source);assert.equal(result.picked,96);assert.equal(result.moved,96);assert.deepEqual(opens,[1,2]);assert.equal(counts(containers[2],'stone'),64);assert.equal(counts(containers[2],'bread'),32);assert.ok(player.every(i=>!i));assert.equal(rows.size,0);});
 test('concurrent addition to the dump does not invalidate a verified pickup',async()=>{inject=w=>{w.slots[2]=item('stone',12);};const result=await runBatch(bot,source);assert.equal(result.picked,108);assert.equal(result.moved,108);assert.equal(counts(containers[2],'stone'),76);assert.ok(containers[1].every(i=>!i));});
 test('pre-existing identical food/stock remains in player inventory',async()=>{player=[item('bread',5),null,null];const result=await runBatch(bot,source);assert.equal(result.moved,96);/* whole stacks (1.14.1): the bot's own 5 bread merged with the cargo go in too */assert.equal(counts(player,'bread')+counts(containers[2],'bread'),37);assert.ok(counts(containers[2],'bread')>=32);assert.equal(rows.size,0);});
@@ -320,4 +322,40 @@ test('fast mode: dump stacks and deposits go by batched shift-clicks with one se
   assert.equal(result.picked,96);assert.equal(result.moved,96);assert.equal(counts(containers[2],'stone'),64);assert.equal(counts(containers[2],'bread'),32);assert.ok(player.every(i=>!i));assert.equal(rows.size,0);
   if(process.env.DBG)console.log("SYNCS",syncs-before,clicks.length);assert.ok(syncs-before<=6,`server checks: ${syncs-before}`);}
  finally{speed.useMode(null);}
+});
+// storage 1.27.0 (TorikNet: "Recovery could not locate all expected items", after the crafting bot
+// had taken from a chest the storage bot was filling).
+test('recovery closes a transfer when another bot took from the same chests during it',async()=>{
+ const others=require('../src/storage/others');others._list.length=0;
+ const {fp}=require('../src/storage/transfer');const f=fp(item('stone',64));containers[1]=[null,null,null];
+ rows.set('transfer_hold',JSON.stringify({kind:'sort_batch',source:1,destination:2,cargo:[{fingerprint:f,count:64,baseline:0}],startedAt:Date.now()-1000}));
+ others.note(2,'Crafting');   // what the shared storage API records when another plugin reports a take
+ try{const r=await recovery.reconcile(bot);assert.equal(r.checked,2);assert.equal(rows.size,0,'the transfer is closed');}
+ finally{others._list.length=0;}
+});
+test('a take from before the transfer started explains nothing',async()=>{
+ const others=require('../src/storage/others');others._list.length=0;
+ const {fp}=require('../src/storage/transfer');const f=fp(item('stone',64));containers[1]=[null,null,null];
+ others.note(2,'Crafting');await new Promise(r=>setTimeout(r,5));
+ rows.set('transfer_hold',JSON.stringify({kind:'sort_batch',source:1,destination:2,cargo:[{fingerprint:f,count:64,baseline:0}],startedAt:Date.now()}));
+ try{await assert.rejects(recovery.reconcile(bot),/could not locate/);assert.ok(rows.has('transfer_hold'));}
+ finally{others._list.length=0;}
+});
+// storage 1.27.0 (TorikNet: "couldn't reach dumpchest"): the other storage bot's packing box boxed
+// the bot in, and it gave up on every chest one after another.
+test("a bot boxed in by another storage bot's packing box waits for it instead of giving up",async()=>{
+ const su=require('../src/automation/shulker-unpack'),orig=su.otherBoxesNear;let box=true,refused=0;
+ su.otherBoxesNear=()=>box?[{x:1,y:64,z:0,name:'shulker_box'}]:[];
+ refuse=c=>{if(c.id!==2||!box)return null;refused++;setTimeout(()=>{box=false;},300);return Error('Pathfinder ended outside goal');};
+ try{
+  const r=await runBatch(bot,source);
+  assert.ok(refused>=1);assert.equal(r.moved,96);assert.deepEqual(r.unreachable,[]);
+  assert.equal(counts(containers[2],'stone'),64);assert.equal(counts(containers[2],'bread'),32);assert.equal(rows.size,0);
+ }finally{su.otherBoxesNear=orig;}
+});
+test('a chest the bot cannot get to with no box in the way is still given up on',async()=>{
+ const su=require('../src/automation/shulker-unpack'),orig=su.otherBoxesNear;su.otherBoxesNear=()=>[];
+ refuse=c=>c.id===2?Error('Pathfinder ended outside goal'):null;
+ try{const r=await runBatch(bot,source);assert.equal(r.moved,0);assert.equal(r.returned,96);assert.deepEqual(r.unreachable,[2]);}
+ finally{su.otherBoxesNear=orig;}
 });

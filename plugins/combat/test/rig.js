@@ -265,8 +265,10 @@ function createBot(world, o, ray) {
   bot.chat = text => {
     bot.chats.push(text); bot.sent ||= []; bot.sent.push({ text, t: Date.now() });
     const to = places[text]; if (!to) return;
-    const asked = Date.now();
-    setTimeout(() => { if (!bot.left && bot.health > 0 && !(bot.moved > asked) && !(bot.hurtAt > asked) && bot.teleportsWork(text)) bot.jump(to()); }, bot.teleportMs);
+    // A warm-up by default: moving or a hit cancels it. bot.warmup(text) false = instant, like /rtp
+    // on some servers (2.0.2 tests); teleportMs may be a number or a function of the command.
+    const asked = Date.now(), ms = typeof bot.teleportMs === "function" ? bot.teleportMs(text) : bot.teleportMs, still = bot.warmup ? bot.warmup(text) : true;
+    setTimeout(() => { if (!bot.left && bot.health > 0 && (!still || (!(bot.moved > asked) && !(bot.hurtAt > asked))) && bot.teleportsWork(text)) bot.jump(to()); }, ms);
   };
   bot.hurt = (to, by = undefined) => { bot.health = to; bot.hurtAt = Date.now(); bot.emit("entityHurt", bot.entity, by); bot.emit("health"); };
   bot.heal = to => { bot.health = to; bot.emit("health"); };

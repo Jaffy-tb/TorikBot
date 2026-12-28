@@ -1,9 +1,14 @@
 {
   "name": "torikbot-ride",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Bots get into nearby minecarts or boats and stay seated (e.g. to load flying machines).",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Ride and sit"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

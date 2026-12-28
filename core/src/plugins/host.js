@@ -10,9 +10,20 @@ const express = require("express");
 const API_VERSION = 1;
 const ROOT = path.resolve(__dirname, "../../..");
 
+// Is this plugin installed and switched on? Known before any plugin loads, by its folder or its
+// package name (a PLUGIN_PATHS folder can be called anything).
+function uses(core, name) {
+  return !disabledSet(core.db).has(name) && discover(core.settings, core.pluginsDir).some(dir => {
+    if (path.basename(dir) === name) return true;
+    try { return require(path.join(dir, "package.json")).name === `torikbot-${name}`; } catch { return false; }
+  });
+}
+
 function createContext(name, core) {
   const { connection, bots, navigation, cancellation, queue, db, log, settings, router, registry } = core;
   const tag = { plugin: name };
+  // Without the storage plugin no bot is the storage bot: every bot can take a job.
+  const storageOff = !!core.storageOff;
   // Every line a plugin logs is tagged with the plugin, for the Errors page filters.
   const pluginLog = (level, message, details) => log(level, message, details, tag);
   const scoped = (level, message, details) => log(level, `[${name}] ${message}`, details, tag);
@@ -34,15 +45,15 @@ function createContext(name, core) {
     },
     // All bot accounts. ctx.bot above always means the current storage bot.
     bots: {
-      list: () => bots ? bots.list() : [],
-      storageBotId: () => bots ? bots.storageBotId() : null,
+      list: () => !bots ? [] : storageOff ? bots.list().map(b => ({ ...b, storageBot: false, storageHelper: false })) : bots.list(),
+      storageBotId: () => bots && !storageOff ? bots.storageBotId() : null,
       // fn(fromId, toId) returns an error string to refuse a storage-bot change.
       addStorageBotVeto: fn => bots?.addStorageBotVeto(fn),
       // rc.65 storage helpers: bots that share the storage work (Bots page). storageBotIds() is
       // the storage bot first, then the helpers. fn(id, on) returns an error string to refuse.
-      storageBotIds: () => bots?.storageBotIds ? bots.storageBotIds() : [bots?.storageBotId?.()].filter(x => x != null),
-      storageHelperIds: () => bots?.storageHelperIds ? bots.storageHelperIds() : [],
-      isStorageBot: id => bots?.isStorageBot ? bots.isStorageBot(id) : id === bots?.storageBotId?.(),
+      storageBotIds: () => storageOff ? [] : bots?.storageBotIds ? bots.storageBotIds() : [bots?.storageBotId?.()].filter(x => x != null),
+      storageHelperIds: () => !storageOff && bots?.storageHelperIds ? bots.storageHelperIds() : [],
+      isStorageBot: id => storageOff ? false : bots?.isStorageBot ? bots.isStorageBot(id) : id === bots?.storageBotId?.(),
       addStorageHelperVeto: fn => bots?.addStorageHelperVeto?.(fn),
       // fn(mineflayerBot, { id, name }) runs for every new connection of every bot
       // (reconnects too). Attach listeners to that bot object; they end with it.
@@ -126,7 +137,7 @@ function setEnabled(db, name, enabled) {
 function readMeta(dir, plugin) {
   let pkg = {};
   try { pkg = require(path.join(dir, "package.json")); } catch {}
-  return { name: plugin?.name || path.basename(dir), version: pkg.version || null, description: plugin?.description || pkg.description || "", dir };
+  return { name: plugin?.name || path.basename(dir), version: pkg.version || null, description: plugin?.description || pkg.description || "", dir, torikbot: pkg.torikbot || {} };
 }
 
 // Loads every enabled plugin. A plugin that fails to load is reported, not fatal,
@@ -165,4 +176,4 @@ async function shutdownPlugins(records, registry) {
   for (const r of records.slice().reverse()) { try { await r.instance?.shutdown?.(); } catch {} }
 }
 
-module.exports = { API_VERSION, createContext, createRegistry, discover, disabledSet, setEnabled, loadPlugins, shutdownPlugins, Router: express.Router };
+module.exports = { API_VERSION, createContext, createRegistry, discover, disabledSet, setEnabled, uses, loadPlugins, shutdownPlugins, Router: express.Router };

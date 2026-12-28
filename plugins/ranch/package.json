@@ -1,9 +1,27 @@
 {
   "name": "torikbot-ranch",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Animal farming: breed animals in a pen, keep a breeding stock, collect meat, leather, wool and eggs into storage.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Animal farming",
+    "worksWith": [
+      "storage",
+      "inventory-drop",
+      "kits"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "takes feed, shears and swords from your chests. Stock targets count what is in them.",
+      "inventory-drop": "goes home with the home command on the Your chests page and puts its things into your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

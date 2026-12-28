@@ -6,3 +6,5 @@ vpn/*
 !vpn/README.md
 !vpn/_example-*
 docker-compose.vpn.yml
+dist/
+*.pem

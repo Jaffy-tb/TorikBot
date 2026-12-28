@@ -344,6 +344,8 @@ function reportContents(chestId, items, { by = 'plugin', registry: reg = null } 
   const chest = registry.list().find(c => c.id === Number(chestId));
   if (!chest) throw Error(`Chest #${chestId} is not registered`);
   if (!Array.isArray(items)) throw Error('items must be the open window\'s container items');
+  // 1.27.0: remembered for sorting recovery, also when the chest is in an unfinished transfer.
+  require('../storage/others').note(chest.id, by);
   // Any storage bot's unresolved transfer (1.24.0: each bot has its own journal).
   for (const h of holds.all()) {
     let j = {}; try { j = JSON.parse(h.value); } catch {}

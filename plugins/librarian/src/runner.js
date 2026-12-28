@@ -227,6 +227,7 @@ async function runCycle(opts) {
   // ---- Enchantment chests and how full they are ----
   // Storage output instead: how many books of each enchantment the storage index holds
   // (Storage and Drop-Off chests), goal cfg.storageKeep (the owner: a number, not a %).
+  await opts.storage?.refresh?.(bot, { goals, walk, say, check });   // no storage plugin: look into the picked chests
   const inStorage = new Map();
   if (!toChests) {
     for (const row of store.storedBooks?.() || []) for (const e of books.storedEnchants(row, nameOf, names)) {
@@ -275,7 +276,7 @@ async function runCycle(opts) {
     const isBook = i => i.name === "enchanted_book";
     if (!bot.inventory.items().some(isBook)) return;
     if (!toChests) {
-      say(`putting the enchanted books into "${dump}" (the storage bot sorts them)`, "info");
+      say(`putting the enchanted books into ${opts.storage?.basic ? "your chest" : `"${dump}" (the storage bot sorts them)`}`, "info");
       const r = await putAway("enchanted books", isBook, "storage");
       result.stored += r?.stored || 0; return;
     }

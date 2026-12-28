@@ -15,7 +15,7 @@ const slotInfo = i => i ? { name: i.name, count: i.count } : null;
 
 // Where input and fuel come from: every Storage chest (the storage index says which
 // ones hold what), or one chosen chest (needs storage 1.18.0, which knows chestIds).
-function chestPick(S) { return /chestIds/.test(String(S?.withdraw || "")); }
+function chestPick(S) { return !!S?.basic || /chestIds/.test(String(S?.withdraw || "")); }
 function sourceOf(cfg, S) {
   if (cfg.source !== "chest" || !cfg.sourceChestId) return { opts: { plain: true }, label: "storage" };
   if (!chestPick(S)) throw new Error("Taking from a chosen chest needs the storage plugin 1.18.0 or newer. Update it, or set the source back to the whole storage network");
@@ -37,6 +37,7 @@ async function runCycle({ ctx, store, storage, ops = null, report = () => {}, re
   const say = (text, kind = "info") => { try { ctx.bots.notify(o.botId, `Smelting: ${text}`, kind); } catch {} };
   const stackOf = name => bot.registry?.itemsByName?.[name]?.stackSize || 64;
   const from = sourceOf(cfg, S);
+  if (S.basic && !S.dropoffChest(bot)) throw new Error("no chest to put the smelted items into. Pick one on the Your chests page");
 
   report({ phase: "smelting", stage: "getting ready", done: 0, total: 1 });
   await o.prepare();
@@ -45,6 +46,8 @@ async function runCycle({ ctx, store, storage, ops = null, report = () => {}, re
   // some from a Food chest close by, before the baseline so that food stays with it.
   const ae = globalThis.TorikBotShared?.autoeat;
   if (o.kind === "bot" && ae?.safePoint && !bot.currentWindow) { try { await ae.safePoint(bot, { say: (t, kind) => say(t, kind) }); } catch (e) { log("warn", `auto eat: ${e.message}`); } o.check(); }
+  // Without the storage plugin (core's Your chests): see what the chests really hold first.
+  if (S.refresh) { report({ phase: "smelting", stage: "looking into the chests", done: 0, total: 1 }); await S.refresh(bot, { check: o.check, say }); o.check(); }
   // What the bot carries now (its food, gear) stays with it at the end.
   const baseline = new Map();
   for (let s = 9; s < 45; s++) { const i = bot.inventory.slots[s]; if (i) baseline.set(s, o.fp(i)); }

@@ -1,9 +1,32 @@
 {
   "name": "torikbot-kits",
-  "version": "1.1.34",
+  "version": "1.1.37",
   "private": true,
   "description": "Kits: gear presets with enchantments and kits packed in shulker boxes, built at the Auto anvil with books put on in the cheapest order.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Kits",
+    "needs": [
+      "anvil"
+    ],
+    "worksWith": [
+      "storage",
+      "crafting",
+      "xpfarm",
+      "librarian"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "takes gear, books and shulker boxes from your chests. It can't use items packed in shulker boxes.",
+      "crafting": "needs the gear and shulker boxes ready in your chests, since nothing makes them.",
+      "xpfarm": "can't collect XP by itself: it uses the levels the bot has."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

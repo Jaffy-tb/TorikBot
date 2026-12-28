@@ -26,7 +26,9 @@ async function waitTeleport(bot, from, maxMs, minDistance = 8, check = () => {})
   }
   return false;
 }
-const named = cfg => cfg.onlyNamedChest !== false && cfg.dumpChestName ? cfg.dumpChestName : null;
+// Without the storage plugin, the chests the owner picked on the Your chests page are used, whatever their name.
+const yourChests = () => !!globalThis.TorikBotShared?.storage?.basic;
+const named = cfg => !yourChests() && cfg.onlyNamedChest !== false && cfg.dumpChestName ? cfg.dumpChestName : null;
 
 // opts: { cfg, keep(item)->bool, walk(goal, description, timeoutMs), goals, dropoffs()->[{x,y,z}],
 //         namedChests(name)->[{x,y,z}], remember(name, pos), say(text, kind), check() }
@@ -170,12 +172,12 @@ async function dumpNear(bot, opts) {
     }
     if (!found && !knownTargets(bot, opts).length) problems.push(`no chest named "${name}" within ${cfg.probeRadius || 16} blocks of ${fmt(bot.entity.position)}`);
   }
-  if (!name && !knownTargets(bot, opts).length) problems.push(`no Drop-Off chest of the storage network within ${SEARCH} blocks of ${fmt(bot.entity.position)}. Set a chest's role to Drop-Off on the storage bot's Chest Manager.`);
+  if (!name && !knownTargets(bot, opts).length) problems.push(yourChests() ? `no chest to put things into within ${SEARCH} blocks of ${fmt(bot.entity.position)}. Pick one on the Your chests page` : `no Drop-Off chest of the storage network within ${SEARCH} blocks of ${fmt(bot.entity.position)}. Set a chest's role to Drop-Off on the storage bot's Chest Manager.`);
 
   const left = total(), stored = start - left;
-  const where = name ? `"${name}"` : "the Drop-Off chest";
+  const where = name ? `"${name}"` : yourChests() ? "your chest" : "the Drop-Off chest";
   if (!stored && problems.length) throw new Error(problems.slice(0, 2).join("; "));
   const message = `Put ${stored} items in ${where}${left ? `; ${left} didn't fit${problems.length ? ` (${problems.slice(0, 2).join("; ")})` : ` (${where} is full)`}` : ""}`;
   return { stored, left, message };
 }
-module.exports = { homeDump, dumpNear, waitTeleport, knownTargets, named };
+module.exports = { homeDump, dumpNear, waitTeleport, knownTargets, named, yourChests };

@@ -5,7 +5,7 @@
 // whispering the command (default "!drop") to the bot.
 const settingsStore = require("./src/settings");
 const { dropInventory, keepMatcher } = require("./src/dropper");
-const { homeDump, dumpNear, named, knownTargets } = require("./src/trip");
+const { homeDump, dumpNear, named, yourChests, knownTargets } = require("./src/trip");
 const TOOL = /(_pickaxe|_axe|_shovel|_hoe|_sword|_helmet|_chestplate|_leggings|_boots)$|^(shears|flint_and_steel|bow|crossbow|trident|mace|shield|elytra|totem_of_undying|fishing_rod|turtle_helmet|brush)$/;
 // The same list as keep-list patterns (for the Drop inventory button on bots that aren't the storage bot).
 const TOOL_PATTERNS = ["*_pickaxe", "*_axe", "*_shovel", "*_hoe", "*_sword", "*_helmet", "*_chestplate", "*_leggings", "*_boots",
@@ -60,13 +60,13 @@ module.exports = {
           isTrusted: s.isTrusted, relaxedHand: !storage,
           // Not the storage bot: only the named dump chest (e.g. the storage bot's "dumpchest"),
           // walking to it if it's within 128 blocks.
-          dumpChest: !storage && named(cfg) ? async () => {
+          dumpChest: !storage && (named(cfg) || yourChests()) ? async () => {
             const keepFoodNames = bot.registry?.foodsByName || {}, kept = keepMatcher(cfg.keepItems);
             const r = await dumpNear(bot, { cfg, search: 128, goals, dropoffs: s.dropoffs, namedChests: s.namedChests, remember: s.remember,
               keep: i => (cfg.keepFood && !!keepFoodNames[i.name]) || kept(i.name) || TOOL.test(i.name),   // tools, weapons, armour always stay (the owner)
               walk: (goal, description, ms) => walkFree(bot, goal, ms),
               check: () => { if (live.get(id) !== bot) throw new Error("Bot disconnected"); } });
-            return { stored: r.stored, where: `"${named(cfg)}"` };
+            return { stored: r.stored, where: named(cfg) ? `"${named(cfg)}"` : "your chest" };
           } : null,
           skipChest: p => storage && cfg.skipStorageChests && near(p),
           walk: (goal, description) => storage ? ctx.navigation.navigate(bot, goal, { attempts: 2, description }) : walkFree(bot, goal),

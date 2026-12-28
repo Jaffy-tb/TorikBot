@@ -1,3 +1,5 @@
+// The made-up world below is lower than the default storage floor: allow it (1.27.0).
+process.env.STORAGE_MIN_Y='-64';
 require('./helpers/host');const {test,beforeEach}=require('node:test');const assert=require('node:assert/strict');
 const {Vec3}=require('vec3');
 function stub(name,exports){const id=require.resolve(name);require.cache[id]={id,filename:id,loaded:true,exports};}
@@ -161,4 +163,11 @@ test('the list of missed pick-ups keeps the last 20',async()=>{
  await assert.rejects(unpack.breakAndCollect(bot,p,'shulker_box',()=>{},{filled:true,expect:{name:'oak_log',count:1728,label:'1728 Oak Log'}}),/could not pick it up$/);
  const list=JSON.parse(store.get('storage_missed_box_pickups'));
  assert.equal(list.length,20);assert.equal(list[0].n,1);assert.equal(list.at(-1).contents,'1728 Oak Log');
+});
+// storage 1.27.0: a packing box right next to another bot boxed a storage bot in.
+test('a packing box goes right next to another bot only when no other spot is free',()=>{
+ // Two free spots, both near the other bot: one right next to it (and closer to this bot), one a little further away.
+ for(let x=-2;x<=2;x++)for(let z=-2;z<=2;z++){if((x===1&&z===0)||(x===1&&z===-1)||(x===0&&z===0))continue;for(const y of [64,65])world.set(key(new Vec3(x,y,z)),blk('stone',new Vec3(x,y,z)));}
+ bot.players={helper:{entity:{id:9,username:'helper',position:new Vec3(2.5,64,1.5)}}};
+ assert.deepEqual(unpack.findSpot(bot).map(p=>`${p.x},${p.z}`),['1,-1','1,0']);
 });

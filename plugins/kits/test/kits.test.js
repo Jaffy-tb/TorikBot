@@ -687,3 +687,128 @@ test("runner 1.1.34: no way to walk to the anvil twice in 10 minutes: the return
     assert.deepEqual(chats, ["/home"], "only for the anvil");
   } finally { r.stop(); }
 });
+
+// ---- 1.1.37: named shulker boxes ----
+function boxDb() {
+  const db = memDb();
+  db.exec("CREATE TABLE chests(id INTEGER PRIMARY KEY, x INT, y INT, z INT, name TEXT, detected_name TEXT, role TEXT, enabled INT)");
+  db.exec("CREATE TABLE chest_contents(chest_id INT, slot INT, count INT, item_name TEXT, item_json TEXT)");
+  db.exec("CREATE TABLE shulker_contents(chest_id INT, slot INT, count INT, item_name TEXT, item_json TEXT)");
+  db.prepare("INSERT INTO chests VALUES(1,0,64,0,'a',NULL,'storage',1)").run();
+  db.prepare("INSERT INTO chests VALUES(2,3,64,0,'b',NULL,'storage',1)").run();
+  return db;
+}
+const boxItem = (name, customName = null, inside = []) => ({ name, count: 1, stackSize: 1, customName, components: inside.length ? [{ type: "container", data: inside.map((it, slot) => ({ slot, item: it })) }] : [] });
+const boxRow = (db, chest, slot, item) => db.prepare("INSERT INTO chest_contents VALUES(?,?,1,?,?)").run(chest, slot, item.name, JSON.stringify(item));
+
+test("survey 1.1.37: an empty named shulker box counts when no plain one is left; a full one or the setting off doesn't", () => {
+  const bot = fakeBot({ items: [] });
+  const db = boxDb(), s = mkStore(db);
+  s.setConfig({ craftShulkers: false });
+  assert.equal(s.config().namedShulkers, true, "on by default");
+  const k = s.saveKit({ name: "Apples", extras: [{ item: "golden_apple", count: 1 }] });
+  s.addOrder({ type: "kit", ref: k.id });
+  const r = createRunner({ bot, id: 1, store: s, goals, walk: async () => {}, shared: () => sharedFor(bot) });
+  const boxWhy = () => (r._survey(s.orders()[0]).why || []).filter(w => /shulker/i.test(w));
+  assert.deepEqual(boxWhy(), ["no empty shulker_box in storage"], "no box at all: it waits");
+  boxRow(db, 1, 0, boxItem("black_shulker_box", "Building blocks", [{ name: "dirt", count: 64 }]));
+  assert.equal(boxWhy().length, 1, "a named box with things in it doesn't count");
+  boxRow(db, 1, 1, boxItem("pink_shulker_box", "Starter Kit"));
+  db.prepare("INSERT INTO shulker_contents VALUES(1,1,64,'dirt','{}')").run();
+  assert.equal(boxWhy().length, 1, "nor one storage recorded things in");
+  db.exec("DELETE FROM shulker_contents");
+  assert.deepEqual(boxWhy(), [], "an empty named box counts");
+  s.setConfig({ namedShulkers: false });
+  assert.deepEqual(boxWhy(), ["no empty shulker_box in storage"], "with the setting off it doesn't");
+  boxRow(db, 2, 0, boxItem("shulker_box"));
+  assert.deepEqual(boxWhy(), [], "a plain box always counts");
+  assert.deepEqual(r._emptyBoxRows("pink_shulker_box").length, 0, "plain rows only by default");
+  assert.deepEqual(r._emptyBoxRows("pink_shulker_box", true).map(x => x.item.customName), ["Starter Kit"]);
+  assert.deepEqual(r._emptyBoxRows("black_shulker_box", true).length, 0, "the full named box is never an empty one");
+});
+
+test("pack 1.1.37: from storage a plain empty box goes first, then a named one with 'kit' in its name, then other names; never a full one", async () => {
+  const bot = fakeBot({ items: [] });
+  const inv = bot.inventory.slots, packAt = new Vec3(2, 64, 2), baseBlockAt = bot.blockAt;
+  // Something already stands on the packing spot, so each try stops right after taking its box.
+  bot.blockAt = p => (Math.floor(p.x) === 2 && Math.floor(p.y) === 64 && Math.floor(p.z) === 2) ? { name: "red_shulker_box", position: packAt, boundingBox: "block", getProperties: () => ({}) } : baseBlockAt(p);
+  const db = boxDb(), s = mkStore(db);
+  s.setConfig({ packSpot: "2 64 2" });
+  const k = s.saveKit({ name: "Apples", extras: [{ item: "golden_apple", count: 1 }] });
+  const o = s.addOrder({ type: "kit", ref: k.id });
+  s.updateOrder(o.id, { status: "done" });
+  // The chests as the server has them (slot = index) and as storage recorded them.
+  const world = { 1: [boxItem("black_shulker_box", "Ｂｕｉｌｄｉｎｇ ｂｌｏｃｋｓ", [{ name: "dirt", count: 64 }]), boxItem("pink_shulker_box", "Helmets")],
+                  2: [boxItem("cyan_shulker_box", "Ｓｔａｒｔｅｒ ｋｉｔ"), null, null, boxItem("shulker_box")] };
+  for (const [chest, list] of Object.entries(world)) list.forEach((it, slot) => { if (it) { it.slot = slot; boxRow(db, Number(chest), slot, it); } });
+  const chests = lib("trade").chests, real = chests.takeFromNetwork, took = [];
+  chests.takeFromNetwork = async (b, opt) => {
+    const list = world[opt.chests[0].id] || [], i = list.findIndex(it => it && opt.pick(it));
+    took.push(i < 0 ? null : list[i].customName || "plain");
+    if (i < 0) return { got: 0, problems: [] };
+    const e = inv.findIndex((x, n) => n >= 9 && !x);
+    inv[e] = { ...list[i], slot: e }; list[i] = null;
+    return { got: 1, problems: [] };
+  };
+  const r = createRunner({ bot, id: 1, store: s, goals, walk: async () => {}, shared: () => sharedFor(bot), napScale: 0.01 });
+  r.start();
+  const carried = () => bot.inventory.items().filter(i => /shulker_box$/.test(i.name)).map(i => i.customName || "plain");
+  // After each try storage moves the taken box out of its records and the bot hands it back.
+  const handBack = () => { for (let n = 9; n <= 44; n++) if (inv[n] && /shulker_box$/.test(inv[n].name)) inv[n] = null; };
+  const forget = name => db.prepare("DELETE FROM chest_contents WHERE json_extract(item_json, '$.customName') IS ? ").run(name);
+  try {
+    await assert.rejects(r._pack(s.orders()[0], []), /already a shulker box at the packing spot/);
+    assert.deepEqual(carried(), ["plain"], "the plain box first");
+    handBack(); forget(null);
+    await assert.rejects(r._pack(s.orders()[0], []), /already a shulker box at the packing spot/);
+    assert.deepEqual(carried(), ["Ｓｔａｒｔｅｒ ｋｉｔ"], "then the named one with 'kit' in its name (fullwidth letters too), though pink comes before cyan");
+    handBack(); forget("Ｓｔａｒｔｅｒ ｋｉｔ");
+    await assert.rejects(r._pack(s.orders()[0], []), /already a shulker box at the packing spot/);
+    assert.deepEqual(carried(), ["Helmets"], "then any other empty named box");
+    handBack(); forget("Helmets");
+    await assert.rejects(r._pack(s.orders()[0], []), /no empty shulker box to pack the kit in/, "the full named box is never taken");
+    assert.deepEqual(took, ["plain", "Ｓｔａｒｔｅｒ ｋｉｔ", "Helmets"]);
+    // With the setting off a named box is never taken.
+    world[1][1] = boxItem("pink_shulker_box", "Helmets"); world[1][1].slot = 1; boxRow(db, 1, 1, world[1][1]);
+    s.setConfig({ namedShulkers: false });
+    await assert.rejects(r._pack(s.orders()[0], []), /no empty shulker box to pack the kit in/);
+    assert.deepEqual(carried(), []);
+  } finally { chests.takeFromNetwork = real; r.stop(); }
+});
+
+test("pack 1.1.37: with only a named empty box it packs the kit into that one, and the kit keeps the box's name", async () => {
+  const kitSword = { name: "diamond_sword", components: [ench("enchantments", [["sharpness", 5]])] };
+  const bot = fakeBot({ items: [kitSword, { name: "golden_apple", count: 64, stackSize: 64 }, { name: "pink_shulker_box", stackSize: 1, customName: "Starter Kit" }, { name: "diamond_pickaxe" }] });
+  const blocks = new Map(), boxNames = new Map(), inv = bot.inventory.slots;
+  const baseBlockAt = bot.blockAt;
+  bot.blockAt = p => { const q = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)); const n = blocks.get(q.toString()); return n ? { name: n, position: q, boundingBox: "block", getProperties: () => ({}) } : baseBlockAt(p); };
+  bot.placeBlock = async (ref, face) => { const i = inv.findIndex(x => x && /shulker_box$/.test(x.name)), at = ref.position.plus(face).toString(); blocks.set(at, inv[i].name); boxNames.set(at, inv[i].customName ?? null); inv[i] = null; };
+  let box = null;
+  bot.openContainer = async () => {
+    const w = { id: 4, type: "minecraft:shulker_box", slots: new Array(63).fill(null), inventoryStart: 27, inventoryEnd: 63, selectedItem: null };
+    for (let s = 9; s <= 44; s++) w.slots[s + 18] = inv[s] ? { ...inv[s], slot: s + 18 } : null;
+    bot.currentWindow = w; box = w; return w;
+  };
+  bot.clickWindow = async (slot) => { const w = bot.currentWindow, it = w.slots[slot]; if (!it) return; const e = w.slots.findIndex((x, i) => i < 27 && !x); w.slots[e] = { ...it, slot: e }; w.slots[slot] = null; };
+  bot.closeWindow = w => { for (let s = 27; s < 63; s++) inv[s - 18] = w.slots[s] ? { ...w.slots[s], slot: s - 18 } : null; bot.currentWindow = null; };
+  // The server keeps a placed box's name and gives it back on the dropped item.
+  bot.dig = async b => { const at = b.position.toString(), name = blocks.get(at); blocks.delete(at); const e = inv.findIndex((x, i) => i >= 9 && !x); inv[e] = { name, customName: boxNames.get(at), count: 1, stackSize: 1, slot: e, components: [{ type: "container", data: box.slots.slice(0, 27).filter(Boolean).map((it, slot) => ({ slot, item: it })) }] }; };
+  const s = mkStore(memDb());
+  s.setConfig({ packSpot: "2 64 2", namedShulkers: false });
+  const g = s.saveGear({ name: "Sword", item: "diamond_sword", enchants: [{ name: "Sharpness", level: 5 }] });
+  const k = s.saveKit({ name: "PvP", gear: [{ gearId: g.id }], extras: [{ item: "golden_apple", count: 64 }] });
+  const o = s.addOrder({ type: "kit", ref: k.id });
+  s.updateOrder(o.id, { status: "done", wip: ["diamond_sword|sharpness:5"] });
+  const r = createRunner({ bot, id: 1, store: s, goals, walk: async () => {}, shared: () => sharedFor(bot), napScale: 0.01 });
+  r.start();
+  const want = () => [{ is: it => it.name === "diamond_sword" && enchOf(it).length, n: 1, total: 1, label: "Sword" }, { is: it => it.name === "golden_apple", n: 64, total: 64, label: "Golden Apple" }];
+  try {
+    await assert.rejects(r._pack(s.orders()[0], want()), /no empty shulker box to pack the kit in/, "setting off: the named box isn't used");
+    s.setConfig({ namedShulkers: true });
+    const filled = await r._pack(s.orders()[0], want());
+    assert.equal(filled.name, "pink_shulker_box");
+    assert.equal(filled.customName, "Starter Kit", "the kit keeps the box's name");
+    assert.deepEqual(filled.components[0].data.map(x => `${x.item.count} ${x.item.name}`).sort(), ["1 diamond_sword", "64 golden_apple"]);
+    assert.ok(bot.inventory.items().some(i => i.name === "diamond_pickaxe"), "the bot keeps its pickaxe");
+  } finally { r.stop(); }
+});

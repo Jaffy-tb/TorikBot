@@ -1,9 +1,26 @@
 {
   "name": "torikbot-mobfarm",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Mob farm: stand at an AFK spot, kill mobs with Combat's Kill Aura, sell when full, throw the rest away or dump it at home.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Mob farm",
+    "worksWith": [
+      "combat",
+      "inventory-drop",
+      "storage"
+    ],
+    "chests": [
+      "put"
+    ],
+    "without": {
+      "combat": "hits mobs in reach by itself, but doesn't put on armor, use totems, run from danger or go back after dying.",
+      "inventory-drop": "goes home with the home command on the Your chests page and puts its things into your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

@@ -13,6 +13,11 @@ const fmt = p => `${p.x}, ${p.y}, ${p.z}`;
 // Returns { matched, title, value }. Throws with the reason when it can't open it.
 // "2 apples", "1 apple", "2 netherite_boots".
 const many = (name, n = 2) => n === 1 || /s$/.test(name) ? name : `${name}s`;
+// Without the storage plugin (core/src/standalone), the chests the owner picked to put items into
+// on the Your chests page stand in for the dump chest, whatever their name is.
+const yourChests = () => { const s = globalThis.TorikBotShared?.storage; return s?.basic ? s : null; };
+const isDump = name => ["dumpchest", squash(yourChests()?.dumpName?.() || "")].includes(squash(name));
+const yourChest = (bot, pos, name) => !!yourChests() && isDump(name) && yourChests().accepts(bot, pos);
 async function useChest(bot, p, { goals, walk, say = () => {}, name = null, label, alsoHold }, fn) {
   const pos = new Vec3(p.x, p.y, p.z);
   label = label || `${name ? `"${name}" ` : ""}chest at ${fmt(pos)}`;
@@ -29,7 +34,7 @@ async function useChest(bot, p, { goals, walk, say = () => {}, name = null, labe
   await inv.holdSafeItem(bot, { alsoOk: alsoHold });
   const w = await openChest(bot, pos, { goals, walk, say, label });
   try {
-    if (name && !titleMatches(w.title, name)) return { matched: false, title: titleText(w.title) };
+    if (name && !titleMatches(w.title, name) && !yourChest(bot, pos, name)) return { matched: false, title: titleText(w.title) };
     return { matched: true, value: await fn(w) };
   } finally { inv.closeWin(bot, w); await inv.wait(250); }
 }
@@ -65,13 +70,14 @@ async function withNamedChest(bot, { name, known = [], search = 256, probeRadius
       return !!r.value?.done;
     } catch (e) { if (!probing) problems.push(e.message); return false; }
   };
-  const list = targets(bot, known, search);
+  const list = targets(bot, yourChests() && isDump(name) ? [...yourChests().putChests(), ...known] : known, search);
   for (const p of list) { opts.check?.(); if (await attempt(p, false)) return { found, results, problems }; }
   if (!found) {
     const near = nearbyContainers(bot, probeRadius, tried).slice(0, probeMax);
     if (near.length) opts.say?.(`looking for the chest named "${name}" among ${near.length} chests nearby`, "info");
     for (const p of near) { opts.check?.(); await attempt(p, true); if (found) break; }
-    if (!found) problems.push(`no chest named "${name}" ${list.length ? "at the known spots or " : ""}within ${probeRadius} blocks of ${fmt(bot.entity.position.floored())}`);
+    if (!found && yourChests() && isDump(name)) problems.push(list.length ? "none of the chests to put items into could be used" : `no chest to put items into within ${search} blocks. Pick one on the Your chests page`);
+    else if (!found) problems.push(`no chest named "${name}" ${list.length ? "at the known spots or " : ""}within ${probeRadius} blocks of ${fmt(bot.entity.position.floored())}`);
   }
   return { found, results, problems };
 }
@@ -116,6 +122,8 @@ async function takeFromSupply(bot, { chests, item, keepFree = 3, max = Infinity,
 // looked up by key and stacks of its base item that match are taken. exact: never more than need.
 async function takeFromNetwork(bot, { api, item, need, pick = null, chests = null, goals, walk, say = () => {}, check = () => {}, by = "plugin", alsoHold, keepFree = 1, maxVisits = 20, exact = false }) {
   const ci = require("../custom-items");
+  // Your chests: look into the ones nobody opened lately before counting on them.
+  if (!chests && api.refresh) await api.refresh(bot, { goals, walk, say, check });
   if (ci.isKey(item)) { const p0 = pick; pick = it => ci.matches(it, item) && (!p0 || p0(it)); }
   let got = 0; const seen = new Set(), problems = [];
   const dist = (a, me) => Math.hypot(a.x - me.x, a.y - me.y, a.z - me.z);
@@ -188,6 +196,7 @@ const squash = s => String(s || "").replace(/§[0-9a-fk-or]/gi, "").toLowerCase(
 function setting(db, key) { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value || "null"); } catch { return null; } }
 function namedSpots(db, name, own = {}) {
   const want = squash(name), out = [];
+  if (yourChests() && isDump(name)) out.push(...yourChests().putChests());
   const hasTable = t => { try { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t); } catch { return false; } };
   if (hasTable("chests")) {
     try { for (const c of db.prepare("SELECT x,y,z,role,name,detected_name FROM chests WHERE enabled=1").all()) if (squash(c.detected_name) === want || squash(c.name) === want) out.push({ x: c.x, y: c.y, z: c.z, pri: c.role === "dropoff" ? 0 : 1 }); } catch {}

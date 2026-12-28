@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>TorikBot</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#0f1412;color:#dfe9e3;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{text-align:center;max-width:34rem;padding:2rem}h1{font-size:1.5rem;font-weight:600;margin:0 0 .5rem}p{margin:.25rem 0;color:#a9bab0;white-space:pre-line;overflow-wrap:anywhere}
+.bar{width:12rem;height:4px;margin:1.5rem auto 0;border-radius:2px;background:#22302a;overflow:hidden}.bar::after{content:"";display:block;width:35%;height:100%;border-radius:2px;background:#4fb477;animation:go 1.4s ease-in-out infinite alternate}
+@keyframes go{to{transform:translateX(186%)}}[hidden]{display:none}@media(prefers-reduced-motion:reduce){.bar::after{animation:none;width:100%}}</style></head>
+<body><main><h1 id="title"></h1><p id="text"></p><div class="bar" id="bar"></div></main>
+<script>const q=new URLSearchParams(location.search);title.textContent=q.get("title")||"Starting TorikBot";text.textContent=q.get("text")||"";bar.hidden=q.get("busy")!=="1";</script></body></html>

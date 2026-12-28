@@ -96,7 +96,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // Still short. Only wait for the storage bot when the Drop-Off chests (the dumpchest) hold
     // some of what's missing; otherwise the shortfall is real (the owner: "dumpchest is empty, not
     // sure what it's waiting on"), so ask again right away for the rest.
-    const sorting = typeof api.totals === "function" && [...missing.keys()].some(n => { try { return api.totals(n) > api.stock(n, { plain: true }); } catch { return false; } });
+    const sorting = !api.basic && typeof api.totals === "function" && [...missing.keys()].some(n => { try { return api.totals(n) > api.stock(n, { plain: true }); } catch { return false; } });
     if (sorting && !w.doneAt) { store.update(order.id, { wait: { ...w, doneAt: now() }, message: `Got them; waiting for the storage bot to sort them out of the dumpchest (still short of ${list(missing, L)})` }); return; }
     if (sorting && now() - w.doneAt < SORT_GRACE_MS) return;
     const a = askFor(order.id, missing, L, { fresh: true });
@@ -148,6 +148,10 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     if (!c) throw new Error(list.length ? "Choose the supply chest on the Crafting page (a Bring-To chest near a crafting table)" : "Set up a supply chest first: in Chest Manager give a chest near a crafting table the role Bring-To, then choose it on the Crafting page");
     return c;
   }
+
+  // Without the storage plugin (core's Your chests): no storage bot sorts what this bot puts away.
+  const NO_PUT_CHEST = "no chest to put things into. Pick one on the Your chests page";
+  const put = cfg => storageApi()?.basic ? "chest" : cfg.dumpChestName;
 
   // The crafting table: the one set on the page, else the nearest within tableRadius of the supply chest.
   const nearMe = bot => { const p = bot.entity.position.floored ? bot.entity.position.floored() : bot.entity.position; return { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }; };
@@ -204,6 +208,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const items = invSlots(bot).filter(([i, it]) => !keep(i, it));
     if (!items.length) return 0;
     const chest = api.dropoffChest(bot, cfg.dumpChestName);
+    if (!chest && api.basic) throw new Error(NO_PUT_CHEST);
     if (!chest) throw new Error(`no Drop-Off chest to put things in (the storage plugin's "${cfg.dumpChestName}")`);
     setStage(`putting ${items.reduce((n, [, it]) => n + it.count, 0)} items into ${chest.detected_name || chest.name}`);
     const w = await open(bot, chest, chest.detected_name || chest.name, io);
@@ -426,10 +431,10 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const askedFor = new Set();   // item names this order had delivered to the supply chest
     try {
       const byCondenser = isCondenserItem(order.item);
-      const network = byCondenser || cfg.source !== "supply";
+      const network = byCondenser || cfg.source !== "supply" || !!api.basic;
       if (network && typeof api.reportContents !== "function") throw new Error("taking from the whole storage network needs the storage plugin 1.18.0 or newer (or choose a supply chest on the Crafting page)");
       // Home spot: the supply chest, or (whole network) the dumpchest.
-      const supply = network ? (() => { const d = api.dropoffChest(bot, cfg.dumpChestName); if (!d) throw new Error(`no Drop-Off chest named "${cfg.dumpChestName}" to put results in`); return { id: d.id, name: d.detected_name || d.name, x: d.x, y: d.y, z: d.z }; })() : supplyChest(cfg, api);
+      const supply = network ? (() => { const d = api.dropoffChest(bot, cfg.dumpChestName); if (!d) throw new Error(api.basic ? NO_PUT_CHEST : `no Drop-Off chest named "${cfg.dumpChestName}" to put results in`); return { id: d.id, name: d.detected_name || d.name, x: d.x, y: d.y, z: d.z }; })() : supplyChest(cfg, api);
       // Far from home: let the inventory-drop plugin take it home first (it dumps on the way).
       const far = () => bot.entity.position.distanceTo(new Vec3(supply.x, supply.y, supply.z)) > 128;
       if (far()) {
@@ -442,6 +447,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       const keep0 = keepSet(bot);
       if (invSlots(bot).some(([i]) => !keep0.has(i))) { setStage("emptying its inventory first"); await dump(bot, cfg, api, io, i => keep0.has(i)); }
       io.check();
+      // Your chests: see what is really in them before planning.
+      if (api.refresh) { setStage("looking into the chests"); await api.refresh(bot, { goals, walk: walker(bot), check: io.check, say: io.say }); io.check(); }
 
       if (byCondenser) {
         await condenser.run({ bot, cfg, api, io, order, collectOnly: store.ruleOf?.(order)?.type === "collect",
@@ -563,8 +570,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         if (gained < r.count) throw new Error(`made only ${gained} of ${r.count} ${L(order.item)} in round ${round}`);
       }
       if (!network) await stepAside(bot, cfg, supply);
-      store.update(order.id, { status: "done", made, message: `Made ${made} ${L(order.item)}; they're in the ${cfg.dumpChestName} for the storage bot to sort` });
-      io.say(`order #${order.id} done: ${made} ${L(order.item)} in the ${cfg.dumpChestName}`);
+      store.update(order.id, { status: "done", made, message: `Made ${made} ${L(order.item)}; they're in the ${put(cfg)}${api.basic ? "" : " for the storage bot to sort"}` });
+      io.say(`order #${order.id} done: ${made} ${L(order.item)} in the ${put(cfg)}`);
       log("info", `[crafting] Order #${order.id} done: ${made} ${order.item}`);
     } catch (e) {
       const cancelled = !!e.cancelled;
@@ -577,7 +584,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       }
       // Say why first, so the console shows the reason before the bot carries things back.
       store.update(order.id, { status: "running", made, message: cancelled ? "Cancelling; putting things back" : `Stopping: ${e.message}` });
-      if (!cancelled) { io.say(`order #${order.id} stopped: ${e.message}. Putting what it carries into the ${cfg.dumpChestName}.`, "alert"); log("warn", `[crafting] Order #${order.id} stopped: ${e.message}`, { stage: current?.stage, stack: String(e.stack || "").split("\n").slice(0, 6).join(" | ") }); }
+      if (!cancelled) { io.say(`order #${order.id} stopped: ${e.message}. Putting what it carries into the ${put(cfg)}.`, "alert"); log("warn", `[crafting] Order #${order.id} stopped: ${e.message}`, { stage: current?.stage, stack: String(e.stack || "").split("\n").slice(0, 6).join(" | ") }); }
       // Nothing stays outside the storage network: whatever the bot carries goes to the dumpchest.
       if (botOf(botId) === bot && bot.entity) {
         const safeIo = { check() {}, say: io.say };
@@ -647,7 +654,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     }
     if (cfg.paused) return;
     const order = store.next();
-    if (!order) { if (api && !collectLeftover(cfg)) checkRules(cfg, api); return; }
+    if (!order) { if (api && !collectLeftover(cfg)) { await lookForRules(cfg, api); checkRules(cfg, api); } return; }
     if (!api) { store.update(order.id, { message: "Waiting: needs the storage plugin 1.17.0 or newer" }); return; }
     if (cfg.botId == null) { store.update(order.id, { message: "Waiting: choose the crafting bot on the Crafting page" }); return; }
     const bot = botOf(cfg.botId);
@@ -656,7 +663,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // Controller on: check storage first, so a bot isn't pulled off its other job for an order
     // that can't be made; missing ingredients are asked for and the order waits.
     const c = ctrl();
-    if (c && bot.registry && !store.ruleOf?.(order) && !isCondenserItem(order.item)) {
+    if (c && !api.basic && bot.registry && !store.ruleOf?.(order) && !isCondenserItem(order.item)) {
       const L = n => label(bot, n);
       const missing = recipes.plan(bot.registry, [{ name: order.item, count: order.count - (order.made || 0) }], n => api.stock(n, { plain: true }), planOpts()).missing;
       if (missing.size) {
@@ -692,6 +699,21 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const o = store.add(condenserMod.KEY, Math.max(1, condenserMod.redFor(st.pending)), { type: "collect" });
     log("info", `[crafting] Order #${o.id}: collecting what an interrupted order left in the condenser (${st.pending} diamond blocks went in)`);
     return true;
+  }
+
+  // Your chests (no storage plugin): rules go by what the chests hold, so look into the ones
+  // nobody opened lately, as a small job of its own.
+  async function lookForRules(cfg, api) {
+    const bot = botOf(cfg.botId);
+    if (!api.needsLook?.(bot) || !(store.rules?.() || []).some(r => r.enabled)) return;
+    current = { orderId: null, botId: cfg.botId, stage: "looking into the chests", cancel: false, tasks: [] };
+    let lease = null;
+    try {
+      lease = await ctrl()?.acquire(cfg.botId, "crafting", { reason: "looking into the chests" });
+      await api.refresh(bot, { goals, walk: walker(bot), check() { if (stopping || botOf(cfg.botId) !== bot || !bot.entity) throw new Error("interrupted"); }, say: (t, k) => notify(cfg.botId, `Crafting: ${t}`, k) });
+    } catch (e) { log("info", `[crafting] looking into the chests: ${e.message}`); }
+    finally { lease?.release(); current = null; }
+    rulesCheckedAt = 0;
   }
 
   // ---- Standing rules: checked when nothing is queued, at most every 30 s (or right after a change) ----

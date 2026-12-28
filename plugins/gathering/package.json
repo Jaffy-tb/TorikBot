@@ -1,9 +1,28 @@
 {
   "name": "torikbot-gathering",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "private": true,
   "description": "Sends bots out to mine and collect what you list, keeps them alive, and brings the haul home.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Gathering",
+    "worksWith": [
+      "storage",
+      "inventory-drop",
+      "autoeat",
+      "combat"
+    ],
+    "chests": [
+      "put"
+    ],
+    "without": {
+      "storage": "unloads into your chests, and takes tools and armor from the chests bots may take from.",
+      "inventory-drop": "unloads into the chests you set here or on the Your chests page.",
+      "combat": "doesn't fight or run from mobs and players."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

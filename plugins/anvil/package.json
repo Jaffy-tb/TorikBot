@@ -1,9 +1,29 @@
 {
   "name": "torikbot-anvil",
-  "version": "1.2.17",
+  "version": "1.2.18",
   "private": true,
   "description": "Auto anvil: combines enchanted books of one enchantment pairwise up to the level you ask for (custom-enchant servers where two books of a level make the next), farming XP with the XP farm plugin.",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test --test-force-exit test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Auto anvil",
+    "worksWith": [
+      "storage",
+      "xpfarm",
+      "crafting",
+      "librarian"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "takes books and anvils from your chests, or from chests named after an enchantment, and puts finished books into your chests. It can't use items packed in shulker boxes.",
+      "xpfarm": "can't collect XP by itself: it uses the levels the bot has, and stops when they run out.",
+      "crafting": "needs anvils in your chests, since nothing makes new ones."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
 }

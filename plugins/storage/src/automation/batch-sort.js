@@ -24,7 +24,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
  const sourceRole=opts.sourceRole||'dropoff', waitMs=opts.waitMs??require('../config/speed').profile().batchWaitMs, pick=opts.pick||(()=>true);
  cancel.check();await require('./food').checkpoint(bot);cancel.check();if(hold())throw Error('Transfer recovery required');
  return cancel.critical(async()=>{
-  const journal={kind:'sort_batch',source:source.id,affected:[source.id,...recentChests(bot)],cargo:[],confirmedMoved:0,confirmedReturned:0};let picked=0,moved=0,returned=0,lastSourceCount=0,collectionReason='idle timer';
+  const journal={kind:'sort_batch',source:source.id,affected:[source.id,...recentChests(bot)],cargo:[],confirmedMoved:0,confirmedReturned:0,startedAt:Date.now()};let picked=0,moved=0,returned=0,lastSourceCount=0,collectionReason='idle timer';
   const cargoCount=()=>journal.cargo.reduce((n,e)=>n+e.count,0);
   const classic=require('../config/click-mode').classic();
   // A pickup interrupted by a stuck cursor: the chest is closed (the server puts the
@@ -157,7 +157,39 @@ async function runBatch(bot,source,report=()=>{},opts={}){
    if(took)log('info',`Took ${took} misplaced items out of ${label(dest)} to make room`);
    return took;
   }
+  // 1.27.0 (TorikNet: "couldn't reach dumpchest"): the other storage bot's packing box had boxed
+  // this bot in for half a minute, and it gave up on every chest one after another, the Drop-Off
+  // chest last. Now a visit that fails without the bot moving waits while another bot's packing box
+  // stands within 4 blocks (up to 2 minutes at a time, 3 minutes a batch), then tries again; and after
+  // 4 such failures in a row the bot waits 5 s once before trying again (up to 6 times a batch).
+  let stuckRuns=0,stuckWaits=0,boxWaitMs=0;
+  const here=()=>{const p=bot.entity?.position;return p&&Number.isFinite(p.x)?{x:p.x,y:p.y,z:p.z}:null;};
   async function unload(dest,returning=false,only=null){
+   for(let tries=0;;tries++){
+    const from=here();
+    const r=await unloadOnce(dest,returning,only);
+    if(r!=='unreachable'){if(r==='visited')stuckRuns=0;return r;}
+    const now=here(),still=!!from&&!!now&&Math.hypot(now.x-from.x,now.y-from.y,now.z-from.z)<1;
+    if(!still||cancel.requested()){stuckRuns=0;return r;}
+    if(tries<2&&await waitForBoxes()){if(cancel.requested())return r;unreachableIds.delete(dest.id);continue;}
+    if(++stuckRuns>=4&&stuckWaits<6&&tries<3){
+     stuckWaits++;stuckRuns=0;log('warn',`The bot could not walk to 4 chests in a row and has not moved; waiting 5 s in case something is in its way`);
+     report({stage:'waiting for the way to clear',carried:cargoCount(),picked,moved});
+     for(let k=0;k<10&&!cancel.requested();k++)await wait(500);if(cancel.requested())return r;unreachableIds.delete(dest.id);continue;
+    }
+    return r;
+   }
+  }
+  async function waitForBoxes(){
+   const near=()=>{try{return require('./shulker-unpack').otherBoxesNear(bot,4);}catch{return [];}};
+   if(boxWaitMs>=180000||!near().length)return false;
+   log('warn',"Another storage bot's packing box is in the way (within 4 blocks); waiting for it to be picked up before trying again");
+   report({stage:"waiting for another storage bot's packing box to be picked up",carried:cargoCount(),picked,moved});
+   const start=Date.now(),until=start+Math.min(120000,180000-boxWaitMs);
+   while(near().length&&Date.now()<until&&!cancel.requested())await wait(500);
+   boxWaitMs+=Date.now()-start;return true;
+  }
+  async function unloadOnce(dest,returning=false,only=null){
    const wanted=returning?sourceRole:'storage';
    let opened=false;
    // Refresh role before walking, and again after reading the actual title.

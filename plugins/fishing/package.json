@@ -1,9 +1,24 @@
 {
   "name": "torikbot-fishing",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "private": true,
   "description": "Auto fishing, and Server AFK fishing (warp, cast once, let the server fish).",
   "main": "index.js",
-  "torikbot": { "apiVersion": 1 },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Fishing",
+    "worksWith": [
+      "inventory-drop",
+      "storage"
+    ],
+    "chests": [
+      "put"
+    ],
+    "without": {
+      "inventory-drop": "goes home with the home command on the Your chests page and puts its things into your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

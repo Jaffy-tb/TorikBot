@@ -216,8 +216,10 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     }
     return out;
   }
+  let lookedInside = false;
   async function restock(p) {
     const T = lib("trade"), say = (t, kind) => { if (kind === "alert") notify(`Animal farming: ${t}`, kind); };
+    await shared().storage?.refresh?.(bot, { goals, walk: freeWalk, say, check });   // no storage plugin: look into the picked chests
     for (const s of shopping(p, true)) {
       check();
       const st = shared().storage, o = { plain: !s.pick };
@@ -439,7 +441,10 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     const stats = () => Object.fromEntries(Object.entries(look(p)).map(([n, s]) => [n, { adults: s.adults.length, babies: s.babies.length, unknown: s.unknown.length }]));
     state.counts = Object.fromEntries(on.map(([n]) => [n, { adults: 0, babies: 0, unknown: 0, ...stats()[n] }]));
     if (asked(p) && meat() && !foodLeft(p)) return void await deliver(p, "food request");
-    if (shopping(p).length) {
+    // No storage plugin: chests nobody looked into yet may hold feed, so go and see once.
+    const unseen = !lookedInside && !!shared().storage?.unseen?.();
+    if (unseen || shopping(p).length) {
+      lookedInside = true;
       if (load()) await deliver(p, "supplies needed"); else { await goHome("supplies needed"); await restock(p); }
       return;
     }

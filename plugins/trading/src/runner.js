@@ -181,6 +181,7 @@ async function runCycle(opts) {
   }
   async function moreSupply(add) {
     if (cfg.useStorage !== false) {
+      if (api()?.refresh) { await api().refresh(bot, { goals, walk, say, check }); counts.forget(); }   // no storage plugin: look into the picked chests
       if (api()) await unpackFor(item, roomItems());
       if (!api()) { if (opts.storage !== undefined) problem(`the supply chests are out of ${item}, and the storage plugin isn't running to take some from storage`); }
       else if (stock(item) > 0) {
@@ -284,7 +285,7 @@ async function runCycle(opts) {
     const storage = cfg.emeraldTarget === "storage";
     const name = storage ? store.dumpChestName() : cfg.emeraldChestName;
     const known = [...(!storage && cfg.emeraldChest ? [{ ...cfg.emeraldChest, pri: -1 }] : []), ...store.chestsNamed(name)];
-    say(`putting ${inv.countInInventory(bot, OUT)} ${OUT} into "${name}"${storage ? " (the storage network's drop-off; the storage bot sorts it)" : ""}`, "info");
+    say(`putting ${inv.countInInventory(bot, OUT)} ${OUT} into ${storage && api()?.basic ? "your chest" : `"${name}"`}${storage && !api()?.basic ? " (the storage network's drop-off; the storage bot sorts it)" : ""}`, "info");
     const r = await chests.depositNamed(bot, { ...base, name, known, pick: i => i.name === OUT, remember: store.remember, forget: store.forget });
     result.stored += r.stored;
     if (r.left) problem(`${r.left} ${OUT} didn't go into "${name}"${r.problems.length ? `: ${r.problems.slice(0, 2).join("; ")}` : " (it's full)"}`);

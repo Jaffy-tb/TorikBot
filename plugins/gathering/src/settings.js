@@ -205,7 +205,9 @@ function createChestList(db, now = Date.now) {
       at = now();
       try { rows = db.prepare("SELECT x,y,z,role FROM chests WHERE enabled=1 AND role IN ('dropoff','food')").all(); } catch { rows = []; }
     }
-    return rows.filter(r => r.role === role);
+    // Without the storage plugin, core knows which chests the owner picked to put things into.
+    const picked = role === "dropoff" ? globalThis.TorikBotShared?.storage?.putChests?.() : null;
+    return picked || rows.filter(r => r.role === role);
   };
 }
 

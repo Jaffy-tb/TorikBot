@@ -206,6 +206,7 @@ function createBase(o) {
 
   async function restockTools(target) {
     const lacking = [];
+    if (storage()?.refresh) { await askAsync(() => storage().refresh(bot, chestTools("gathering"))); run.check(); }   // no storage plugin: look into the picked chests
     for (const need of tools.needs(target)) {
       let ok = false;
       if (storage()) ok = await tool(need);

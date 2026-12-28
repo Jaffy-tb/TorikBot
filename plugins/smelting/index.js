@@ -87,6 +87,7 @@ module.exports = {
         runOther(reason);
         return { queued: true, message: `Smelting run started on ${nameOf(id)}` };
       }
+      if (storage()?.basic) throw Object.assign(new Error("Choose the bot that smelts first"), { status: 409 });
       if (pending()) return { queued: false, message: "A smelting run is already queued or running" };
       const t = ctx.tasks.enqueue("smelt_cycle", { reason });
       return { queued: true, taskId: t?.id, message: "Smelting run queued for the storage bot" };
@@ -109,6 +110,7 @@ module.exports = {
         if (!ready && Date.now() - state.lastRun < wait) return;
         if (ready && Date.now() - state.lastRun < 10000) return;
         const id = otherBot();
+        if (id == null && storage().basic) return;   // no storage bot: a bot has to be chosen
         if (id != null) {
           if (running || !live.get(id)?.entity || typeof storage().reportContents !== "function" || storage().hasHold?.()) return;
         } else {
@@ -119,7 +121,8 @@ module.exports = {
         state.lastRun = Date.now();
         if (p) store.setStatus({ needs: p.needs, plannedAt: new Date().toISOString() });
         if (p) askController(p.needs);
-        if (p?.visit.length) enqueue("scheduled");
+        // Your chests (no storage plugin): what they hold is only known after a look inside.
+        if (p?.visit.length || (store.rules().some(r => r.enabled !== false) && storage().needsLook?.(live.get(id)))) enqueue("scheduled");
       } catch (e) { ctx.log("warn", `[smelting] Check failed: ${e.message}`); }
     });
 

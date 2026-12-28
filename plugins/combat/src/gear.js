@@ -254,6 +254,7 @@ module.exports = function createGear(guard, claims) {
   }
   async function fillArmor() {
     await armor.wearBest(guard.check);
+    if (emptySlots().length) await guard.shared().storage?.refresh?.(bot, { goals: guard.goals, walk: guard.walk, check: guard.check });   // no storage plugin: look into the picked chests
     let got = false;
     for (const kind of emptySlots()) got = await fetch(kind) || got;
     if (got) await armor.wearBest(guard.check);

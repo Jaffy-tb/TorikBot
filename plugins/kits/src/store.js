@@ -15,6 +15,7 @@ const DEFAULTS = Object.freeze({
   packSpot: null,           // { x, y, z } where it places the shulker box to fill it
   craftGear: true,          // gear storage hasn't got: ask the crafting plugin
   craftShulkers: true,      // no empty shulker box in storage: ask the crafting plugin
+  namedShulkers: true,      // no plain empty shulker box: use an empty one that has a name (1.1.37)
   askAnvil: true,           // books storage hasn't got (level 2+): ask the Auto anvil to make them
   mergeBooks: false,        // false: every book straight onto the piece (the owner); true: merge books first (fewer XP)
   bookFirst: "chest",       // where books are taken from first: chest (the enchantment's own chest) | storage
@@ -46,7 +47,7 @@ function validate(input = {}, base = DEFAULTS) {
   if (has("packSpot")) c.packSpot = pos(input.packSpot, "Packing spot");
   if (has("anvil")) c.anvil = pos(input.anvil, "Anvil");
   if (has("botId")) { const n = input.botId === null || input.botId === "" ? null : Number(input.botId); if (n !== null && !(Number.isInteger(n) && n > 0)) throw bad("Pick a bot"); c.botId = n; }
-  for (const k of ["craftGear", "craftShulkers", "askAnvil", "mergeBooks"]) if (has(k)) c[k] = !!input[k];
+  for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks"]) if (has(k)) c[k] = !!input[k];
   if (has("helpers")) { if (!Array.isArray(input.helpers)) throw bad("helpers must be a list of bots"); c.helpers = [...new Set(input.helpers.map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 8); }
   num("checkMinutes", 1, 240, "Look again every"); num("limit", 0, 10000, "Most levels for one anvil step"); num("costCap", 0, 10000, "The server's highest anvil price"); num("keepFree", 1, 20, "Free slots");
   return c;
