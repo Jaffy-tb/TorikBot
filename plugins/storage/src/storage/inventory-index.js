@@ -34,6 +34,18 @@ function replaceChestContents(chestId, items) {
   });
   tx();
 }
+// Rows that are described already (storage 1.28.0): written as they are.
+function writeRows(chestId, rows, boxes = []) {
+  db.transaction(() => {
+    db.prepare("DELETE FROM chest_contents WHERE chest_id=?").run(chestId);
+    db.prepare("DELETE FROM shulker_contents WHERE chest_id=?").run(chestId);
+    const loose = db.prepare("INSERT INTO chest_contents(chest_id,slot,fingerprint,item_name,display_name,item_json,count,observed_at) VALUES(?,?,?,?,?,?,?,?)");
+    for (const r of rows) loose.run(chestId, r.slot, r.fingerprint, r.item_name, r.display_name ?? null, r.item_json, r.count, r.observed_at);
+    const boxed = db.prepare("INSERT INTO shulker_contents(chest_id,slot,inner_slot,box_fingerprint,group_key,fingerprint,item_name,display_name,item_json,count,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    for (const r of boxes) boxed.run(chestId, r.slot, r.inner_slot, r.box_fingerprint, r.group_key, r.fingerprint, r.item_name, r.display_name ?? null, r.item_json, r.count, r.observed_at);
+  })();
+  changed(chestId);
+}
 // Fill shulker_contents for boxes indexed before 1.22.0 (from their saved item data), once
 // per start when the storage bot connects. The next open of each chest rewrites them exactly.
 function rebuildShulkerIndex(registry = registryOf()) {
@@ -231,4 +243,4 @@ function allBoxes() {
     WHERE c.role='storage' AND c.enabled=1 AND c.y >= ${storageMinY} AND c.last_scanned_at IS NOT NULL
     GROUP BY sc.chest_id,sc.slot ORDER BY sc.group_key,c.id`).all().filter(r => !off.has(r.chest_id));
 }
-module.exports = { changed, snapshot, generation, replaceChestContents, rebuildShulkerIndex, search, locations, boxes, allBoxes, totals };
+module.exports = { changed, snapshot, generation, replaceChestContents, writeRows, rebuildShulkerIndex, search, locations, boxes, allBoxes, totals };

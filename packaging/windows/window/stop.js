@@ -1,5 +1,5 @@
 // Asks a running TorikBot to stop and waits for it (exit code 1: it is still running). The installer
-// and the uninstaller run this, so no files are in use and the bots leave the server properly.
+// and the uninstaller run this (on Linux: torikbot --quit), so no files are in use and the bots leave the server properly.
 const fs = require("node:fs"), path = require("node:path");
 const { files, alive } = require("./backend");
 const { dataFolder } = require("./edition.json");

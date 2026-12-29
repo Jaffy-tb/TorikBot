@@ -60,7 +60,7 @@ function world({ at = new Vec3(4.5, 64, -5.5), inv = [], time = 1000 } = {}) {
   bot.swingArm = () => w.swings.push(Date.now());
   bot.attack = e => {
     reachOk(e); assert.ok(bot.entities[e.id], "hit something that's gone");
-    w.hits.push({ id: e.id, name: e.name, baby: A.ageOf(bot, e) !== "adult", in: isIn(e.position), held: bot.heldItem?.name || null, looting: bot.heldItem?.enchants?.find(x => x.name === "looting")?.lvl || 0, fire: !!bot.heldItem?.enchants?.some(x => x.name === "fire_aspect"), swung: Date.now() - w.swings.at(-1) });
+    w.hits.push({ id: e.id, name: e.name, baby: A.ageOf(bot, e) !== "adult", in: isIn(e.position), held: bot.heldItem?.name || null, looting: bot.heldItem?.enchants?.find(x => x.name === "looting")?.lvl || 0, fire: !!bot.heldItem?.enchants?.some(x => x.name === "fire_aspect"), swung: Date.now() - w.swings.at(-1), swings: w.swings.length });
     e.hp -= 9; if (e.hp > 0) return;
     e.isValid = false; delete bot.entities[e.id];
     if (e.name === "cow") { w.drop({ name: "cooked_beef", count: 2, type: 1, stackSize: 64 }, e.position); w.drop({ name: "leather", count: 1, type: 1, stackSize: 64 }, e.position); }
@@ -81,7 +81,8 @@ function world({ at = new Vec3(4.5, 64, -5.5), inv = [], time = 1000 } = {}) {
 }
 const until = async (fn, ms = 15000) => { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) return false; await new Promise(r => setTimeout(r, 10)); } return true; };
 const cow = o => ({ animals: { cow: { on: true, keep: 2, max: 4, ...o } } });
-const herd = (w, n) => Array.from({ length: n }, (_, i) => w.mob("cow", 2.5 + (i % 3) * 2, 3.5 + Math.floor(i / 3) * 2));
+// 2.5 blocks apart: no cow stands where a sweep from hitting another could reach it.
+const herd = (w, n) => Array.from({ length: n }, (_, i) => w.mob("cow", 1.25 + (i % 4) * 2.5, 3.75 + Math.floor(i / 4) * 2.5));
 
 test("animals: every name is a real 26.1 mob, item or feed, and ages can be read for all of them", () => {
   for (const [n, a] of Object.entries(A.ANIMALS)) {
@@ -243,7 +244,76 @@ test("every hit comes just after a swing, so the sword can't sweep", async () =>
   r.start();
   assert.ok(await until(() => r.state.killed === 1), w.notes.join("\n"));
   r.stop();
-  assert.ok(w.hits.length && w.hits.every(h => h.swung < 62), JSON.stringify(w.hits));   // 90% charge is 562 ms at full scale
+  // 90% charge (a sweep) is about 550 ms after a swing. The hit comes 200 ms after it at full scale,
+  // and never later than 50 ms here (the floor of the late-hit check at a tenth of the speed).
+  assert.ok(w.hits.length && w.hits.every(h => h.swung < 55), JSON.stringify(w.hits));
+});
+
+test("a hit that couldn't go out soon after its swing waits for a new swing", async () => {
+  // The bot is held up for a second between the swing and the hit (a busy moment): no hit then.
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [blade(1)] }); herd(w, 3);
+  let lag = 0, held = false;
+  const look = w.bot.lookAt; w.bot.lookAt = async p => { if (!held) { held = true; lag += 1000; } return look(p); };
+  const r = w.run(cow({ breed: false }), { napScale: 0.1, now: () => Date.now() + lag });
+  r.start();
+  assert.ok(await until(() => r.state.killed === 1), w.notes.join("\n"));
+  r.stop();
+  assert.ok(held && w.hits[0].swings >= 2, JSON.stringify(w.hits));   // swung again before the first hit
+});
+
+test("sweeps: never hits where a sweep could take the last breeding pair; waits for them to spread out", async () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [blade(1)] });
+  const a = w.mob("cow", 3.5, 4.5), b = w.mob("cow", 4.3, 4.5), c = w.mob("cow", 3.5, 5.3);   // all within a block of each other
+  const r = w.run(cow({ breed: false }));
+  r.start();
+  assert.ok(await until(() => /spread out/.test(r.state.detail)), w.notes.join("\n"));
+  assert.strictEqual(w.hits.length, 0);
+  assert.match(r.state.detail, /last breeding pair/);
+  c.position = new Vec3(7.5, 64, 7.5);   // one walks off: a sweep from hitting it reaches nobody
+  assert.ok(await until(() => r.state.killed === 1), w.notes.join("\n"));
+  r.stop();
+  assert.ok(w.hits.every(h => h.id === c.id), JSON.stringify(w.hits));
+  assert.ok(w.bot.entities[a.id] && w.bot.entities[b.id]);
+});
+
+test("sweeps: a player or a named animal next to a cow keeps the bot off that cow", async () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [blade(1)] }), [x, y, z] = herd(w, 3);
+  w.bot.entities[90] = { id: 90, name: "player", type: "player", username: "Visitor", width: 0.6, height: 1.8, position: x.position.offset(-0.8, 0, 0), isValid: true };
+  w.mob("cow", y.position.x - 0.8, y.position.z, { custom_name: "Daisy" });
+  const r = w.run({ ...cow({ breed: false }), protectNames: ["Daisy"] });
+  const s = r._.look(r.pen);
+  assert.match(r._.sweepRisk(s, x), /player/);
+  assert.match(r._.sweepRisk(s, y), /named/);
+  assert.strictEqual(r._.sweepRisk(s, z), "");
+  r.start();
+  assert.ok(await until(() => r.state.killed === 1), w.notes.join("\n"));
+  r.stop();
+  assert.ok(w.hits.every(h => h.id === z.id), JSON.stringify(w.hits));
+});
+
+test("pen counts: logged when they change, and animals that go missing without the bot killing them are reported", async () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [blade(1)] }), cows = herd(w, 4);
+  const r = w.run(cow({ breed: false }));
+  r.start();
+  assert.ok(await until(() => r.state.killed === 2 && r.state.status === "waiting"), w.notes.join("\n"));
+  assert.ok(w.notes.some(n => /pen count: 4 grown cows$/.test(n)) && w.notes.some(n => /pen count: 2 grown cows$/.test(n)), w.notes.join("\n"));
+  assert.ok(!w.notes.some(n => /missing/.test(n)), w.notes.join("\n"));   // its own kills aren't losses
+  const left = cows.filter(e => w.bot.entities[e.id]);
+  delete w.bot.entities[left[0].id];   // something else took one
+  assert.ok(await until(() => r.state.lost === 1), w.notes.join("\n"));
+  r.stop();
+  assert.match(r.state.lastLoss, /^1 cow went missing from the pen without the bot killing it \(was 2 grown cows; killed 0; now 1 grown cow\)/);
+  assert.ok(w.notes.some(n => /^alert: Animal farming: 1 cow went missing/.test(n)) && w.notes.some(n => /^warn: Animal farming: 1 cow went missing/.test(n)), w.notes.join("\n"));
+});
+
+test("one grown cow left can't breed: that is an alert", async () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [blade(1), { name: "wheat", count: 9 }] }); herd(w, 1);
+  const r = w.run(cow());
+  r.start();
+  assert.ok(await until(() => r.state.status === "waiting"), w.notes.join("\n"));
+  r.stop();
+  assert.ok(w.notes.some(n => /^alert: Animal farming: needs two grown cows to breed/.test(n)), w.notes.join("\n"));
+  assert.strictEqual(w.hits.length, 0);
 });
 
 test("food: low Food chests that storage can't fill are a request", () => {

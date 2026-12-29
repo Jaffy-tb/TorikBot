@@ -1,6 +1,7 @@
 Type: filesandordirs; Name: "{app}\app\plugins\anvil"
 Type: filesandordirs; Name: "{app}\app\plugins\autoeat"
 Type: filesandordirs; Name: "{app}\app\plugins\brewing"
+Type: filesandordirs; Name: "{app}\app\plugins\building"
 Type: filesandordirs; Name: "{app}\app\plugins\combat"
 Type: filesandordirs; Name: "{app}\app\plugins\controller"
 Type: filesandordirs; Name: "{app}\app\plugins\crafting"

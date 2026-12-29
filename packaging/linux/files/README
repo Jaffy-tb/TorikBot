@@ -1,0 +1,47 @@
+@TITLE@ for Linux
+=================
+
+Start it from your apps menu (@TITLE@), or type: @NAME@
+It opens in its own window. When you close the window the bots can keep playing. Open @TITLE@ again to
+see it, or right-click its icon and choose Quit. When it quits, the bots leave the server first.
+
+First steps
+1. Settings > General: enter your Minecraft server's address.
+2. Bots: add a Minecraft account. For a Microsoft account @TITLE@ shows a code to enter on
+   Microsoft's own page; @TITLE@ never sees your Microsoft password.
+
+Without a screen (a server)
+- @NAME@ --server runs it in a terminal. The dashboard is then at http://localhost:3000 on that computer.
+- To keep it running in the background:
+    systemctl --user enable --now @NAME@
+    sudo loginctl enable-linger "$USER"
+- To open the dashboard from another computer, put these lines in a file named .env in
+  ~/.local/share/@DATA@ and start it again. Choose your own password.
+    DASHBOARD_PASSWORD=...
+    WEB_HOST=0.0.0.0
+  The connection isn't encrypted, so use this only in your home network, or go through SSH instead:
+    ssh -L 3000:localhost:3000 you@your-server
+- WEB_PORT=... in the same file changes the port.
+- The window and the server share your bots, so only one of them runs at a time.
+
+Good to know
+- Your bots, logins and settings are in ~/.local/share/@DATA@. Updates and removing the package keep that
+  folder; delete it yourself if you want it gone. Logins and server passwords in it are not encrypted, so
+  don't share it.
+- The first time it runs, @TITLE@ downloads Minecraft's item pictures from Mojang (about 30 MB).
+- The window looks for new versions on @TITLE@'s website a few times a day and shows an Update button. Your
+  system asks for your password to install one. The check sends nothing about you, and an update only counts
+  if it is signed with @TITLE@'s own key.
+- The server has no Update button: install the newer .deb over the old one, then start it again.
+- Error reports to the website are off until you say yes on the Errors page.
+- This version has no VPN feature. The Docker version has it.
+- If the bot can't tell which Minecraft version your server runs, put a line such as MC_VERSION=1.21.8 in the
+  .env file described above and start @TITLE@ again.
+- The log is in ~/.local/share/@DATA@/logs.
+- To remove it: sudo apt remove @NAME@
+
+Many servers don't allow bots. Check your server's rules first.
+
+@TITLE@ is free software under the GNU GPL version 3 (/opt/@NAME@/LICENSE.txt), with no warranty. The source
+code is at https://www.toriknet.workers.dev. Other software in it: /opt/@NAME@/THIRD_PARTY_NOTICES.txt.
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

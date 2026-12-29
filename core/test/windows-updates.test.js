@@ -1,6 +1,6 @@
 const test = require("node:test"), assert = require("node:assert/strict"), crypto = require("node:crypto"), fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { Readable } = require("node:stream"), { EventEmitter } = require("node:events");
-const { create, check, compare } = require("../../packaging/windows/window/updates");
+const { create, check, compare, automatic } = require("../../packaging/windows/window/updates");
 
 const pair = () => { const k = crypto.generateKeyPairSync("ed25519"); return { key: k.privateKey, pub: k.publicKey.export({ type: "spki", format: "der" }).toString("base64") }; };
 const mine = pair(), other = pair(), program = crypto.randomBytes(300000);
@@ -47,7 +47,7 @@ test("a changed, longer or cut-off download is never started and leaves nothing 
 });
 test("automatic installing stops after a version failed twice; what happened is told once", async () => {
   const { u, saved } = setup({ saved: { installing: { version: "2.0.0", tries: 1 } } }); assert.equal(u.outcome(), "failed"); assert.equal(u.outcome(), null);
-  await u.look(); assert.ok(u.mayInstall); await u.install(); assert.equal(saved.installing.tries, 2); assert.ok(!u.mayInstall);
+  await u.look(); assert.ok(u.mayInstall); assert.ok(!u.gaveUp); await u.install(); assert.equal(saved.installing.tries, 2); assert.ok(!u.mayInstall); assert.ok(u.gaveUp);
   assert.equal(setup({ version: "2.0.0", saved }).u.outcome(), "installed"); assert.equal(saved.installing, null);
 });
 test("an installer that Windows or an antivirus blocks leaves TorikBot running with a reason", async () => {
@@ -67,4 +67,7 @@ test("after a failed download automatic installing waits, but the button works a
   assert.equal(u.state.step, "idle"); assert.equal(u.state.latest, "2.0.0"); assert.ok(!u.mayInstall);
   try { Date.now = () => real() + 89 * 60000; assert.ok(!u.mayInstall); Date.now = () => real() + 91 * 60000; assert.ok(u.mayInstall); } finally { Date.now = real; }
   busy = false; await u.install(); assert.equal(started.length, 1);
+});
+test("updates are automatic unless someone switched that off", () => {
+  assert.equal(automatic({}), true); assert.equal(automatic({ autoUpdate: true }), true); assert.equal(automatic({ autoUpdate: false }), false);
 });

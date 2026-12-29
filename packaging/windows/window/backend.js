@@ -5,20 +5,26 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs"), path = require("node:path"), http = require("node:http"), crypto = require("node:crypto"), os = require("node:os");
 
 const WIN = process.platform === "win32", MAX_LOG = 5 * 1024 * 1024;
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
-const newPipe = name => { const id = `${name}-${crypto.randomBytes(16).toString("hex")}`; return WIN ? `\\\\.\\pipe\\${id}` : path.join(os.tmpdir(), `${id}.sock`); };
-const answers = pipe => new Promise(done => {
-  const req = http.get({ socketPath: pipe, path: "/api/plugins.js", timeout: 1500, agent: false, headers: { Host: "localhost" } }, res => { res.resume(); done(res.statusCode < 500); });
+// On Linux a program that has ended can stay listed (state Z) until its parent looks.
+const ended = pid => { try { return / Z /.test(fs.readFileSync(`/proc/${pid}/stat`, "latin1").replace(/^.*\)/s, "")); } catch { return false; } };
+const alive = pid => { try { process.kill(pid, 0); return WIN || !ended(pid); } catch (e) { return e.code === "EPERM"; } };
+const newPipe = name => { const id = `${name}-${crypto.randomBytes(16).toString("hex")}`; return WIN ? `\\\\.\\pipe\\${id}` : path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), `${id}.sock`); };
+// at: a pipe, or a port on this computer (the Linux server, packaging/linux/window/server.js).
+const answers = at => new Promise(done => {
+  const req = http.get({ ...(typeof at === "number" ? { host: "127.0.0.1", port: at } : { socketPath: at }), path: "/api/plugins.js", timeout: 1500, agent: false, headers: { Host: "localhost" } }, res => { res.resume(); done(res.statusCode < 500); });
   req.on("timeout", () => req.destroy()).on("error", () => done(false));
 });
 const files = home => ({ data: path.join(home, "data"), logs: path.join(home, "logs"), running: path.join(home, "running.json"), stop: path.join(home, "stop-request") });
 
 // onState(state, detail): "starting", "ready", "restarting", "failed", "stop-asked".
-function create({ root, home, name, onState = () => {} }) {
-  const at = files(home), pipe = newPipe(name), node = WIN ? path.join(root, "runtime", "node.exe") : "node";
+// web: settings for a dashboard on a port instead of the window's pipe.
+function create({ root, home, name, web = null, onState = () => {} }) {
+  const at = files(home), pipe = newPipe(name), node = WIN ? path.join(root, "runtime", "node.exe") : fs.existsSync(path.join(root, "runtime", "node")) ? path.join(root, "runtime", "node") : "node";
   let child = null, stopping = null, stopped = () => {}, quickFails = 0, retry = null;
   const env = { ...process.env, NODE_ENV: "production", TORIKBOT_EDITION: "windows", TORIKBOT_LOCAL_ONLY: "true", TORIKBOT_SUPERVISED: "true", TORIKBOT_PIPE: pipe,
     TORIKBOT_DATA_DIR: at.data, DB_PATH: path.join(at.data, "storage.db"), MC_AUTH_FOLDER: path.join(at.data, "minecraft-auth"), STOP_STAGGER_MAX_SECONDS: "4" };
+  if (!WIN) env.TORIKBOT_EDITION = "linux";
+  if (web) { delete env.TORIKBOT_PIPE; Object.assign(env, web); }
   for (const k of Object.keys(env)) if (/^(NODE_OPTIONS|ELECTRON_.*|CHROME_.*)$/i.test(k)) delete env[k];
 
   function openLog() {
@@ -29,9 +35,9 @@ function create({ root, home, name, onState = () => {} }) {
   function start() {
     retry = null;
     const began = Date.now(), log = openLog();
-    const mine = child = spawn(node, ["--require", path.join(__dirname, "stop-hook.js"), path.join(root, "app", "core", "src", "server.js")], { cwd: home, env, stdio: ["ignore", log, log, "ipc"], windowsHide: true });
+    const mine = child = spawn(node, ["--require", path.join(__dirname, "stop-hook.js"), path.join(root, "app", "core", "src", "server.js")], { cwd: home, env, stdio: ["ignore", log, log, "ipc"], windowsHide: true, detached: !WIN });
     fs.closeSync(log);
-    let over = false;
+    let over = false;   // detached: Ctrl+C in a terminal reaches only this program, which then stops it properly
     const ended = code => {
       if (over) return; over = true; child = null;
       if (stopping) return stopped();
@@ -45,7 +51,7 @@ function create({ root, home, name, onState = () => {} }) {
     mine.on("exit", code => ended(code ?? 1));
     (async () => {
       for (let i = 0; i < 240 && child === mine; i++) {
-        if (await answers(pipe)) { if (child === mine) onState("ready"); return; }
+        if (await answers(web ? Number(web.WEB_PORT) : pipe)) { if (child === mine) onState("ready"); return; }
         await new Promise(r => setTimeout(r, 250));
       }
     })();

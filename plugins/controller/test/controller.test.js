@@ -289,3 +289,13 @@ test("messages between jobs: tell reaches every listener and is kept for the pag
   assert.match(c.view().messages[0].text, /anvilbot took 2 Mending books \(2x level 1\) from the "Mending" chest at 1, 2, 3/);
   off(); assert.equal(c.tell("book-taken", { enchant: "X", count: 1 }), 0);
 });
+
+test("a bot that another job offers gathers what was asked for, Strict or not, and goes back to that job", async () => {
+  const { c, store, holders, events, shared } = setup(); let idle = false;
+  holders.gathering.add(2);   // Strict, so it takes no requests itself
+  shared.jobs.building = { label: "Base building", kind: "ongoing", has: id => id === 1, pause: async id => events.push(`pause building ${id}`), resume: id => events.push(`resume building ${id}`), gatherHelper: id => idle && id === 1 };
+  const r = c.request({ kind: "gather", item: "cobblestone", count: 8, from: "crafting", ref: "crafting:1" }).request;
+  await c.tick(); await tick(30); assert.deepEqual(events, [], "nobody is offered yet");
+  idle = true; await c.tick(); await tick(40);
+  assert.equal(store.request(r.id).status, "done"); assert.deepEqual(events, ["pause building 1", "collect 1 8 cobblestone", "resume building 1"]);
+});

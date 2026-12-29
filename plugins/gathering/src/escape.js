@@ -7,7 +7,7 @@ const { LAVA } = require("./cells");
 function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips, memory, say }) {
   // Flood outwards through places a body fits, up to `limit` cells, nearest first.
   // The place found carries the way there (`way`: every cell from the bot to it).
-  function nearestPlace(accept, { limit = 1500, reach = 14 } = {}) {
+  function nearestPlace(accept, { limit = 1500, reach = 14, through = () => true } = {}) {
     const start = bot.entity.position.floored(), queue = [start], seen = new Set([keyOf(start)]), from = new Map();
     for (let i = 0; i < queue.length && i < limit; i++) {
       const p = queue[i];
@@ -17,7 +17,7 @@ function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips
         if (seen.has(k) || between(n, start) > reach) continue;
         seen.add(k);
         const b = terrain.at(n);
-        if (b && (b.boundingBox === "empty")) { from.set(n, p); queue.push(n); }
+        if (b && b.boundingBox === "empty" && through(b)) { from.set(n, p); queue.push(n); }
       }
     }
     return null;
@@ -91,7 +91,9 @@ function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips
         ok = !touchesLava();
       } else if (danger === "fire" || danger === "burning") {
         const hot = p => [0, 1, -1].some(y => /fire|lava|magma_block/.test(terrain.at(p.offset(0, y, 0))?.name || ""));
-        const spot = nearestPlace(p => terrain.standable(p) && !hot(p), { reach: 8, limit: 600 });
+        const cool = p => terrain.standable(p) && !hot(p), clear = p => cool(p) && !terrain.fireBy(p), way = { reach: 8, limit: 600 }, around = { ...way, through: b => !terrain.isFire(b) };
+        // Not to a place beside the fire, and not through more of it, if there is a choice.
+        const spot = nearestPlace(clear, around) || nearestPlace(clear, way) || nearestPlace(cool, way);
         if (spot) await follow(spot);
         const water = (bot.health ?? 20) <= 10 && nearestPlace(p => terrain.isWater(terrain.at(p)), { reach: 8, limit: 600 });
         if (water && !water.way.some(besideLava)) await follow(water);

@@ -30,12 +30,12 @@ const command = (def, whenBlank) => ({
     return s;
   }
 });
-const names = def => ({
+const names = (def, most = 64) => ({
   def,
   read(v) {
     const parts = Array.isArray(v) ? v : String(v ?? "").split(/[,\n]/);
     const clean = parts.map(p => String(p ?? "").trim().toLowerCase().replace(/^minecraft:/, "").replace(/\s+/g, "_")).filter(Boolean);
-    return [...new Set(clean)].slice(0, 64);
+    return [...new Set(clean)].slice(0, most);
   }
 });
 function readPoint(v, name, { anyHeight = false } = {}) {
@@ -62,6 +62,12 @@ const points = () => ({
     });
   }
 });
+
+// What mining turns up that is hardly ever worth a trip. "*" stands for any text.
+const JUNK = ["stone", "cobblestone", "deepslate", "cobbled_deepslate", "cobbled_deepslate_slab", "tuff", "granite", "diorite", "andesite", "calcite",
+  "dirt", "coarse_dirt", "rooted_dirt", "grass_block", "podzol", "mycelium", "mud", "clay_ball", "gravel", "flint", "sand", "red_sand", "sandstone", "red_sandstone",
+  "dripstone_block", "pointed_dripstone", "moss_block", "moss_carpet", "pale_moss_block", "pale_moss_carpet", "pale_hanging_moss", "azalea", "flowering_azalea", "clay", "packed_mud", "mangrove_roots", "muddy_mangrove_roots", "hanging_roots", "vine", "glow_lichen", "dead_bush", "kelp", "seagrass", "snow_block", "snowball", "netherrack", "blackstone", "basalt", "smooth_basalt", "soul_sand", "soul_soil",
+  "stick", "*_sapling", "mangrove_propagule", "*_leaves", "leaf_litter", "*_seeds", "rotten_flesh", "spider_eye", "poisonous_potato"];
 
 const FIELDS = {
   resources: names([]),
@@ -91,6 +97,7 @@ const FIELDS = {
   foodToCarry: whole(32, 0, 640, { blank: 0 }),
   keepBlocks: whole(64, 0, 576, { blank: 0 }),
   keepItems: names(["totem_of_undying"]),
+  junkItems: names(JUNK, 200),
   dropUnwanted: oneOf("full", "off", "full", "always"),
   whenFull: oneOf("home", "home", "keep"),
   noGhostBlocks: flag(true),
@@ -181,6 +188,11 @@ function createStore(db, now = Date.now) {
     },
     isOn: id => !!read(KEYS.running)[id],
     setOn(id, on) { change(KEYS.running, all => { if (on) all[id] = true; else delete all[id]; }); },
+    // Storage's own trash rules: how many plain items of a kind it keeps, null without a rule.
+    trashLimit(name) {
+      const t = read("storage_trash"), rule = t.enabled === true && Array.isArray(t.rules) ? t.rules.find(r => r?.match === "plain" && r.name === name) : null;
+      return rule && Number.isFinite(Number(rule.keep)) ? Number(rule.keep) : null;
+    },
     // What the Auto anvil last saw in an enchantment's chest ({ books, at }), and the server's enchantment names.
     anvilSeen: name => read("anvil_chest_seen")[name] || null,
     enchantments() { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key='librarian_registry'").get()?.value || "null") || undefined; } catch { return undefined; } },

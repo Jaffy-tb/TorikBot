@@ -461,6 +461,7 @@ const stopStaggerMs = () => Math.max(0, Number(process.env.STOP_STAGGER_MAX_SECO
 async function shutdown() {
   if (shuttingDown) { log("warn", "Stopping now without waiting"); await bot.disconnect(); process.exit(0); }
   shuttingDown = true;
+  reporter.stopAsked();
   const started = Date.now();
   setTimeout(() => process.exit(0), stopStaggerMs() + 15000).unref();
   // The running task stops at its next safe point first (at most 10 s) and resumes after the

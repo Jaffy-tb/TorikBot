@@ -1,0 +1,32 @@
+{
+  "name": "torikbot-building",
+  "version": "1.0.3",
+  "private": true,
+  "description": "Base building: bots build a base from ready-made rooms or your own schematics, spawnproof it, and fetch what they need.",
+  "main": "index.js",
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Base building",
+    "worksWith": [
+      "storage",
+      "inventory-drop",
+      "crafting",
+      "gathering",
+      "smelting",
+      "controller"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "takes building materials from your chests and puts leftovers back into them.",
+      "inventory-drop": "goes home with the home command on the Your chests page.",
+      "crafting": "can't have slabs, chests and other crafted blocks made. Put those in your chests yourself.",
+      "gathering": "can't send bots out for raw materials. Put those in your chests yourself."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
+}

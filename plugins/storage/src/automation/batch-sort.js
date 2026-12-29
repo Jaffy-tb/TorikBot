@@ -163,6 +163,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
   // stands within 4 blocks (up to 2 minutes at a time, 3 minutes a batch), then tries again; and after
   // 4 such failures in a row the bot waits 5 s once before trying again (up to 6 times a batch).
   let stuckRuns=0,stuckWaits=0,boxWaitMs=0;
+  let noHand=0;   // chests in a row the bot couldn't open for want of a safe hand
   const here=()=>{const p=bot.entity?.position;return p&&Number.isFinite(p.x)?{x:p.x,y:p.y,z:p.z}:null;};
   async function unload(dest,returning=false,only=null){
    for(let tries=0;;tries++){
@@ -198,7 +199,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
    report({stage:returning?'returning cargo':'walking to Storage',carried:cargoCount(),picked,moved,target:label(current)});
    log('info',`Batch ${returning?'returning to Dump':'unloading at Storage'}: ${label(current)}`,{chestId:current.id,carried:cargoCount()});
    try{await withWindow(bot,current,async w=>{
-    opened=true;creditPending(w);verify(bot,w,journal);
+    opened=true;noHand=0;creditPending(w);verify(bot,w,journal);
     const updated=snapshot(current,w,{allowRoleChange:true});
     if(updated.role!==wanted||updated.enabled===0){log('warn',`Skipping ${label(updated)}: no longer an eligible ${returning?'Drop-Off':'Storage'} chest`);return;}
     dest=updated;
@@ -223,7 +224,10 @@ async function runBatch(bot,source,report=()=>{},opts={}){
      if(await swapOut(w,dest))await depositHere();
     }
     if(cargoCount()===beforeUnload)log('info',`No compatible space in ${label(dest)}; trying another chest`);
-   });}catch(e){if(e instanceof cancel.CancelledError)throw e;if(opened||bot.currentWindow||!bot.entity||require('../host/connection').getBot()!==bot)throw e;log('warn',`Could not reach ${label(dest)} during batch`,{error:e.message});unreachableIds.add(dest.id);return 'unreachable';}
+   });}catch(e){if(e instanceof cancel.CancelledError)throw e;if(opened||bot.currentWindow||!bot.entity||require('../host/connection').getBot()!==bot)throw e;
+    // The same at every chest: end the batch (recovery takes over) instead of walking to all of them.
+    if(e.code==='NO_SAFE_HAND'&&++noHand>=3)throw e;
+    log('warn',`Could not reach ${label(dest)} during batch`,{error:e.message});unreachableIds.add(dest.id);return 'unreachable';}
    return 'visited';
   }
   // Empty chests another storage bot is filling are planned only for that bot's item group.

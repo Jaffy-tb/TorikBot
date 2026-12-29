@@ -33,3 +33,11 @@ test("leaves a place without trees within a minute or two, and doesn't teleport 
   const at = []; const { w, end } = await run({ size: 7, rtp: () => { at.push(Date.now()); return at.length % 2 ? new Vec3(50, 65, 50) : new Vec3(-50, 65, -50); } }, { resources: ["wood"], where: "rtp", teleportWaitSeconds: 0 });
   await until(() => at.length >= 2, 120000, "moving on"); assert.ok(at[1] - at[0] >= 60000); await end();
 });
+// A bare trunk whose lowest log hangs `up` blocks above the ground the bot stands on.
+const trunk = async (up, blocks) => {
+  const { w, end } = await run({ items: [[36, "diamond_axe"], [37, "cobblestone", blocks]], build: ({ fill }) => fill([11, 65 + up, 8], [11, 67 + up, 8], "spruce_log") }, { resources: ["wood"], where: "here", explore: false });
+  await until(() => w.log.broken.filter(n => n === "spruce_log").length === 3, 25000, "the three logs");
+  assert.ok((w.log.refused || 0) <= 1, `${w.log.refused} blocks refused`); await end();
+};
+test("builds itself up to high logs without the server refusing its blocks", T, () => trunk(9, 64));
+test("doesn't stop one block below a log that is still out of reach", T, () => trunk(6, 64));

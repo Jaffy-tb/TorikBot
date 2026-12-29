@@ -86,4 +86,11 @@ function resolve(registry, words) {
   return out;
 }
 
-module.exports = { resolve, canGather, blocksDropping, SHORT_NAMES, isLog, isLeaf, isOre, PLANT };
+// Item names a block turns into when it is mined; silk: the block itself comes along.
+function dropsOf(registry, name, silk = false) {
+  const b = registry.blocksByName[name], out = b ? dropIds(b).map(id => registry.items[id]?.name).filter(Boolean) : [];
+  if ((silk || !out.length) && registry.itemsByName[name]) out.push(name);
+  return out;
+}
+
+module.exports = { resolve, dropsOf, canGather, blocksDropping, SHORT_NAMES, isLog, isLeaf, isOre, PLANT };

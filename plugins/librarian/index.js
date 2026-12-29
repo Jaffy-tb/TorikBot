@@ -163,6 +163,24 @@ module.exports = {
         finally { x.running = false; x.cancel = false; try { bot.pathfinder?.setGoal(null); } catch {} }
       }
       const rush = rushNeeds(cfg);
+      // 1.4.30: the hard emerald floor (src/floors.js; off unless hardEmeraldFloor is set).
+      {
+        const api = globalThis.TorikBotShared?.storage;
+        let have = Infinity;
+        try { if (api?.stock) have = api.stock("emerald") + 9 * (api.stock("emerald_block") || 0); } catch {}
+        const inHand = bot.inventory.items().filter(i => i.name === "emerald").reduce((n, i) => n + i.count, 0);
+        const msg = require("./src/floors").hardFloor(cfg, have, inHand, reason);
+        if (msg) {
+          x.running = false;
+          s.setLast(id, { ok: true, finished: Date.now(), message: msg });
+          if (s.bots()[id] && reason === "timer") s.setNext(id, Date.now() + Math.max(5, cfg.cycleMinutes || 0) * 60000);
+          say(msg.toLowerCase(), "info");
+          if (!x.hardLogged) ctx.log("info", `[${nameOf(id)}] Librarian: ${msg}`);
+          x.hardLogged = true;
+          return null;
+        }
+        x.hardLogged = false;
+      }
       // Emerald saver (2026-12-18: the librarian spent about 2,400 emeralds an hour, the stick
       // traders earn about 670, storage fell from 20,300 to 9,100 in 4 hours). With fewer than
       // emeraldFloor emeralds in storage, timer and restock runs only buy what is rushed (the
@@ -209,7 +227,8 @@ module.exports = {
         x.lastBought = 0;
         s.setLast(id, { ok: false, stopped, finished: Date.now(), message: stopped ? "Stopped from the dashboard" : e.message });
         say(stopped ? "stopped" : `failed: ${e.message}`, stopped ? "info" : "alert");
-        ctx.log(stopped ? "info" : "error", `[${nameOf(id)}] Librarian run ${stopped ? "stopped" : `failed: ${e.message}`}`);
+        // 1.4.30: out of books or emeralds is a shortage, not a fault, so it is no error report.
+        ctx.log(stopped ? "info" : e.code === "NO_SUPPLIES" ? "warn" : "error", `[${nameOf(id)}] Librarian run ${stopped ? "stopped" : `failed: ${e.message}`}`);
         if (!stopped) throw e;
         return null;
       } finally {

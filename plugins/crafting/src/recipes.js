@@ -115,9 +115,12 @@ const COMMON = ["cobblestone", "oak_log", "oak_planks", "coal", "iron_ingot", "s
 const missingName = names => COMMON.find(n => names.includes(n)) || names[0];
 // obtainable(name): the controller can get this item itself (smelt it); ingots always count.
 const SMELTED = /_ingot$/;
+// 1.7.4: leather comes from animals. Its one recipe (4 rabbit hide) is used when storage has the hide,
+// but a shortage is reported as leather, not as hide.
+const ANIMAL = new Set(["leather"]);
 function plan(reg, targets, stockFn, { maxDepth = 6, budget = 4000, obtainable = null } = {}) {
   const recipes = recipesFor(reg);
-  const obtain = name => SMELTED.test(name) || (typeof obtainable === "function" && (() => { try { return !!obtainable(name); } catch { return false; } })());
+  const obtain = name => SMELTED.test(name) || ANIMAL.has(name) || (typeof obtainable === "function" && (() => { try { return !!obtainable(name); } catch { return false; } })());
   const stockCache = new Map();
   const stockOf = name => { if (!stockCache.has(name)) stockCache.set(name, Math.max(0, Math.floor(Number(stockFn(name)) || 0))); return stockCache.get(name); };
   let calls = 0;

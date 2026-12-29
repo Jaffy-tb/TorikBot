@@ -102,16 +102,21 @@ function reachHit(bot,blocks){
  }
  return best;
 }
+const CHUNK_NEAR=96,CHUNK_WAIT={tries:20,ms:250};
 async function approach(bot,chest){
  if(chest.y<storageMinY)throw Error(`Container excluded below Y ${storageMinY}`);
  cancel.activity('Checking chest access',{target:label(chest)});
  await ready(bot);require('../config/speed').applyMovement(bot);cancel.navigationCheck();const p=new Vec3(chest.x,chest.y,chest.z);
  const info={chestId:chest.id,name:label(chest),role:chest.role,position:key(p)};
  log('info','Accessing container',info);
- if(!bot.blockAt(p))await navigate(bot,new goals.GoalNear(p.x,p.y,p.z,4),{attempts:1,description:`load ${label(chest)} at ${key(p)}`});
+ // 1.28.1: right after joining or a teleport the chunks close by are still on their way. Give them a
+ // moment before walking, and let a failed walk end in the error below, which names the chest.
+ if(!bot.blockAt(p)&&Math.hypot(bot.entity.position.x-p.x,bot.entity.position.z-p.z)<=CHUNK_NEAR)for(let k=0;k<CHUNK_WAIT.tries&&!bot.blockAt(p);k++)await cancel.sleep(CHUNK_WAIT.ms);
+ let walk='';
+ if(!bot.blockAt(p))try{await navigate(bot,new goals.GoalNear(p.x,p.y,p.z,4),{attempts:1,description:`load ${label(chest)} at ${key(p)}`});}catch(e){if(e instanceof cancel.CancelledError||require('../host/connection').getBot()!==bot)throw e;walk=`; last walk: ${e.message}`;}
  const targets=()=>halves(bot,p);
  // 1.24.3: an unloaded chunk is "too far", not "no container" (the chest may well be there).
- if(!bot.blockAt(p)){const e=Error(`${label(chest)} at ${key(p)} is too far away to load (the bot is at ${key(bot.entity.position.floored())})`);e.code='TOO_FAR';throw e;}
+ if(!bot.blockAt(p)){const e=Error(`${label(chest)} at ${key(p)} is too far away to load (the bot is at ${key(bot.entity.position.floored())}${walk})`);e.code='TOO_FAR';throw e;}
  if(!targets().length)throw Error(`No supported container at ${key(p)}`);
  const current=()=>visibleHit(bot,bot.entity.position,targets());
  let hit=current();if(hit)return hit;
@@ -233,4 +238,4 @@ async function openLeased(bot,chest,lk){
   throw Error(`Container ${label(chest)} (#${chest.id}) opened, but the bot could not read what is inside${parse?` (${parse.slice(0,900)})`:''}. Server packets: ${trace.slice(0,900)}`);
  }finally{clearTimeout(timer);bot.removeListener?.('error',onErr);c?.removeListener?.('packet',onPacket);c?.removeListener?.('open_window',onOpen);}
 }
-module.exports={leaseKey,open,approach,halves,canonical,visibleHit,standingCandidates,foldDouble,occupiedBy,blockedReason,reachHit};
+module.exports={leaseKey,open,approach,halves,canonical,visibleHit,standingCandidates,foldDouble,occupiedBy,blockedReason,reachHit,_chunkWait:CHUNK_WAIT};

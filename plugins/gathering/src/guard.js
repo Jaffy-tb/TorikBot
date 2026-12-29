@@ -20,13 +20,14 @@ function createGuard({ bot, id, cfg, terrain, foes, others, signal, progress, si
   const now = () => Date.now();
   const onFire = () => !!((bot.entity?.metadata?.[0] ?? 0) & 1);
 
+  const burning = p => terrain.burnsAt(p) || [0, 1, -0.4].some(y => /^(lava|magma_block|campfire|soul_campfire)$/.test(terrain.at(p.offset(0, y, 0))?.name || ""));
+
   function danger() {
     const e = bot.entity;
     const feet = terrain.at(e.position), wet = e.isInWater || terrain.isWater(feet);
     if (e.isInLava || terrain.isLava(feet)) return "lava";
     if (onFire() && !wet) {
-      const hot = [0, 1, -0.4].some(y => /^(fire|soul_fire|lava|magma_block|campfire|soul_campfire)$/.test(terrain.at(e.position.offset(0, y, 0))?.name || ""));
-      if (hot) return "fire";
+      if (burning(e.position)) return "fire";
       if ((bot.health ?? 20) <= 10) {   // healthier than that: it goes out by itself
         if (now() - burnSeen >= 8000) { burnSeen = now(); return "burning"; }
       }

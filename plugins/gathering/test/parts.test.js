@@ -26,9 +26,20 @@ test("words become blocks", () => {
 const bag = list => { const slots = Array(46).fill(null); for (const [slot, name, count, more] of list) slots[slot] = { slot, name, count, stackSize: 64, type: registry.itemsByName[name].id, ...more }; return { registry, inventory: { slots } }; };
 const rules = (cfg, wanted, more = {}) => ({ cfg: complete(cfg), wanted: new Set(wanted), secured: new Set(), ...more });
 test("the inventory is sorted into keep, haul, key items and junk", () => {
-  const bot = bag([[9, "cobblestone", 64], [10, "cobblestone", 64], [11, "cobblestone", 1], [12, "diamond", 5], [13, "iron_pickaxe", 1], [14, "granite", 20], [15, "bread", 10], [16, "rotten_flesh", 64], [17, "tripwire_hook", 1, { customName: "Vote Key" }], [18, "raw_copper", 3]]);
+  const bot = bag([[9, "cobblestone", 64], [10, "cobblestone", 64], [11, "cobblestone", 1], [12, "diamond", 5], [13, "iron_pickaxe", 1], [14, "granite", 20], [15, "bread", 10], [16, "rotten_flesh", 64], [17, "tripwire_hook", 1, { customName: "Vote Key" }], [18, "raw_copper", 3], [19, "raw_gold", 5], [20, "oak_sapling", 5], [21, "granite", 3, { customName: "Trophy" }]]);
   const c = pack.sortOut(bot, rules({}, ["diamond"], { secured: new Set(["raw_copper"]) }));
-  assert.deepEqual([...c].sort((a, b) => a[0] - b[0]).map(x => x[1]), ["keep", "junk", "junk", "haul", "keep", "junk", "keep", "junk", "key", "secured"]);
+  assert.deepEqual([...c].sort((a, b) => a[0] - b[0]).map(x => x[1]), ["keep", "junk", "junk", "haul", "keep", "junk", "keep", "junk", "key", "secured", "find", "junk", "find"]);
+});
+test("storage's limits decide over the junk list: short of it goes home, over it is junk", () => {
+  const bot = bag([[9, "cobbled_deepslate", 64], [10, "cobbled_deepslate", 64], [11, "cobbled_deepslate", 64], [12, "raw_gold", 5], [13, "tuff", 9], [14, "cobblestone", 9]]);
+  const room = n => ({ cobbled_deepslate: 100, raw_gold: 0, cobblestone: -5 })[n] ?? null, kinds = more => [...pack.sortOut(bot, rules({ keepBlocks: 0 }, ["diamond"], more))].map(x => x[1]);
+  assert.deepEqual(kinds({ room }), ["filler", "filler", "junk", "junk", "junk", "junk"]);
+  assert.deepEqual(kinds({ room, wanted: new Set(["cobblestone", "raw_gold"]) }), ["filler", "filler", "junk", "haul", "junk", "haul"]);
+  assert.deepEqual(kinds(), ["junk", "junk", "junk", "find", "junk", "junk"]);
+});
+test("junk list: text around a star, and an empty list means nothing is junk", () => {
+  assert.ok(pack.onList(["*_sapling", "a.b"], "oak_sapling") && !pack.onList(["*_sapling", "a.b"], "sapling_x") && !pack.onList(["a.b"], "axb"));
+  assert.ok(!pack.onList([], "stone")); assert.deepEqual(complete({ junkItems: [] }).junkItems, []); assert.ok(complete({}).junkItems.includes("cobbled_deepslate"));
 });
 test("single building blocks all over are not the kept 64; a request's blocks are never held back", () => {
   const singles = bag(Array.from({ length: 20 }, (_, i) => [9 + i, "cobblestone", 1]));

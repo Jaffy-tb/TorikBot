@@ -4,7 +4,9 @@ const { apply, complete, defaults, createStore } = require("../src/settings");
 
 const base = () => complete({});
 test("defaults are the documented ones", () => {
-  assert.deepEqual(defaults(), {
+  const { junkItems, ...rest } = defaults();
+  assert.ok(junkItems.length > 40 && !junkItems.some(n => /ore|raw_|diamond|coal|log/.test(n)));
+  assert.deepEqual(rest, {
     resources: [], where: "here", location: null, rtpCommand: "/rtp", teleportWaitSeconds: 10, quantity: 0, searchRadius: 64, mineMode: "xray", onlyExposed: false, explore: true,
     branchY: null, minY: null, maxY: null, healthThreshold: 8, emergencyCommand: "", healthyAt: 16, regainSeconds: 45, eatAt: 14, homeMethod: "command", homeCommand: "/home", homePosition: null,
     chestRadius: 8, dumpChests: [], foodChests: [], foodToCarry: 32, keepBlocks: 64, keepItems: ["totem_of_undying"], dropUnwanted: "full", whenFull: "home", noGhostBlocks: true, avoidDanger: true,

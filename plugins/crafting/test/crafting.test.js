@@ -118,6 +118,12 @@ test("rules.evaluate: craft-all keeps the reserve; keep-in-stock fills the gap; 
   assert.strictEqual(rules.evaluate(reg, { type: "keep", output: "torch", target: 64, enabled: false }, { stock: () => 999, totals: () => 0 }).count, 0);
 });
 
+test("short of leather: asks for leather itself, and still uses rabbit hide that is there", () => {
+  const p = recipes.plan(reg, [{ name: "book", count: 12 }], stockOf({ paper: 64, leather: 2 }));
+  assert.deepStrictEqual([...p.missing], [["leather", 10]]);
+  const h = recipes.plan(reg, [{ name: "book", count: 2 }], stockOf({ paper: 64, rabbit_hide: 8 }));
+  assert.strictEqual(h.missing.size, 0); assert.strictEqual(h.take.get("rabbit_hide"), 8);
+});
 // The owner: an anvil order said "Waiting for Iron Nugget 0/2484"; then "do same with gold".
 test("short of ingots: asks for the ingot itself, never for nuggets", () => {
   const p = recipes.plan(reg, [{ name: "anvil", count: 16 }], stockOf({ iron_ingot: 100, iron_block: 10 }));

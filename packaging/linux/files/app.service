@@ -1,0 +1,15 @@
+# Runs @TITLE@ without a window, for one person:
+#   systemctl --user enable --now @NAME@
+#   sudo loginctl enable-linger "$USER"     (also while you're signed out, and after a reboot)
+[Unit]
+Description=@TITLE@
+
+[Service]
+ExecStart=/usr/bin/@NAME@ --server
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=40
+
+[Install]
+WantedBy=default.target

@@ -69,7 +69,7 @@
     if (!rows || (!dirty && !wantedEl.contains(document.activeElement))) { rows = c.wanted.map(w => ({ ...w })); renderRows(section); }
     state.savedWanted = c.wanted;
     if (!f.contains(document.activeElement)) {
-      for (const k of ["emeraldSource", "emeraldChestName", "bookSource", "bookChestName", "output", "carryEmeralds", "carryBooks", "cycleMinutes", "searchRadius", "maxVillagers", "fenceMargin", "fillPercent", "storageKeep", "craftBooks", "craftWaitMinutes", "perRun", "restockDelaySeconds", "keepFreeSlots", "rushCycleSeconds", "lowPercent", "fillCacheMinutes", "offerCacheMinutes", "emeraldFloor"]) f[k].value = c[k];
+      for (const k of ["emeraldSource", "emeraldChestName", "bookSource", "bookChestName", "output", "carryEmeralds", "carryBooks", "cycleMinutes", "searchRadius", "maxVillagers", "fenceMargin", "fillPercent", "storageKeep", "craftBooks", "craftWaitMinutes", "perRun", "restockDelaySeconds", "keepFreeSlots", "rushCycleSeconds", "lowPercent", "fillCacheMinutes", "offerCacheMinutes", "emeraldFloor", "hardEmeraldFloor"]) f[k].value = c[k] ?? 0;
       showGoal(section, c.output);
       f.emeraldChest.value = xyz(c.emeraldChest); f.bookChest.value = xyz(c.bookChest); f.hallSpot.value = xyz(c.hallSpot); f.returnLeftovers.checked = c.returnLeftovers !== false;
       f.restockOnTake.checked = c.restockOnTake !== false; f.autoCraft.checked = c.autoCraft !== false; f.anvilRush.checked = c.anvilRush !== false;
@@ -133,6 +133,7 @@
           <label title="Use a chest's fill noted this recently (by any bot) instead of walking to it to look; 0 = always look">Trust chest fill for (minutes)<input name="fillCacheMinutes" type="number" min="0" max="1440"></label>
           <label title="Remember what each librarian sells, so runs walk straight to the sellers; 0 = open every librarian each run">Remember librarians' books for (minutes)<input name="offerCacheMinutes" type="number" min="0" max="1440"></label>
           <label title="With fewer emeralds than this in storage, only rushed books are bought (the anvil or kits waits, or a chest is nearly empty); 0 = off">Save emeralds under<input name="emeraldFloor" type="number" min="0" max="1000000"></label>
+          <label title="With fewer emeralds than this in storage (and carried), no run buys books, not even rushed ones; Run now still does; 0 = off">Never spend emeralds under<input name="hardEmeraldFloor" type="number" min="0" max="1000000"></label>
           <label class="inline"><input name="autoCraft" type="checkbox"> Ask crafting for books (and emeralds from emerald blocks) when they run low</label>
           <label>Books per crafting request<input name="craftBooks" type="number" min="1" max="640"></label>
           <label title="With no books at all, the run waits this long for the crafting order and the storage bot's sorting.">Wait for crafted books (minutes)<input name="craftWaitMinutes" type="number" min="1" max="600"></label>
@@ -163,7 +164,7 @@
         try {
           const body = { wanted: rows.filter(r => r.name), restockOnTake: f.restockOnTake.checked, anvilRush: f.anvilRush.checked, autoCraft: f.autoCraft.checked, emeraldChest: parseXyz(f.emeraldChest.value, "Emerald chest"), bookChest: parseXyz(f.bookChest.value, "Book chest"), hallSpot: parseXyz(f.hallSpot.value, "Villager hall spot"), returnLeftovers: f.returnLeftovers.checked };
           for (const k of ["emeraldSource", "emeraldChestName", "bookSource", "bookChestName", "output"]) body[k] = f[k].value;
-          for (const k of ["carryEmeralds", "carryBooks", "cycleMinutes", "searchRadius", "maxVillagers", "fenceMargin", "fillPercent", "storageKeep", "craftBooks", "craftWaitMinutes", "perRun", "restockDelaySeconds", "keepFreeSlots", "rushCycleSeconds", "lowPercent", "fillCacheMinutes", "offerCacheMinutes", "emeraldFloor"]) body[k] = Number(f[k].value);
+          for (const k of ["carryEmeralds", "carryBooks", "cycleMinutes", "searchRadius", "maxVillagers", "fenceMargin", "fillPercent", "storageKeep", "craftBooks", "craftWaitMinutes", "perRun", "restockDelaySeconds", "keepFreeSlots", "rushCycleSeconds", "lowPercent", "fillCacheMinutes", "offerCacheMinutes", "emeraldFloor", "hardEmeraldFloor"]) body[k] = Number(f[k].value);
           state = await TorikUI.api("/api/librarian/config", { method: "PUT", body: JSON.stringify(body) });
           document.activeElement?.blur?.(); render(section); TorikUI.toast("Settings saved");
         } catch (err) { TorikUI.toast(err.message); }

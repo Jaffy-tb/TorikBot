@@ -18,6 +18,7 @@ const isDrop = e => !!e && (e.name === "item" || e.name === "Item" || e.displayN
 // tunnel(aim, options): dig a short way to a drop, step by step (see burrow.js).
 function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isWanted, onPickup }) {
   const seen = new Map();          // entity id -> { entity, since, tries }
+  const piles = [];                // where thrown junk landed
   const digs = [], throws = [];    // where this bot broke blocks and threw things lately
   let pickups = 0, counts = new Map(), timer = null;
   const tally = () => { const c = new Map(); for (const i of stacks(bot)) c.set(i.name, (c.get(i.name) || 0) + i.count); return c; };
@@ -56,7 +57,25 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
     pickups: () => pickups,
     remember() { if (!timer) counts = tally(); },
     dug: p => { digs.push({ p, at: Date.now() }); if (digs.length > 200) digs.shift(); },
-    threw: () => throws.push({ p: bot.entity.position.clone(), at: Date.now() }),
+    threw(side) {
+      const p = bot.entity.position.clone(), far = side ? Math.min(3.3, side.room + 0.3) : 0; throws.push({ p, at: Date.now() });
+      if (side) piles.push({ p: p.offset(-Math.sin(side.yaw) * far, 0, -Math.cos(side.yaw) * far), at: Date.now() });
+    },
+    // Extra cost of stepping somewhere: walking over thrown junk picks it all up again. It lies there for five minutes.
+    pileCost(c) {
+      if (!piles.length) return 0;
+      for (const { p } of recent(piles, 300000)) if (Math.abs(c.x + 0.5 - p.x) < 2.3 && Math.abs(c.z + 0.5 - p.z) < 2.3 && c.y - p.y < 2 && p.y - c.y < 2.5) return 6;
+      return 0;
+    },
+    // Would unwanted things on the ground jump into every slot that gets free here?
+    onPile() {
+      const me = bot.entity.position; let n = 0;
+      for (const { entity: e, since } of seen.values()) {
+        if (!e.position || Date.now() - since < 2500 || Math.abs(e.position.x - me.x) > 1.6 || Math.abs(e.position.z - me.z) > 1.6 || Math.abs(e.position.y - me.y) > 1.6) continue;
+        const item = itemOf(bot, e); if (item && !isWanted(item.name)) n += item.count;
+      }
+      return n >= 32;
+    },
     // Worth going now: nothing else in reach, or one has been lying there for a while. A vein is
     // finished first: most of its drops are then picked up in one go.
     due(idle, room = () => true) { const w = waiting().filter(x => room(itemOf(bot, x.entity)?.name)); return w.length > 0 && (idle || w.some(x => Date.now() - x.since > 15000)); },

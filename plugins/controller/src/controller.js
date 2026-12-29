@@ -66,7 +66,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   const slot = id => { if (!slots.has(id)) slots.set(id, { lease: null, queue: [], paused: null, resumeTimer: null }); return slots.get(id); };
   const within = (p, ms) => { let t; return Promise.race([Promise.resolve(p), new Promise(res => { t = setTimer(res, ms); })]).finally(() => clearTimer(t)); };
 
-  async function acquire(id, owner, { reason = owner, dump = null } = {}) {
+  async function acquire(id, owner, { reason = owner, dump = null, from = null } = {}) {
     const s = slot(id);
     if (s.lease) { say(id, `${reason} waits for ${s.lease.reason} to finish`); await new Promise(res => s.queue.push(res)); }
     s.lease = { owner, reason, since: now(), stage: "starting" };
@@ -74,9 +74,9 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     let released = false;
     const lease = { id, owner, reason, release() { if (released) return; released = true; releaseSlot(id); } };
     try {
-      if (mode(id) === "auto") {
+      if (mode(id) === "auto" || from) {   // from: the job that offered this bot (helper())
         if (!s.paused) {
-          const og = jobsOf(id).find(x => x.kind === "ongoing" && x.canPause && x.name !== owner);
+          const og = jobsOf(id).find(x => x.canPause && (from ? x.name === from : x.kind === "ongoing" && x.name !== owner));
           if (og) {
             const bot = botOf(id);
             const back = bot?.entity?.position?.clone ? bot.entity.position.clone() : null;
@@ -260,6 +260,14 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     return list.find(b => !busy(b.id)) || list[0] || null;
   }
 
+  // 1.0.12: a job can offer bots that have nothing to do right now (gatherHelper(id) in its shared.jobs entry):
+  // bots of a base build that wait for materials get what was asked for, Strict or not.
+  function helper() {
+    for (const [job, j] of Object.entries(jobs())) if (typeof j?.gatherHelper === "function" && canPause(j))
+      for (const b of bots()) { let ok = false; if (b.id !== storageBotId() && online(b.id) && !busy(b.id) && !running.has(`bot:${b.id}`)) try { ok = !!j.gatherHelper(b.id); } catch {} if (ok) return { id: b.id, job }; }
+    return null;
+  }
+
   const running = new Map();   // "req:<id>" -> { cancel() }, "bot:<id>" -> request id
   // Gathering batches (gathering 1.6.3+, canJoin): a gather request that comes while a bot is
   // already on one joins that bot's run under the same lease, so the bot gathers both together
@@ -268,8 +276,8 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   async function runGather(r) {
     const g = shared().gathering;
     const joinable = typeof g?.canJoin === "function";
-    const joinId = joinable ? [...batches.keys()].find(id => online(id) && mode(id) === "auto") : undefined;
-    const b = joinId !== undefined ? { id: joinId } : gatherer();
+    const help = helper(), joinId = help ? undefined : joinable ? [...batches.keys()].find(id => online(id) && mode(id) === "auto") : undefined;
+    const b = joinId !== undefined ? { id: joinId } : help || gatherer();
     if (!b) { if (r.message !== "Waiting for an Auto bot that takes gathering requests") store.update(r.id, { message: "Waiting for an Auto bot that takes gathering requests" }); return; }
     const cfg = store.config(), id = b.id;
     running.set(`req:${r.id}`, { cancel: () => { try { shared().gathering?.cancelCollect?.(id); } catch {} } });
@@ -279,7 +287,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     if (joinable && !batch) {
       const bot = botOf(id);
       const full = bot?.inventory?.emptySlotCount ? bot.inventory.emptySlotCount() < 9 : true;
-      batch = { n: 0, lease: acquire(id, "gather-requests", { reason: `gathering ${r.count} ${r.item} (request #${r.id})`, dump: full ? null : false }) };
+      batch = { n: 0, lease: acquire(id, "gather-requests", { reason: `gathering ${r.count} ${r.item} (request #${r.id})`, dump: full ? null : false, from: b.job }) };
       batches.set(id, batch);
     }
     if (batch) batch.n++;
@@ -289,7 +297,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
       else {
         const bot = botOf(id);
         const full = bot?.inventory?.emptySlotCount ? bot.inventory.emptySlotCount() < 9 : true;
-        lease = await acquire(id, "gather-requests", { reason: `gathering ${r.count} ${r.item} (request #${r.id})`, dump: full ? null : false });
+        lease = await acquire(id, "gather-requests", { reason: `gathering ${r.count} ${r.item} (request #${r.id})`, dump: full ? null : false, from: b.job });
       }
       if (store.request(r.id)?.status !== "running") return;
       store.update(r.id, { message: `${nameOf(id)} is gathering ${r.count} ${r.item}` });

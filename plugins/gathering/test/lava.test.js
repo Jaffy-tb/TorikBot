@@ -50,3 +50,16 @@ test("in a shallow pool of lava at ore depth, with a set work place: teleports o
   let n = 0; const { w, go, end } = await run({ size: 6, spawn: new Vec3(8, 48, 8), items: [[36, "iron_pickaxe"]], build: ({ fill, set }) => { fill([7, 48, 7], [9, 50, 9], "air"); fill([7, 48, 7], [9, 48, 9], "lava"); set(14, 48, 8, "diamond_ore"); }, rtp: () => { n++; return new Vec3(-50, 65, -50); } }, { resources: ["diamond"], where: "here", explore: false });
   const t = Date.now(); go(); await until(() => n > 0, 30000, "the teleport"); assert.ok(Date.now() - t < 20000); await nap(1500); assert.ok(!touchesLava(w.bot)); await end();
 });
+const FIRE = /^(fire|soul_fire)$/;
+const touchesFire = bot => [-0.3, 0.3].some(x => [-0.3, 0.3].some(z => FIRE.test(bot.blockAt(bot.entity.position.offset(x, 0.1, z))?.name || "")));
+test("fire that only its side touches is noticed at full health, and left", T, async () => {
+  const { w, p, go, end } = await run({ build: ({ set }) => { set(9, 65, 8, "fire"); set(9, 65, 9, "fire"); } }, { resources: ["diamond"], where: "here", explore: false });
+  await nap(300); w.teleport(new Vec3(8.25, 65, 8)); await until(() => touchesFire(w.bot), 3000, "standing in the fire"); await nap(300); w.fire(true); go();
+  await until(() => !touchesFire(w.bot), 6000, "getting away"); w.fire(false); await nap(1500);
+  assert.ok(!touchesFire(w.bot)); assert.ok(p.logs.some(l => /danger: fire/.test(l.text))); await end();
+});
+test("a drop in the fire is left alone", T, async () => {
+  let hot = false; const { w, go, end } = await run({ build: ({ set }) => set(14, 65, 8, "fire") }, { resources: ["diamond"], where: "here", explore: false });
+  const t = setInterval(() => { hot ||= touchesFire(w.bot); }, 30); go(); await nap(1500); w.drop(14, 65, 8, "diamond", 1); w.drop(4, 65, 8, "diamond", 1);
+  await until(() => w.slots.some(i => i?.name === "diamond"), 20000, "the other drop"); await nap(4000); clearInterval(t); assert.equal(hot, false); await end();
+});

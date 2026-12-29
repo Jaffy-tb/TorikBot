@@ -12,6 +12,12 @@ const { ANIMALS } = A;
 const fmt = p => `${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}`;
 const REACH = 2.8;                 // from the eyes to the animal's hitbox (a player reaches 3)
 const COOLDOWN = 5 * 60000 + 5000; // an animal that bred can breed again after 5 minutes
+// A hit with the sword charged over 90% (about 550 ms after the last swing) sweeps: it also hurts and
+// burns everything around the target. So every hit comes 200 ms after a swing (a third of a charge),
+// and one that couldn't go out within 330 ms of it waits for a new swing.
+const SWING_GAP = 200, LATE = 330;
+const HOLD = 6000;                 // how long it waits for the space around an animal to clear before trying another
+const LIVING = new Set(["player", "mob", "animal", "hostile", "passive", "water_creature", "ambient", "living"]);
 const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|bogged|spider|cave_spider|creeper|witch|slime|phantom|pillager|vindicator|parched)$/;
 const DIRS = { north: [0, -1], south: [0, 1], west: [-1, 0], east: [1, 0] };
 const plain = i => { try { return lib("clicks").plain(i); } catch { return !i?.customName; } };
@@ -22,7 +28,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
   shared = () => globalThis.TorikBotShared || {}, napScale = 1, watchMs = 2000, now = Date.now }) {
   let active = false, tripWanted = null, waiters = [], lastNote = "", outNow = false, watchTimer = null, outWhy = "", moves = null;
   const naps = new Set(), aborts = new Set(), firstSeen = new Map(), noStock = new Map();
-  const state = { status: "starting", detail: "", bred: 0, killed: 0, sheared: 0, delivered: 0, trips: 0, since: now(), counts: {}, notes: [] };
+  const state = { status: "starting", detail: "", bred: 0, killed: 0, sheared: 0, delivered: 0, trips: 0, since: now(), counts: {}, notes: [], lost: 0, lastLoss: "" };
   const nap = ms => new Promise(res => { const t = setTimeout(done, ms * napScale); function done() { clearTimeout(t); naps.delete(done); res(); } naps.add(done); });
   const pace = (kind, ms) => nap((() => { try { return lib.delay(bot, kind, ms); } catch { return ms; } })());
   const settle = r => { const w = waiters; waiters = []; for (const done of w) done(r); };
@@ -314,33 +320,79 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     }
     return n;
   }
-  const skip = new Map();   // animals it couldn't get to, left alone for a minute
+  // ---- Sweeps. The swing before every hit keeps the charge low, but a late packet could still let a
+  // sweep through, and it would hurt and burn everything around the target. So it never hits where a
+  // sweep would cost the pen its breeding pair, or catch a named animal or a player.
+  // Everything a sweep from hitting e could reach: the target's box widened by 1 block (0.25 up and
+  // down), plus 0.6 for what moved since the bot last heard, and within 3 blocks of the bot (me; with
+  // no spot given, everything around the target counts).
+  function around(e, me = null) {
+    const half = x => (x.width ?? 0.9) / 2, tall = x => x.height ?? 1.4, out = [];
+    for (const x of Object.values(bot.entities || {})) {
+      if (!x?.position || x === e || x === bot.entity || x.isValid === false || A.isDead(bot, x) || !(LIVING.has(x.type) || Object.hasOwn(ANIMALS, x.name))) continue;
+      const r = half(e) + 1 + half(x) + 0.6, dy = x.position.y - e.position.y;
+      if (Math.abs(x.position.x - e.position.x) >= r || Math.abs(x.position.z - e.position.z) >= r) continue;
+      if (dy >= tall(e) + 0.75 || -dy >= tall(x) + 0.75) continue;
+      if (me && x.position.distanceTo(me) >= 3.6) continue;
+      out.push(x);
+    }
+    return out;
+  }
+  // Why hitting e now isn't safe ("" when it is). s: the pen's census.
+  function sweepRisk(s, e, me = null) {
+    const near = around(e, me), has = (list, x) => list.some(a => a.id === x.id);
+    if (near.some(x => x.type === "player")) return "a player stands too close to them";
+    for (const c of Object.values(s)) {
+      if (near.some(x => has(c.unknown, x))) return "a named or unread animal stands too close to them";
+      const others = c.adults.length - (has(c.adults, e) ? 1 : 0), caught = near.filter(x => has(c.adults, x)).length;
+      if (others >= 2 && others - caught < 2) return "a sweep could catch the last breeding pair";
+    }
+    return "";
+  }
+  const skip = new Map();      // animals it couldn't get to, left alone for a minute
+  const crowded = new Map();   // id -> { until, why }: couldn't hit it safely for a while, left alone for a little while
+  const wounded = new Map();   // id -> { species, at }: hit, not seen dying yet (the fire may still finish it)
+  const killedOf = {};         // kills by species, for the pen counts
+  let held = "";               // why killing was held back this round, for the waiting note
   // true = killed one, null = couldn't get this one (try another), false = nothing to kill.
   async function kill(p, species, keep) {
     // Count again for every animal: never below the breeding stock, whatever changed meanwhile.
     const w = sword(); if (!w) return false;
-    const adults = (look(p)[species]?.adults || []).filter(e => !claimedByOther(e));
+    const s = look(p), adults = (s[species]?.adults || []).filter(e => !claimedByOther(e));
     if (adults.length <= keep) return false;
-    const me = bot.entity.position, e = adults.filter(x => (skip.get(x.id) || 0) <= now()).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
-    if (!e) return false;
+    const me = bot.entity.position, t = now(), wait = x => crowded.get(x.id)?.until > t ? crowded.get(x.id) : null;
+    // The one with the fewest others around it first (a sweep only hurts what stands next to the
+    // target), then the nearest.
+    const e = adults.filter(x => (skip.get(x.id) || 0) <= t && !wait(x))
+      .map(x => ({ x, risky: sweepRisk(s, x) ? 1 : 0, near: around(x).length, d: x.position.distanceTo(me) }))
+      .sort((a, b) => a.risky - b.risky || a.near - b.near || a.d - b.d)[0]?.x;
+    if (!e) { held = held || adults.map(wait).find(Boolean)?.why || ""; return false; }
     desk.claims.set(e.id, { bot: id, until: now() + 30000 });
     try {
-      const end = now() + 25000;
+      const end = now() + 25000, late = Math.max(LATE * napScale, 50);
       const gone = () => { const x = bot.entities[e.id]; return !x || x.isValid === false || A.isDead(bot, x); };
-      const ended = () => { if (hits) { state.killed++; return true; } return null; };
-      let hits = 0;
+      const ended = () => { if (hits) { wounded.delete(e.id); state.killed++; killedOf[species] = (killedOf[species] || 0) + 1; return true; } return null; };
+      let hits = 0, since = 0;
       while (!mustStop() && now() < end) {
         if (gone()) return ended();
         const cur = await approach(p, e, 8000);
         if (!cur) { if (gone()) return ended(); break; }
         if (bot.heldItem?.name !== w.name || rate(bot.heldItem) !== rate(w)) { const x = sword(); if (!x) return false; try { await bot.equip(x, "hand"); } catch { continue; } }
-        // A swing first keeps the charge at about two thirds: a fully charged sword sweeps, and
-        // that would hurt (and burn) the breeding stock and the calves standing around.
-        bot.swingArm("right"); await nap(400);
-        if (mustStop() || boxDistance(cur) > 3) continue;
+        // Not safe now: wait for the space around it to clear, and after a while try another.
+        const risk = sweepRisk(look(p), cur, bot.entity.position);
+        if (risk) {
+          if (!since) since = now();
+          if (now() - since > HOLD * napScale) { held = risk; crowded.set(e.id, { until: now() + 20000 * napScale, why: risk }); return null; }
+          await nap(300); continue;
+        }
+        since = 0;
+        bot.swingArm("right"); const swung = now();
+        await nap(SWING_GAP);
+        if (mustStop() || boxDistance(cur) > 3 || sweepRisk(look(p), cur, bot.entity.position)) continue;
         await aim(cur);
-        bot.attack(cur); hits++;
-        await nap(200);   // 600 ms between hits: never faster than the game allows
+        if (now() - swung > late) continue;   // held up (a busy moment): the charge may be nearly full, so swing again first
+        bot.attack(cur); hits++; wounded.set(e.id, { species, at: now() });
+        await nap(400);   // 600 ms between hits: never faster than the game allows
       }
       if (gone()) return ended();
       skip.set(e.id, now() + 60000);
@@ -366,6 +418,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
   // One round over the pen. Returns how much it got done.
   async function work(p, on) {
     let done = 0;
+    held = "";
     for (const [n, a] of on) {
       if (mustStop() || full(p)) break;
       const s = look(p)[n]; if (!s) continue;
@@ -383,6 +436,42 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     }
     if (!mustStop()) await holdNeutral().catch(() => {});
     return done;
+  }
+
+  // ---- Pen counts, taken in the pen before and after each round: logged when they change, with a
+  // warning when animals go missing that the bot didn't kill (a sweep, a mob, a player or a server
+  // plugin). Kills include animals it hit that died later (the fire), so those don't count as missing.
+  let lastTally = null, lastLogged = "";
+  const kindName = (n, k) => k === 1 ? n.replace(/_/g, " ") : (ANIMALS[n]?.label || n).toLowerCase();
+  const countText = c => Object.entries(c).map(([n, x]) => `${x.adults} grown ${kindName(n, x.adults)}${x.babies ? ` + ${x.babies} young` : ""}${x.unknown ? ` + ${x.unknown} unread or named` : ""}`).join(", ") || "no animals";
+  function tally(p) {
+    if (!inPen(p)) return;
+    for (const [k, v] of [...wounded]) {
+      const x = bot.entities[k];
+      if (!x || x.isValid === false || A.isDead(bot, x)) { wounded.delete(k); killedOf[v.species] = (killedOf[v.species] || 0) + 1; }
+      else if (now() - v.at > 60000) wounded.delete(k);   // it lived
+    }
+    const counts = {}, killed = { ...killedOf }, total = c => c ? c.adults + c.babies + c.unknown : 0;
+    for (const [n, s] of Object.entries(look(p))) counts[n] = { adults: s.adults.length, babies: s.babies.length, unknown: s.unknown.length };
+    if (lastTally) {
+      const lost = [];
+      let k = 0;
+      for (const n of new Set([...Object.keys(lastTally.counts), ...Object.keys(counts)])) {
+        const by = (killed[n] || 0) - (lastTally.killed[n] || 0), gone = total(lastTally.counts[n]) - by - total(counts[n]);
+        k += by;
+        if (gone > 0) lost.push([n, gone]);
+      }
+      if (lost.length) {
+        const n = lost.reduce((a, [, g]) => a + g, 0);
+        state.lost += n;
+        state.lastLoss = `${lost.map(([s, g]) => `${g} ${kindName(s, g)}`).join(" and ")} went missing from the pen without the bot killing ${n === 1 ? "it" : "them"} (was ${countText(lastTally.counts)}; killed ${k}; now ${countText(counts)})`;
+        log("warn", `Animal farming: ${state.lastLoss}`);
+        notify(`Animal farming: ${state.lastLoss}`, "alert");
+      }
+    }
+    const text = countText(counts);
+    if (text !== lastLogged) { lastLogged = text; log("info", `Animal farming: pen count: ${text}`); }
+    lastTally = { counts, killed };
   }
 
   // ---- Night, like the crop farm: out before mobs spawn, and a clock it can't trust counts as night.
@@ -440,6 +529,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     const seen = look(p);
     const stats = () => Object.fromEntries(Object.entries(look(p)).map(([n, s]) => [n, { adults: s.adults.length, babies: s.babies.length, unknown: s.unknown.length }]));
     state.counts = Object.fromEntries(on.map(([n]) => [n, { adults: 0, babies: 0, unknown: 0, ...stats()[n] }]));
+    tally(p);
     if (asked(p) && meat() && !foodLeft(p)) return void await deliver(p, "food request");
     // No storage plugin: chests nobody looked into yet may hold feed, so go and see once.
     const unseen = !lookedInside && !!shared().storage?.unseen?.();
@@ -452,12 +542,14 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     state.food = asked(p);
     const done = await work(p, on);
     state.counts = Object.fromEntries(on.map(([n]) => [n, { adults: 0, babies: 0, unknown: 0, ...stats()[n] }]));
+    tally(p);
     if (mustStop() || done) return nap(1000);
     if (load() >= (asked(p) ? 1 : p.deliverIdleAt)) return void await deliver(p, "nothing else to do right now");
     state.notes = on.map(([n, a]) => {
       const c = state.counts[n], L = ANIMALS[n].label.toLowerCase(), pl = planFor(p, n, a, c), feed = ANIMALS[n].feed;
       if (!seen[n]) return `no ${L} in the pen`;
       if (pl.kill && !sword()) return "no sword with Fire Aspect: put one in storage, or order one on the Kits page (Fire Aspect and the highest Looting)";
+      if (pl.kill && held) return `waiting for the ${L} to spread out (${held})`;
       if (a.breed && feed.length && c.adults < 2) return `needs two grown ${L} to breed`;
       if (pl.breed && !feed.some(x => carried(x))) return `no feed for ${L} (${feed.join(" or ").replace(/_/g, " ")})`;
       if (pl.shear && !items().some(i => i.name === "shears")) return "no shears";
@@ -465,7 +557,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
       if (a.kill && !pl.wantKill) return `${L} at the stock target`;
       return null;
     }).filter(Boolean);
-    set("waiting", state.notes.join("; ") || "waiting for the animals to grow and breed again", state.notes.some(n => /no sword|no feed|no shears/.test(n)) ? "alert" : undefined);
+    set("waiting", state.notes.join("; ") || "waiting for the animals to grow and breed again", state.notes.some(n => /no sword|no feed|no shears|needs two grown/.test(n)) ? "alert" : undefined);
     await nap(p.idleSeconds * 1000);
   }
   async function loop() {
@@ -494,6 +586,6 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     tripWanted = reason; for (const d of [...naps]) d();
     return p;
   }
-  return { start, stop, requestTrip, state, view: () => ({ ...state, empty: bot.inventory?.emptySlotCount?.() ?? null }), _: { enter, kill, breed, look, step, shopping, sword, rate } };
+  return { start, stop, requestTrip, state, view: () => ({ ...state, empty: bot.inventory?.emptySlotCount?.() ?? null }), _: { enter, kill, breed, look, step, shopping, sword, rate, sweepRisk, around, tally } };
 }
 module.exports = { createRunner };

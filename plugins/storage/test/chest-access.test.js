@@ -67,3 +67,15 @@ test('an open click the server ignores is tried again (1.23.1)',async()=>{
  const t0=Date.now();try{const w=await access.open(bot,chest);assert.equal(w.title,'Chest');assert.equal(calls,2);}finally{bot.openContainer=orig;}
  assert.ok(Date.now()-t0>=7000,'waited for the first click to time out');
 });
+// 1.28.1: "No path to the goal!" from a scan two minutes after a restart named no chest.
+test('a chest whose chunk is still on its way is waited for; a failed walk names the chest',async()=>{
+ const blockAt=bot.blockAt,old={...access._chunkWait};access._chunkWait.ms=1;let looks=0,loadsAfter=5;
+ bot.blockAt=function(p){return key(p.floored())===key(origin)&&looks++<loadsAfter?null:blockAt.call(this,p);};
+ try{
+  await access.open(bot,chest);assert.equal(walks,0,'no walk needed');assert.ok(opened);
+  opened=null;looks=0;loadsAfter=Infinity;nav=async()=>{throw Error('No path to the goal!');};
+  await assert.rejects(access.open(bot,chest),e=>e.code==='TOO_FAR'&&/Bring-To/.test(e.message)&&/last walk: No path to the goal!/.test(e.message));
+  assert.equal(walks,1);assert.equal(opened,null);
+  bot.entity.position=origin.offset(-500.5,0,.5);looks=0;await assert.rejects(access.open(bot,chest),/too far away/);assert.ok(looks<10,'no waiting for a chest far away');
+ }finally{bot.blockAt=blockAt;Object.assign(access._chunkWait,old);}
+});

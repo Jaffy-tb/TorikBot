@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: @TITLE@
+Source: https://www.toriknet.workers.dev
+
+Files: *
+Copyright: 2026 TorikNet
+License: GPL-3.0-only
+ The full text is in /opt/@NAME@/LICENSE.txt and, on Debian systems, in
+ /usr/share/common-licenses/GPL-3.
+
+Files: opt/@NAME@/app/node_modules/* opt/@NAME@/runtime/* opt/@NAME@/window/*
+Copyright: their authors
+License: various
+ See /opt/@NAME@/THIRD_PARTY_NOTICES.txt, /opt/@NAME@/runtime/LICENSE and
+ /opt/@NAME@/window/LICENSES.chromium.html.

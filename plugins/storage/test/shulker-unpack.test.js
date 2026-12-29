@@ -142,6 +142,17 @@ test('a packed box another bot picked up: the error names that bot and what was 
  assert.equal(notes.at(-1).holder,'HelperBot1');assert.equal(notes.at(-1).contents,'1728 Oak Log');assert.equal(notes.at(-1).spot,'2,64,0');
  roster.reset();
 });
+test('a packed box another bot picked up: that bot is asked to bring it to the dump chest',async()=>{
+ const shared=globalThis.TorikBotShared=globalThis.TorikBotShared||{},old=shared.homeDump,asked=[];
+ const run=()=>{const p=setupPacked();others([{id:13,name:'HelperBot1',items:[{...packedBox(1728),slot:20}]}]);bot.dig=dropBox;
+  return unpack.breakAndCollect(bot,p,'shulker_box',()=>{},{filled:true,expect:{name:'oak_log',count:1728,label:'1728 Oak Log'}});};
+ try{
+  shared.homeDump={sendHome:id=>{asked.push(id);return {message:'going'};}};
+  const r=await run();assert.deepEqual(asked,[13]);assert.equal(r.holder,'HelperBot1');assert.equal(r.sentHome,true);
+  shared.homeDump={sendHome:()=>{throw Error('not in the world');}};
+  await assert.rejects(run(),/HelperBot1 picked it up/,'still an error when it cannot go');
+ }finally{if(old===undefined)delete shared.homeDump;else shared.homeDump=old;roster.reset();}
+});
 test('a packed box a storage helper picked up is left to it to sort into storage',async()=>{
  const p=setupPacked();others([{id:21,name:'Miner_01',storage:true,items:[{...packedBox(1728),slot:12}]}]);
  bot.dig=dropBox;
@@ -156,6 +167,17 @@ test('a packed box nobody has: the error names the contents and says it may be l
  await assert.rejects(unpack.breakAndCollect(bot,p,'shulker_box',()=>{},{filled:true,expect:{name:'oak_log',count:1728,label:'1728 Oak Log'}}),/\(1728 Oak Log\) at 2,64,0 but could not pick it up; none of the bots has it, so it may be lost/);
  assert.equal(JSON.parse(store.get('storage_missed_box_pickups')).at(-1).holder,null);
  roster.reset();
+});
+test('a missed box is taken off the list once its bot no longer carries it, and an old entry sends nobody home',()=>{
+ const shared=globalThis.TorikBotShared=globalThis.TorikBotShared||{},old=shared.homeDump,asked=[];shared.homeDump={sendHome:id=>asked.push(id)};
+ const e=(holder,contents)=>({box:'shulker_box',contents,holder});
+ setupPacked();others([{id:1,name:'Done',items:[{...packedBox(64),slot:9}]},{id:2,name:'Carries',items:[{...packedBox(1728),slot:9}]}]);
+ store.set('storage_missed_box_pickups',JSON.stringify([e('Done','1728 Arrow'),e('Carries','1728 Arrow'),e('Offline','1728 Arrow'),e(null,'1728 Arrow')]));
+ try{
+  assert.equal(unpack.clearReturned(),1);
+  assert.deepEqual(JSON.parse(store.get('storage_missed_box_pickups')).map(x=>x.holder),['Carries','Offline',null]);
+  assert.equal(unpack.clearReturned(),0);assert.deepEqual(asked,[]);
+ }finally{if(old===undefined)delete shared.homeDump;else shared.homeDump=old;roster.reset();}
 });
 test('the list of missed pick-ups keeps the last 20',async()=>{
  store.set('storage_missed_box_pickups',JSON.stringify(Array.from({length:20},(_,i)=>({n:i}))));

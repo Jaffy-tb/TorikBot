@@ -38,6 +38,14 @@ const bookOffers = (offers, nameOf, known = []) => offers.filter(o => o.out?.nam
 const fillOf = w => { let used = 0; for (let s = 0; s < w.inventoryStart; s++) if (w.slots[s]) used++; return { used, slots: w.inventoryStart }; };
 const goalSlots = (slots, pct) => Math.ceil(slots * pct / 100 - 1e-9);
 
+// 1.4.32: a hall the bot can't walk to says so, instead of "no librarians" from far away. What
+// the bot sees is in the run's log lines only: in the error it made every report a new problem.
+function noLibrarians({ hall, center, radius, away = 0, walkError = null }) {
+  if (hall && walkError && away > 6) return new Error(`Couldn't get to the villager hall at ${fmt(hall)}: ${walkError}`);
+  return new Error(`No librarians within ${radius} blocks of ${fmt(center)}${hall ? "" : '. Stand the bot among the librarians and press "Set hall spot here" on the Librarian page'}`);
+}
+// Storage has nothing to trade with: a shortage, not a fault (index.js logs it as a warning).
+const noSupplies = m => Object.assign(new Error(m), { code: "NO_SUPPLIES" });
 // opts: { bot, cfg, goals, walk, say, check, store, storage (TorikBotShared.storage or null), crafting (TorikBotShared.crafting or null), nameOf }
 async function runCycle(opts) {
   const { bot, cfg, goals, walk, say = () => {}, check = () => {}, store, nameOf = books.enchantNamer() } = opts;
@@ -409,21 +417,23 @@ async function runCycle(opts) {
     try {
       const n = await require("./shelves").shelfBooks({ bot, cfg, goals, walk, say, check, store, storage: opts.storage, problem,
         fetch: (item, n) => fetch(item, n, cfg.emeraldSource, cfg.emeraldChestName, cfg.emeraldChest),
+        fetchStored: (item, n) => fetch(item, n, "storage"),   // 1.4.30: bookshelves already in storage
         remember: (v, offers) => { try { store.setOffers?.(v.entity.position, offers, o2 => books.storedEnchants(o2.out.raw, nameOf, names)); } catch {} } });
       result.shelfBooks = n;
       if (n) say(`bookshelves gave ${n} books for this run`, "info");
     } catch (e) { if (e && e.name === "CancelledError") throw e; if (!bot.entity) throw e; problem(`bookshelves: ${e.message}`); }
   }
-  if (!inv.countInInventory(bot, "book")) throw new Error(`No books to trade with (librarians want a book with the emeralds)${result.problems.length ? ` (${result.problems.slice(0, 2).join("; ")})` : ""}`);
+  if (!inv.countInInventory(bot, "book")) throw noSupplies(`No books to trade with (librarians want a book with the emeralds)${result.problems.length ? ` (${result.problems.slice(0, 2).join("; ")})` : ""}`);
   await fetch("emerald", cfg.carryEmeralds, cfg.emeraldSource, cfg.emeraldChestName, cfg.emeraldChest);
-  if (!inv.countInInventory(bot, "emerald")) throw new Error(`No emeralds to trade with${result.problems.length ? ` (${result.problems.slice(0, 2).join("; ")})` : ""}`);
+  if (!inv.countInInventory(bot, "emerald")) throw noSupplies(`No emeralds to trade with${result.problems.length ? ` (${result.problems.slice(0, 2).join("; ")})` : ""}`);
 
   // 2. Librarians.
   const hall = cfg.hallSpot ? new Vec3(cfg.hallSpot.x, cfg.hallSpot.y, cfg.hallSpot.z) : null;
+  let walkError = null;
   if (hall && bot.entity.position.distanceTo(hall) > 6) {
     say(`walking to the villager hall at ${fmt(hall)}`, "info");
     try { await walk(new goals.GoalNear(hall.x, hall.y, hall.z, 2), "the villager hall", Math.max(60000, bot.entity.position.distanceTo(hall) * 1500)); }
-    catch (e) { problem(`couldn't walk to the villager hall: ${e.message}`); }
+    catch (e) { if (e && e.name === "CancelledError") throw e; walkError = e.message; problem(`couldn't walk to the villager hall: ${e.message}`); }
   }
   const center = hall || bot.entity.position;
   let list = villagers.findVillagers(bot, { center, radius: cfg.searchRadius, profession: "librarian" }).slice(0, cfg.maxVillagers);
@@ -436,7 +446,7 @@ async function runCycle(opts) {
   }
   opts.fence?.grow(list.map(v => v.entity.position));   // the villagers it found are inside the walking area
   say(`around ${fmt(center)} (${cfg.searchRadius} blocks): ${villagers.describeNearby(bot, { center, radius: cfg.searchRadius })}`, "info");
-  if (!list.length) throw new Error(`No librarians within ${cfg.searchRadius} blocks of ${fmt(center)} (the bot sees: ${villagers.describeNearby(bot, { center, radius: cfg.searchRadius })})${hall ? "" : '. Stand the bot among the librarians and press "Set hall spot here" on the Librarian page'}`);
+  if (!list.length) throw noLibrarians({ hall, center, radius: cfg.searchRadius, away: hall ? bot.entity.position.distanceTo(hall) : 0, walkError });
   say(`${plural(list.length, "villager")} to try${list.some(v => v.kind === "realistic") ? " (RealisticVillagers ones can't show their type, so each one's offers are checked)" : ""}`, "info");
 
   const offersOf = new Map();   // villager -> offers seen this run
@@ -684,4 +694,4 @@ async function scan({ bot, cfg, goals, walk, fence, store, say = () => {}, check
   }
   return { finished: Date.now(), librarians: out };
 }
-module.exports = { runCycle, scan, wantedFor, goalSlots };
+module.exports = { runCycle, scan, wantedFor, goalSlots, noLibrarians };

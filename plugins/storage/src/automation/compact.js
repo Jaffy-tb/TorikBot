@@ -309,7 +309,7 @@ async function packGroup(bot, g, report = () => {}) {
   // on another bot if one of ours picked it up).
   const picked = await U().breakAndCollect(bot, p, empty.name, report, { filled: packed > 0, expect: packed > 0 ? { name: g.name, count: packed, label: `${packed} ${g.label}` } : null });
   if (!packed) return { packed: 0, reason: 'the shulker box took nothing (the server ignored the clicks?)' };
-  log('info', `Packed ${packed} ${g.label} into a ${empty.name}${picked?.holder ? ` (${picked.holder} picked the box up; it sorts it into storage)` : ''}`);
+  log('info', `Packed ${packed} ${g.label} into a ${empty.name}${picked?.holder ? ` (${picked.holder} picked the box up; it ${picked.sentHome ? 'brings it to the dump chest' : 'sorts it into storage'})` : ''}`);
   return { packed };
 }
 
@@ -433,6 +433,7 @@ async function upkeep(payload = {}, task, report = () => {}) {
   const started = Date.now(), sortFirst = typeof payload.yieldTo === 'function' ? payload.yieldTo : () => null;
   const yieldTo = () => sortFirst(Date.now() - started) || (Date.now() - started > 180000 ? 'the Drop-Off chests get checked every 3 minutes' : null), out = [];
   let paused = null;
+  try { U().clearReturned?.(); } catch (e) { log('warn', 'Could not tidy the list of missed shulker boxes', { error: e.message }); }
   try { await U().resume(bot, report); } catch (e) { if (e instanceof cancel.CancelledError) throw e; log('warn', 'Could not finish a shulker box left from an earlier run', { error: e.message }); }
   try {
     if (!yieldTo() && L().takeUnit(bot, unitOf.evict)) {

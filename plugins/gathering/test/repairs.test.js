@@ -18,6 +18,10 @@ test("neither tunnels through nor mines in a protected zone, also after ordinary
   await until(() => w.log.broken.includes("melon") && w.log.broken.length > 12, 60000, "work outside the zone"); await nap(3000);
   assert.equal(broken, null); assert.equal(w.get(12, 65, 8), "melon"); assert.ok(p.logs.every(l => !/unexpected/.test(l.text))); await end();
 });
+test("a protection rule that fails means no digging, not free digging", T, async () => {
+  const { w, end } = await run({ items: [[36, "diamond_pickaxe"]], build: ({ set }) => set(14, 58, 8, "diamond_ore") }, { resources: ["diamond"] }, { before: zone(() => { throw new Error("broken rule"); }) });
+  await nap(12000); assert.deepEqual(w.log.broken, []); await end();
+});
 test("something picked up before the first step does no harm", T, async () => {
   const { w, p, end } = await run({}, { resources: ["sand"], explore: false }, { before: w => { w.bot.torikHold = Promise.resolve(); } });
   await nap(300); w.drop(8, 65, 8, "sand", 2); await nap(1500); w.bot.torikHold = null; w.drop(8, 65, 8, "sand", 3);

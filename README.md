@@ -1,6 +1,6 @@
 # TorikBot
 
-Minecraft (Java Edition) bots with a dashboard (a window on Windows, a web page on a server): storage sorting, crafting, smelting, gathering, farming,
+Minecraft (Java Edition) bots with a dashboard (a window on Windows and Linux, a web page on a server): storage sorting, crafting, smelting, gathering, farming,
 trading and more, each as a plugin you can switch on or off.
 
 ## Windows
@@ -14,6 +14,22 @@ means Windows doesn't know the file, not that it found something in it. Download
 releases page and compare its SHA-256 with the one listed there (`Get-FileHash TorikBot-Setup-<version>.exe` in
 PowerShell). If they match, choose More info, then Run anyway. If your antivirus names a threat, don't run it:
 report it here instead.
+
+## Linux (Debian, Ubuntu and systems based on them)
+
+Download `torikbot_<version>_amd64.deb` from the releases and install it:
+
+```bash
+sudo apt install ./torikbot_<version>_amd64.deb
+```
+
+Start TorikBot from your apps menu, or with `torikbot`. It opens in its own window, as on Windows. On a computer
+without a screen, `torikbot --server` runs it with a web dashboard on `http://localhost:3000`; `torikbot --help` and
+`/usr/share/doc/torikbot/README` say how to keep it running and how to reach it from another computer. It needs a
+64-bit Intel or AMD processor and Ubuntu 20.04, Debian 11 or newer. Like the Windows version, it has no VPN feature.
+
+Your bots and settings are in `~/.local/share/TorikBot`. Updating or removing the package (`sudo apt remove torikbot`)
+keeps them. Compare the file's SHA-256 (`sha256sum`) with the one on the releases page before you install it.
 
 ## Docker
 
@@ -34,9 +50,16 @@ Node.js 22: `npm install`, then `npm start`. Tests: `npm test`. How plugins work
 `node packaging/windows/build.js` on Windows, or on Linux with Wine. It downloads the official Node.js program,
 Electron (for the window), the better-sqlite3 Windows build and Inno Setup, each checked against a fixed checksum, and writes the installer to `dist/`.
 
-To let installed copies update themselves to it, sign it with `node packaging/windows/sign-update.js <installer> --key <pem>`.
+To let installed copies update themselves to it, sign it with `node packaging/windows/sign-update.js <installer or .deb> --key <pem>`.
 They accept only updates signed with a key listed in `packaging/windows/window/edition.json`; use your own key and
 `update-source.js` for your own edition.
+
+## Building the Linux package
+
+`node packaging/linux/build.js` on Linux with `dpkg-deb`, `unzip`, `xz` and `npm`. It downloads the official Node.js
+program, Electron and the better-sqlite3 Linux build, each checked against a fixed checksum, and writes the `.deb` to
+`dist/`. The window is the same code as on Windows (`packaging/windows/window`); `packaging/linux/window` holds what
+differs.
 
 ## License
 

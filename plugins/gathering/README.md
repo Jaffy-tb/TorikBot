@@ -7,6 +7,9 @@ Open **Jobs → Gathering**, pick a bot, list resources (`diamond, iron, wood`),
 ## Good to know
 
 - **Near home** (96 blocks around the home spot, the place `/home` leads to, or a dump chest) the bot only walks. It doesn't dig its way, build, or throw anything away there.
+- **Junk** is thrown away at the mine and not taken home. The list is on the page (`junkItems`) and starts with the usual stone, dirt, sand, seeds and sticks. Shut in by rock, the bot digs a short gap to throw it into. Junk it can't get rid of stays on the bot until it is out again. Never junk: what the bot is told to gather, gear, food for the road, named items, keys and "Also keep these items".
+- With **Storage** and its trash rules switched on, a rule's limit counts for that item instead of the junk list. While stock is under the limit it rides along on a trip home, up to what is missing; over it, it is junk. Such stone never causes a trip.
+- Anything else the bot comes across, other ores for example, goes home.
 - **X-ray** digs straight to ore it can't see. **Legit** only takes blocks that touch air.
 - With **Auto eat**, **Drop inventory**, **Storage**, **Auto anvil**, **Controller**, **Combat & safety** or **Zones** installed it works together with them. None of them is required.
 - Teleport commands with coordinates in them are refused by core. Use a named home or warp.

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-xpfarm",
-  "version": "1.5.4",
+  "version": "1.5.6",
   "private": true,
   "description": "XP farm: armadillo + Infestation farm (silverfish only) or a mob grinder (stand and kill the chosen mobs).",
   "main": "index.js",

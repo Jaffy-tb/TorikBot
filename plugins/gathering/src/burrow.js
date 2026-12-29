@@ -9,22 +9,24 @@ const { HEADINGS, LOOSE } = require("./terrain");
 
 const STUCK_AFTER = 10;      // steps without getting any nearer
 // mayDrop: whether shafts straight down are fine (they are quicker, but there is no walking back up).
-function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, mayDrop = () => false }) {
+function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, pileCost = () => 0, mayDrop = () => false }) {
   const footing = () => { const p = bot.entity.position; return new Vec3(Math.floor(p.x), Math.floor(p.y + 0.2), Math.floor(p.z)); };
 
   // What moving from `from` to `to` takes, or null when it isn't possible or safe.
-  function survey(from, to) {
-    if (legs.forbidden(to)) return null;
+  // The reason goes to no(), for the log.
+  function survey(from, to, no = () => {}) {
+    if (legs.forbidden(to)) return no("lava, mobs or a protected area there"), null;
     const rise = to.y - from.y, cells = [to.offset(0, 1, 0), to];
     if (rise > 0) cells.unshift(from.offset(0, 2, 0));       // room to jump
     if (rise < 0) cells.unshift(to.offset(0, 2, 0));         // room to step off
     const floor = terrain.at(to.offset(0, -1, 0));
-    if (!floor || !terrain.isSolid(floor)) return null;
+    if (!floor || !terrain.isSolid(floor)) return no("nothing to stand on"), null;
     const open = []; let effort = 0;
     for (const c of cells) {
-      const b = terrain.at(c); if (!b || terrain.isWater(b) || terrain.isLava(b)) return null;
-      if (terrain.isOpen(b)) continue;
-      if (!terrain.safeToOpen(b) || !legs.mayEdit(c)) return null;
+      const b = terrain.at(c); if (!b || terrain.isWater(b) || terrain.isLava(b)) return no(b ? b.name : "not loaded"), null;
+      if (terrain.isOpen(b)) { if (terrain.harmful(b)) return no(b.name), null; continue; }
+      if (!terrain.safeToOpen(b)) return no(terrain.mayBreak(b) ? `water or lava behind ${b.name}` : `${b.name} can't be dug`), null;
+      if (!legs.mayEdit(c)) return no("not allowed to dig"), null;
       open.push(c); effort += LOOSE.test(terrain.at(c.offset(0, 1, 0))?.name || "") ? 3 : 1;
     }
     return { to, open, effort };
@@ -66,6 +68,7 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
     try {
       for (let next = to; steps < most; next = last.offset(x, 0, z)) {
         const s = survey(last, next);
+        if (steps && pileCost(next) > pileCost(last)) break;
         if (!s || (steps && aim.left(next) > aim.left(last) - 0.9)) break;
         let open = true;
         for (const c of s.open) if (!survey(last, next) || !(await clear(c))) { open = false; break; }
@@ -112,11 +115,11 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
       const options = [];
       for (const [x, z] of HEADINGS) for (const y of [0, -1, 1]) {
         const s = survey(from, from.offset(x, y, z)); if (!s) continue;
-        s.score = aim.left(s.to) + s.effort * 0.15 + (visits.get(keyOf(s.to)) || 0) * 5;
+        s.score = aim.left(s.to) + s.effort * 0.15 + pileCost(s.to) + (visits.get(keyOf(s.to)) || 0) * 5;
         options.push(s);
       }
       const straight = mayDrop() && bot.entity.onGround ? surveyDown(from) : null;
-      if (straight) { straight.score = aim.left(straight.to) + 0.15; options.push(straight); }
+      if (straight) { straight.score = aim.left(straight.to) + 0.15 + pileCost(straight.to); options.push(straight); }
       options.sort((a, b) => a.score - b.score);
       let moved = false;
       for (const o of options.slice(0, 3)) {
@@ -148,8 +151,41 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
     return "blocked";
   }
 
+  // Room to throw things into, where rock stands close on every side: a gap three blocks long
+  // and two high, on the side that takes the least digging, but not the one it goes to next if there
+  // is another. False when no side can be opened.
+  async function niche(next = null) {
+    const from = footing(), sides = [];
+    for (const [x, z] of HEADINGS) {
+      const shut = []; let fine = true;
+      for (let d = 1; d <= 3 && fine; d++) for (const y of [1, 0]) {
+        const c = from.offset(x * d, y, z * d), b = terrain.at(c);
+        if (!b || terrain.isWater(b) || terrain.isLava(b)) { fine = false; break; }
+        if (terrain.isOpen(b)) continue;
+        if (!terrain.safeToOpen(b) || !legs.mayEdit(c)) { fine = false; break; }
+        shut.push(c);
+      }
+      const dx = next ? next.x - from.x : 0, dz = next ? next.z - from.z : 0;
+      if (fine) sides.push({ shut, worth: shut.length + ((dx * x + dz * z) / (Math.hypot(dx, dz) || 1) > 0.6 ? 7 : 0) });
+    }
+    const least = sides.sort((a, b) => a.worth - b.worth)[0]?.shut; if (!least) return false;
+    // Opening one block can show what is behind the next, so look again each time.
+    for (const c of least) { const b = terrain.at(c); if (!b || (!terrain.isOpen(b) && !terrain.safeToOpen(b)) || !(await clear(c))) return false; }
+    return true;
+  }
+
+  // What stands around the bot, in block names, for the log.
+  function surroundings() {
+    const f = footing(), name = (x, y, z) => terrain.at(f.offset(x, y, z))?.name || "not loaded";
+    const sides = [...new Set(HEADINGS.flatMap(([x, z]) => [1, 0, -1].map(y => name(x, y, z))))];
+    const reasons = new Map(), no = why => reasons.set(why, (reasons.get(why) || 0) + 1); let ways = 0;
+    for (const [x, z] of HEADINGS) for (const y of [0, -1, 1]) if (survey(f, f.offset(x, y, z), no)) ways++;
+    const stops = [...reasons].map(([why, n]) => `${why} (${n})`).join(", ");
+    return `in ${name(0, 0, 0)}, on ${name(0, -1, 0)} and ${name(0, -2, 0)}, beside ${sides.join(", ")}${bot.entity.onGround ? "" : ", not on the ground"}${legs.mayEdit(f.offset(0, -1, 0)) ? "" : ", in a place where it may not dig"}; ${ways} of 12 ways open${stops ? `, the others: ${stops}` : ""}`;
+  }
+
   return {
-    go, footing,
+    go, footing, niche, surroundings,
     toBlock: (p, done, opts) => go({ left: c => Math.abs(c.x - p.x) + Math.abs(c.z - p.z) + (c.y > p.y ? (c.y - p.y) * 1.05 : Math.max(0, p.y - c.y - 1) * 1.05), done }, opts),
     toLevel: (y, [hx, hz], opts) => {
       const s = footing();

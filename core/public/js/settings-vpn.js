@@ -254,7 +254,7 @@
     };
     try { ui().socket?.on?.("speed", d => { speed = d; if (!sec.hidden) drawSpeed(sec); }); } catch {}
   }
-  // Windows: TorikBot's window answers /window/updates itself (packaging/windows/window).
+  // Windows and Linux: TorikBot's window answers /window/updates itself (packaging/windows/window).
   async function mountUpdates(sec) {
     const call = body => fetch("/window/updates", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}).then(r => r.ok ? r.json() : null);
     let now = await call().catch(() => null); if (!now) return;
@@ -265,6 +265,8 @@
 <div style="margin-top:8px"><button class="action" type="button" id="sv-update-go"></button></div>`;
     sec.append(box);
     const auto = $s(box, "#sv-update-auto"), go = $s(box, "#sv-update-go"), note = $s(box, "#sv-update-note");
+    // automatic is null on Linux: installing asks for a password there.
+    if (now.automatic === null) { auto.parentElement.remove(); $s(box, ".muted").textContent = "Your system asks for your password to install an update. The bots leave the server for a moment and come back."; }
     const show = s => {
       if (!s) return; now = s; const working = s.step !== "idle";
       auto.checked = s.automatic; go.disabled = working; go.textContent = s.latest ? `Update to ${s.latest}` : "Check for updates";

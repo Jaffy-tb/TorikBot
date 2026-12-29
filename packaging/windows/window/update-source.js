@@ -1,7 +1,7 @@
 // Where updates come from: TorikBot's website. Only plain requests go out, with nothing about this
 // computer, its bots or its version in them. updates.js checks everything that comes back.
 const https = require("node:https"), tls = require("node:tls");
-const SITE = "https://www.toriknet.workers.dev", LATEST = "/api/v1/updates/torikbot";
+const SITE = "https://www.toriknet.workers.dev", LATEST = `/api/v1/updates/torikbot${process.platform === "linux" ? "-linux" : ""}`;
 
 // Some antivirus programs check secure connections with their own certificate, which only Windows knows.
 let ca; const trusted = () => { if (ca === undefined) { try { ca = [...new Set([...tls.getCACertificates("default"), ...tls.getCACertificates("system")])]; } catch { ca = null; } } return ca ? { ca } : {}; };

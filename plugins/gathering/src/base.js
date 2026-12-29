@@ -44,7 +44,15 @@ function createBase(o) {
   const chestTools = by => ({ goals, walk, say, check: run.check, by });
 
   // ---- Unloading ----
-  const plan = () => sortOut(bot, o.rules());
+  // Junk that couldn't be thrown away at the mine doesn't go into the chest: it stays on the bot
+  // and is thrown away as soon as it is out again. Unless it leaves too little room for the road.
+  function plan() {
+    const classes = sortOut(bot, o.rules()); if (!o.holdBack()) return classes;
+    let free = freeSlots(bot); const junk = [];
+    for (const [slot, c] of classes) if (c === "junk") junk.push(slot); else if (c !== "keep") free++;
+    if (free >= 12) for (const slot of junk) classes.set(slot, "keep");
+    return classes;
+  }
   const leaves = classes => new Set([...classes].filter(([, c]) => c !== "keep").map(([slot]) => slot));
   async function waitForChests(places) {
     const end = Date.now() + (cfg.chunkWaitMs ?? 30000);

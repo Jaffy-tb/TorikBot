@@ -1,0 +1,17 @@
+#!/bin/sh
+# Removing the package: TorikBot stops first, so its bots leave the server. An update leaves it running.
+set -e
+[ "$1" = remove ] || exit 0
+main() {
+  for p in /proc/[0-9]*; do
+    args=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
+    case "$args" in
+      "/opt/@NAME@/window/@NAME@ "*--type=*) ;;
+      "/opt/@NAME@/window/@NAME@ "* | "/opt/@NAME@/runtime/node /opt/@NAME@/window/resources/app/server.js "*) echo "${p#/proc/}" ;;
+    esac
+  done
+}
+for pid in $(main); do kill -TERM "$pid" 2>/dev/null || true; done
+i=0
+while [ -n "$(main)" ] && [ $i -lt 40 ]; do sleep 1; i=$((i + 1)); done
+exit 0

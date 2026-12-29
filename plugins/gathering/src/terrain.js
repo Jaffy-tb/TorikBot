@@ -18,7 +18,14 @@ function createTerrain(bot) {
   const around = (p, fn) => SIDES.some(([x, y, z]) => fn(at(p.offset(x, y, z)), y));
   const mayBreak = b => !!b && b.diggable !== false && b.hardness !== null && b.hardness >= 0 && !LEAVE_ALONE.test(b.name);
 
+  const isFire = b => !!b && /^(fire|soul_fire)$/.test(b.name);
   return {
+    // A fire that a body standing at `p` (an exact position) touches with any part.
+    burnsAt: p => [-0.3, 0.3].some(x => [-0.3, 0.3].some(z => [0, 1].some(y => isFire(at(p.offset(x, y, z)))))),
+    fireBy: c => [0, 1].some(y => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([x, z]) => isFire(at(c.offset(x, y, z))))),
+    isFire,
+    // Open to walk into, but it hurts or swallows the bot. (A cobweb only slows it down.)
+    harmful: b => !!b && /^(fire|soul_fire|powder_snow|sweet_berry_bush|wither_rose)$/.test(b.name),
     at, look, isLava, isWater, isOpen, isSolid, mayBreak,
     // A target may be mined with water next to it, never with lava beside or above it.
     mineable: b => mayBreak(b) && !around(b.position, (n, y) => y >= 0 && isLava(n)),

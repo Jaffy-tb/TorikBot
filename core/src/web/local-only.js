@@ -1,4 +1,4 @@
-// For installs on a normal computer (TORIKBOT_LOCAL_ONLY=true, set by the Windows version).
+// For installs on a normal computer (TORIKBOT_LOCAL_ONLY=true, set by the Windows and Linux programs).
 // The dashboard then listens on this computer only and needs no password, so other websites open
 // in the same browser must not be able to reach it: every request has to name localhost as its
 // address, and anything a page sends has to come from the dashboard itself.

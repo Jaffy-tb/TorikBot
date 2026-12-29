@@ -244,7 +244,14 @@ module.exports = {
       consumesCache = { at: Date.now(), map: out };
       return out;
     }
-    sharedAll.crafting = { consumes, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
+    // preview() (1.7.5, for Base building): what making these would take, without ordering anything.
+    // held: amounts of items the asker takes from storage itself. { made: [items with a recipe], take, missing }.
+    function preview(items, held = {}) {
+      const reg = registry(), api = worker.storageApi(), able = items.filter(i => canMake(reg, i.name));
+      const p = recipes.plan(reg, able, n => Math.max(0, (api?.stock?.(n, { plain: true }) || 0) - (held[n] || 0)), worker.planOpts());
+      return { made: able.map(i => i.name), take: Object.fromEntries(p.take), missing: Object.fromEntries(p.missing) };
+    }
+    sharedAll.crafting = { consumes, preview, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
       request, orderStatus: id => { const o = store.order(Number(id)); return o ? { id: o.id, item: o.item, count: o.count, made: o.made, status: o.status, message: o.message } : null; } };
 
     ctx.status.add?.(() => ({ crafting: worker.status() }));

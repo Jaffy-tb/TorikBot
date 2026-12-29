@@ -16,9 +16,10 @@ Good to know
 - Your bots, logins and settings are in %LOCALAPPDATA%\TorikBot. Updates keep that folder. Logins and
   server passwords in it are not encrypted, so don't share it.
 - The first time it runs, TorikBot downloads Minecraft's item pictures from Mojang (about 30 MB).
-- TorikBot looks for new versions on its website a few times a day and asks before it installs one. Settings >
-  General can make that automatic. The check sends nothing about you, and an update only counts if it is
-  signed with TorikBot's own key.
+- TorikBot looks for new versions on its website a few times a day and installs them by itself while you aren't
+  using its window. The bots leave for a minute or two and come back. Switch that off in Settings > General and
+  it asks first. The check sends nothing about you, and an update only counts if it is signed with TorikBot's
+  own key.
 - Error reports to the TorikBot website are off until you say yes on the Errors page.
 - This version has no VPN feature.
 - If the bot can't tell which Minecraft version your server runs, create a file named .env in

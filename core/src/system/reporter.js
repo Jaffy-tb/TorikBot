@@ -22,7 +22,10 @@ const SEND_EVERY_MS = 60000, REPEAT_MS = 3600000, BEAT_MS = 60000, TIMEOUT_MS = 
 const MAX_ENTRIES = 200, MAX_BATCH = 20, MAX_BYTES = 60000, MAX_PER_DAY = 300, MAX_PLAYERS = 5000;
 const FORGET_MS = 7 * 86400000;
 // The connection dropped or the server is away: nothing in TorikBot to fix.
-const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out/i;
+const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|\bBot disconnected\b/i;
+// The chat guard kept a console word out of the game chat: it worked, nothing to fix. Its other
+// refusals (coordinates) still go out, since something tried to send them.
+const EXPECTED = /Chat guard: refused plain chat that starts like the TorikBot console command/;
 
 function create({ dataDir, core = "?", settings = {}, bots = () => [], players = () => [], hosts = () => [], server = () => null, vpns = () => [], plugins = () => [], tail = () => [],
   log = () => {}, env = process.env, fetch = globalThis.fetch, now = Date.now } = {}) {
@@ -54,6 +57,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     if (e.level !== "error") return null;
     let message = String(e.message || ""), stack = null, kind = "error", taskType = null;
     if (/^Caught an error that would have crashed TorikBot/.test(message)) return null;   // the console line of the same crash is used
+    if (EXPECTED.test(message)) return null;
     // The chat guard quotes the refused chat line: only the reason goes out.
     message = message.replace(/(Chat guard: refused [^;]*);[\s\S]*/, "$1");
     const text = String(e.details || "");
@@ -174,8 +178,13 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
 
   function ingest() { for (const r of spool.take(dir)) { try { record(r); } catch {} } }
 
-  function beat() { try { spool.writeJson(file("running.json"), { pid: process.pid, core, startedAt: new Date(startedAt).toISOString(), at: new Date(now()).toISOString(), uptimeSec: Math.round((now() - startedAt) / 1000), rssMb: Math.round(process.memoryUsage.rss() / 1048576) }); } catch {} }
+  let leaving = false;
+  function beat() { if (leaving) return; try { spool.writeJson(file("running.json"), { pid: process.pid, core, startedAt: new Date(startedAt).toISOString(), at: new Date(now()).toISOString(), uptimeSec: Math.round((now() - startedAt) / 1000), rssMb: Math.round(process.memoryUsage.rss() / 1048576) }); } catch {} }
   function markExit() { try { fs.rmSync(file("running.json"), { force: true }); } catch {} if (entries.size) flush(); }
+
+  // A stop was asked for. If the process is killed before it is done (Docker's or Windows' time
+  // limit), that is no crash: the next start must not report one.
+  function stopAsked() { leaving = true; markExit(); }
 
   function start({ errorLog } = {}) {
     if (enabled()) ensureId();
@@ -229,7 +238,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     }
     return out;
   }
-  const api = { start, stop, send, onEntry, record, setEnabled, setServer, status, preview, previewServer: () => config.server === false ? null : serverAddress(), _entries: entries };
+  const api = { start, stop, stopAsked, send, onEntry, record, setEnabled, setServer, status, preview, previewServer: () => config.server === false ? null : serverAddress(), _entries: entries };
   return api;
 }
 // "host:port" of a server others can reach. Home network addresses say nothing to anyone else.

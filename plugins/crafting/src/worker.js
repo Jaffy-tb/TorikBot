@@ -768,7 +768,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     checkRulesNow() { rulesCheckedAt = 0; },
     status: () => current ? { orderId: current.orderId, botId: current.botId, stage: current.stage } : null,
     cancel(id) { if (current && current.orderId === id) { current.cancel = true; return true; } return false; },
-    storageApi, keepSet, dumpKeeper
+    storageApi, planOpts, keepSet, dumpKeeper
   };
 }
 

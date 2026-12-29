@@ -16,7 +16,7 @@ function shareThinking() {
 }
 const NOT_HOSTILE = new Set(["enderman", "piglin", "zombified_piglin"]);
 const isHostile = e => !!e && !NOT_HOSTILE.has(e.name) && (e.type === "hostile" || e.kind === "Hostile mobs");
-const FORBIDDEN = 1000;   // the library drops moves that cost more than 100
+const CROWDED = 30, FORBIDDEN = 1000;   // the library drops moves that cost more than 100
 
 // Route planning asks the same few questions about the same places over and over.
 const stepTable = createTable(), breakTable = createTable();
@@ -27,6 +27,16 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
   const own = new WeakSet();     // rules made here, as opposed to those added by others
   const rules = new Map(), look = terrain.look;
   let used = false;
+
+  // How close mobs and spawners are to a place: 0 is far enough from all of them.
+  function mobsAt(x, y, z) {
+    const near = foes.near; let cost = 0;
+    for (let i = 0; i < near.length; i++) {
+      const f = near[i], dx = f.position.x - x, dy = f.position.y - y, dz = f.position.z - z, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < f.keep * f.keep) cost += (f.keep - Math.sqrt(d2)) * 3;
+    }
+    return cost;
+  }
 
   // plain: just walks · work: may dig through and bridge · home: plain, but gentler falls
   // tree: only breaks leaves and logs, to get down
@@ -58,11 +68,8 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
       if (cfg.avoidDanger) {
         // Beside or above lava is out of the question.
         if ((look(x + 1, y, z) | look(x - 1, y, z) | look(x, y, z + 1) | look(x, y, z - 1) | look(x, y - 1, z) | look(x, y - 2, z)) & LAVA) return FORBIDDEN;
-        const near = foes.near;
-        for (let i = 0; i < near.length; i++) {
-          const f = near[i], dx = f.position.x - x, dy = f.position.y - y, dz = f.position.z - z, d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < f.keep * f.keep) cost += (f.keep - Math.sqrt(d2)) * 3;
-        }
+        // Many mobs together make a place worse, but never so bad that no way is left at all.
+        cost += Math.min(CROWDED, mobsAt(x, y, z));
       }
       if (kind !== "tree" && look(x, y - 1, z) & TREE) cost += 6;
       return cost;
@@ -95,6 +102,26 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     try { bot.clearControlStates?.(); } catch {}
   };
 
+  // Going straight up, the route planner places the block under the bot as soon as it has left the
+  // ground. That is too low still: the server finds the bot in the way and refuses, over and over.
+  // So wait until the bot is above the new block and the server has heard so. Only during a walk of its own.
+  function placeInTime() {
+    const had = Object.prototype.hasOwnProperty.call(bot, "placeBlock"), place = bot.placeBlock;
+    if (typeof place !== "function") return null;
+    const mine = async (under, face, ...rest) => {
+      const me = bot.entity.position, below = face.y === 1 && Math.abs(under.position.x + 0.5 - me.x) < 0.8 && Math.abs(under.position.z + 0.5 - me.z) < 0.8;
+      if (!below) return place.call(bot, under, face, ...rest);
+      const tick = () => new Promise(done => { const t = setTimeout(done, 150); bot.once("physicsTick", () => { clearTimeout(t); done(); }); });
+      const high = () => bot.entity.position.y >= under.position.y + 2;
+      for (let i = 0; i < 12 && !high(); i++) await tick();
+      if (!high()) throw new Error("no room to jump");
+      await tick();   // a height reaches the server at the end of its tick
+      return place.call(bot, under, face, ...rest);
+    };
+    bot.placeBlock = mine;
+    return () => { if (bot.placeBlock !== mine) return; if (had) bot.placeBlock = place; else delete bot.placeBlock; };
+  }
+
   // Walk to a goal. Throws Interrupt when the job is interrupted, else an Error when it can't.
   async function walk(goal, { kind = "plain", ms = 60000, think = 3000, maxDrop } = {}) {
     run.check();
@@ -108,14 +135,18 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     pf.thinkTimeout = think;
     planning.add(pf); shareThinking();
     let timer;
+    const undo = kind === "work" ? placeInTime() : null;
     ms = Math.max(ms, think * 4);   // planning may share its time with other bots
+    // The planner also calls it arrived when the place one block above the bot would do, so it
+    // stops one block below a log it still can't reach. (Places on a route carry `toBreak`, that one doesn't.) Only half a block (a slab, snow) is fine.
+    if (typeof goal.isEnd === "function") { const isEnd = goal.isEnd; goal.isEnd = n => (!n.toBreak && n.y > bot.entity.position.y + 0.6 ? false : isEnd.call(goal, n)); }
     try {
       going = goal;
       const walking = pf.goto(goal);
       walking.catch(() => {});
       await run.race(Promise.race([walking, new Promise((_, no) => { timer = setTimeout(() => no(new Error("walking took too long")), ms); })]));
     } finally {
-      clearTimeout(timer); planning.delete(pf); shareThinking(); halt(); going = null;
+      clearTimeout(timer); undo?.(); planning.delete(pf); shareThinking(); halt(); going = null;
     }
   }
   const timeFor = p => 60000 + Math.round(across(bot.entity.position, p) * 1500);
@@ -141,13 +172,22 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
   return {
     walk, walkFar, halt, timeFor,
     // Zones and other plugins add their keep-out rules to the rules object; self-made tunnels ask here.
-    forbidden: p => ask(() => withOthersRules().exclusionStep(terrain.at(p) || { position: p }), 0) >= 40,
+    // A rule that fails gives no answer, and without an answer the bot keeps out.
+    // Lava and what others forbid always count. A few mobs around the bot don't lock it in: it may
+    // go wherever they are no closer than where it stands now, and digging on is a way out as well.
+    forbidden(p) {
+      if (!(ask(() => withOthersRules().exclusionStep(terrain.at(p) || { position: p }), 100) < 40)) return true;
+      if (!cfg.avoidDanger) return false;
+      const mobs = mobsAt(p.x, p.y, p.z); if (mobs < 40) return false;
+      const me = bot.entity.position.floored();
+      return mobs > mobsAt(me.x, me.y, me.z) + 3;
+    },
     // Blocks others say must stay (a farm, a protected area), whatever this plugin thinks of them.
     guarded(p) {
       const m = withOthersRules(), b = terrain.at(p) || { position: p };
-      return m.exclusionAreasBreak.some(rule => !own.has(rule) && ask(() => rule(b), 0) >= 100);
+      return m.exclusionAreasBreak.some(rule => !own.has(rule) && !(ask(() => rule(b), 100) < 100));
     },
-    mayEdit: p => !noEdits(p) && ask(() => withOthersRules().exclusionBreak(terrain.at(p)), 0) < 100,
+    mayEdit: p => !noEdits(p) && ask(() => withOthersRules().exclusionBreak(terrain.at(p)), 100) < 100,
     // Straight at a point with the movement keys, jumping or swimming up: for lava, water and
     // other places the pathfinder won't start from. Stops when arrived() or after ms.
     async push(p, arrived, { ms = 4000, jump = true, sprint = false } = {}) {

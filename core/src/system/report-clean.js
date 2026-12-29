@@ -59,6 +59,7 @@ function createCleaner(known = {}) {
       .replace(new RegExp(`(?<![\\w.])${NUM}\\s*,\\s*${NUM}\\s*,\\s*${NUM}(?![\\w])`, "g"), "<pos>")
       .replace(new RegExp(`(?<![\\w.])${NUM}\\s+${NUM}\\s+${NUM}(?![\\w.])`, "g"), "<pos>")
       .replace(new RegExp(`\\b(at|to|near|around|from)(\\s+\\(?)${NUM}\\s*,\\s*${NUM}(?![\\w])`, "gi"), "$1$2<pos>")
+      .replace(/\bY(\s*(?:[<>]=?|[=:])?\s*)-?\d+(?:\.\d+)?(?!\w)/g, "Y$1<n>")      // "below Y 12": a height
       .replace(/(?<![\w.#])-?\d{6,}(?:\.\d+)?(?!\w)/g, "<n>");                    // distances to a far base, timestamps
     if (words.size) s = s.replace(/[A-Za-z0-9_.-]*[A-Za-z0-9_]/g, tok => {
       const hit = words.get(tok.toLowerCase());

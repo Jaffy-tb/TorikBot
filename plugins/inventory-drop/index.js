@@ -130,6 +130,9 @@ module.exports = {
       dumpHere: (bot, { dump, say = () => {}, check = () => {}, walk }) => dumpNear(bot, { cfg: s.config(), keep: (i, slot) => !dump(i, slot), goals, search: 64,
         dropoffs: s.dropoffs, namedChests: s.namedChests, remember: s.remember, say,
         walk: walk || ((goal, description, ms) => walkFree(bot, goal, ms)), check }),
+      // 1.6.7: ask a bot to bring what it carries to the dump chest, through its job when it has one
+      // (the same as Send home on the page). Returns { message }; throws when it can't go.
+      sendHome: id => sendHome(id),
       // Known dump chests (named, or Drop-Off) within r blocks of the bot.
       chestsNear: (bot, r) => knownTargets(bot, { cfg: s.config(), dropoffs: s.dropoffs, namedChests: s.namedChests, search: r })
     };

@@ -358,4 +358,31 @@ test('a chest the bot cannot get to with no box in the way is still given up on'
  refuse=c=>c.id===2?Error('Pathfinder ended outside goal'):null;
  try{const r=await runBatch(bot,source);assert.equal(r.moved,0);assert.equal(r.returned,96);assert.deepEqual(r.unreachable,[2]);}
  finally{su.otherBoxesNear=orig;}
+});test('no safe hand at any chest ends the batch after 3 chests with the cargo and its hold kept (1.28.2)',async()=>{
+ registered=[{...source},...Array.from({length:12},(_,i)=>chest(i+2,'storage'))];for(let i=2;i<14;i++)containers[i]=[null,null,null,null];
+ let tried=0;refuse=c=>{if(c.role!=='storage')return null;tried++;return Object.assign(Error('No safe hotbar slot'),{code:'NO_SAFE_HAND'});};
+ await assert.rejects(runBatch(bot,source),/No safe hotbar slot/);
+ assert.equal(tried,3);assert.equal(counts(player,'stone'),64);assert.equal(counts(player,'bread'),32);assert.ok(rows.has('transfer_hold'));
+});
+test('one chest without a safe hand does not end the batch (1.28.2)',async()=>{
+ registered.push({...dest2});containers[3]=[null,null,null,null];let n=0;
+ refuse=c=>c.role==='storage'&&!n++?Object.assign(Error('No safe hotbar slot'),{code:'NO_SAFE_HAND'}):null;
+ const r=await runBatch(bot,source);assert.equal(r.moved,96);assert.equal(rows.size,0);
+});
+test('food swapped into the hand during a batch stays there and the counts still add up (1.28.2)',async()=>{
+ player=Array(36).fill(null);bot.quickBarSlot=0;let swapped=false;
+ refuse=c=>{if(c.role==='storage'&&!swapped){swapped=true;const b=player.findIndex(i=>i?.name==='bread');[player[27],player[b]]=[player[b],player[27]];}return null;};
+ try{const r=await runBatch(bot,source);assert.ok(swapped);assert.equal(counts(containers[2],'stone'),64);assert.equal(player[27]?.name,'bread');assert.equal(counts(player,'bread')+counts(containers[2],'bread'),32);assert.equal(r.returned,0);assert.equal(rows.size,0);}
+ finally{delete bot.quickBarSlot;}
+});
+test('Fast mode without food never fills all 36 slots, so the next chest can be opened (1.28.3)',{skip:MODE!=='modern'},async()=>{
+ // Real picking order: a shift-click fills the hotbar from its last slot first, the empty hand slot included.
+ const speed=require('../src/config/speed');speed.useMode('fast');const inner=bot.clickWindow;
+ bot.clickWindow=async function(slot,button,mode){const w=this.currentWindow,i=w.slots[slot];
+  if(mode===1&&i&&slot<w.inventoryStart){for(let k=w.slots.length-1;k>=w.inventoryStart;k--)if(!w.slots[k]){w.slots[k]=i;w.slots[slot]=null;return;}return;}
+  return inner.call(this,slot,button,mode);};
+ containers[1]=Array.from({length:54},(_,i)=>item('item_'+i,64));containers[2]=Array(54).fill(null);player=Array(36).fill(null);bot.quickBarSlot=0;
+ let empties=null;refuse=c=>{if(c.role==='storage'&&empties===null)empties=player.filter(i=>!i).length;return null;};
+ try{const r=await runBatch(bot,source);assert.equal(empties,1);assert.equal(r.picked,35*64);assert.equal(r.moved,35*64);assert.equal(r.remaining,19*64);assert.equal(rows.size,0);}
+ finally{bot.clickWindow=inner;delete bot.quickBarSlot;speed.useMode(null);}
 });

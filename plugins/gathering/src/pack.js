@@ -8,7 +8,17 @@ const BUILDING = new Set(["dirt", "cobblestone", "netherrack", "stone", "cobbled
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish"]);
 const RISKY_FOOD = new Set([...BAD_FOOD, "chicken", "suspicious_stew", "chorus_fruit"]);
 const GOLDEN = new Set(["golden_apple", "enchanted_golden_apple"]);
-const ROCK = new Set(["cobblestone", "cobbled_deepslate", "cobbled_deepslate_slab", "stone", "deepslate", "tuff", "andesite", "diorite", "granite", "calcite", "dirt", "gravel", "netherrack", "blackstone", "basalt", "smooth_basalt", "dripstone_block", "pointed_dripstone"]);
+
+// Is this item name on the junk list? "*" in an entry stands for any text.
+const matchers = new WeakMap();
+function onList(list, name) {
+  if (!list) return false;
+  let m = matchers.get(list);
+  if (!m) matchers.set(list, m = { plain: new Set(list), wild: list.filter(n => n.includes("*")).map(n => new RegExp(`^${n.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*")}$`)) });
+  return m.plain.has(name) || m.wild.some(r => r.test(name));
+}
+// Named or otherwise special items are never junk, whatever they are made of.
+const special = i => !!(i.customName || i.nbt || i.components?.length);
 
 const stackLimit = i => i.stackSize || 64;
 function stacks(bot) {
@@ -29,11 +39,14 @@ function isKeyItem(item) {
   return /key/i.test(jsonOf([item.customName, (item.components || []).map(c => c.data ?? c), item.nbt]));
 }
 
-// One pass over the inventory. Returns a Map slot -> "keep" | "haul" | "secured" | "key" | "junk":
+// One pass over the inventory. Returns a Map slot -> "keep" | "haul" | "secured" | "key" | "find" | "filler" | "junk":
 //   keep: stays with the bot · haul: wanted, goes home · secured: an older or requested haul
-//   key: never thrown away, does go into the chest · junk: may be thrown away
-// rules: { cfg, wanted, secured (Sets of item names), deliver (names a request needs in full) }
-function sortOut(bot, { cfg, wanted, secured, deliver = new Set() }) {
+//   key: never thrown away, does go into the chest · find: not asked for, but worth taking home
+//   filler: storage is still short of it, so it goes home if there is room left over
+//   junk: on the junk list, or storage has so much of it that it would throw it away
+// rules: { cfg, wanted, secured (Sets of item names), deliver (names a request needs in full),
+//   room(name): how many more storage would keep, null when it has no limit for that item }
+function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => null }) {
   const out = new Map(), all = stacks(bot), foods = bot.registry?.foodsByName || {};
   const extra = new Set(cfg.keepItems);
   const biggestFirst = (a, b) => b.count - a.count;
@@ -42,20 +55,30 @@ function sortOut(bot, { cfg, wanted, secured, deliver = new Set() }) {
   for (const i of blocks.slice(0, Math.ceil(cfg.keepBlocks / 64))) { if (need <= 0) break; out.set(i.slot, "keep"); need -= i.count; }
   const food = all.filter(i => foods[i.name] && !BAD_FOOD.has(i.name) && !wanted.has(i.name) && !deliver.has(i.name)).sort(biggestFirst);
   for (const i of food.slice(0, cfg.keepFoodSlots ?? 4)) out.set(i.slot, "keep");
+  const left = new Map();
+  const leftover = i => {
+    if (special(i)) return "find";
+    if (!left.has(i.name)) left.set(i.name, room(i.name));
+    const more = left.get(i.name);
+    if (more === null) return onList(cfg.junkItems, i.name) ? "junk" : "find";
+    if (more <= 0) return "junk";
+    left.set(i.name, more - i.count); return "filler";
+  };
   for (const i of all) {
     if (out.has(i.slot)) continue;
     out.set(i.slot, deliver.has(i.name) ? "haul"
       : extra.has(i.name) || (GEAR.test(i.name) && !wanted.has(i.name)) ? "keep"
       : wanted.has(i.name) ? "haul"
       : secured.has(i.name) ? "secured"
-      : isKeyItem(i) ? "key" : "junk");
+      : isKeyItem(i) ? "key" : leftover(i));
   }
   return out;
 }
 
-// Full = no empty slot and no wanted stack that can take more.
-function isFull(bot, wanted) {
-  return freeSlots(bot) === 0 && !stacks(bot).some(i => wanted.has(i.name) && i.count < stackLimit(i));
+// Full = no empty slot, and no stack that can take more of what comes next. Give only the names of
+// that: a cherry log that could be joined by 63 others is no room for spruce.
+function isFull(bot, coming) {
+  return freeSlots(bot) === 0 && !stacks(bot).some(i => coming.has(i.name) && i.count < stackLimit(i));
 }
 function describe(bot) {
   const by = new Map();
@@ -65,19 +88,23 @@ function describe(bot) {
 }
 
 // The direction with the most open space at throwing height, behind the bot when equal.
-// null when the surroundings can't be read.
-function openSide(bot) {
+// null when the surroundings can't be read. next: where the bot goes from here. Three open
+// blocks on another side are better than any number on that one (then `inTheWay` is false).
+function openSide(bot, next = null) {
   const me = bot.entity.position; let best = null;
   if (!bot.blockAt(me)) return null;
   for (const turn of [4, 3, 5, 2, 6, 1, 7, 0]) {
-    const yaw = bot.entity.yaw + turn * Math.PI / 4, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+    // Along the grid, the way tunnels run: a thrown item needs some width, and catches on corners.
+    const yaw = (Math.round(bot.entity.yaw / (Math.PI / 4)) + turn) * Math.PI / 4, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+    const free = (d, up) => [-0.2, 0.2].every(w => { const b = bot.blockAt(me.offset(dx * d - dz * w, up, dz * d + dx * w), false); return b && b.boundingBox === "empty"; });
     let room = 0;
     for (let d = 1; d <= 6; d++) {
-      const p = me.offset(dx * d, 0, dz * d), head = bot.blockAt(p.offset(0, 1.3, 0), false), feet = bot.blockAt(p.offset(0, 0.2, 0), false);
-      if (!head || head.boundingBox !== "empty" || (d <= 3 && feet && feet.boundingBox !== "empty")) break;
+      if (!free(d - 0.5, 1.3) || !free(d, 1.3) || (d <= 3 && !(free(d - 0.5, 0.2) && free(d, 0.2)))) break;
       room = d;
     }
-    if (!best || room > best.room) best = { yaw, room };
+    const x = next ? next.x + 0.5 - me.x : 0, z = next ? next.z + 0.5 - me.z : 0, l = Math.hypot(x, z);
+    const inTheWay = l > 1.5 && (dx * x + dz * z) / l > 0.6, worth = room >= 3 && !inTheWay ? room + 10 : room;
+    if (!best || worth > best.worth) best = { yaw, room, worth, inTheWay };
   }
   return best;
 }
@@ -158,13 +185,20 @@ function createHandling({ bot, speed, say }) {
 
     // Throw stacks away toward the most open side, all in one go: a thrown item can be picked up
     // again after two seconds. Returns { gone, why }: why is set when nothing was thrown.
-    async toss(items, check, pickups = () => 0) {
+    async toss(items, check, pickups = () => 0, next = null) {
       if (!items.length || !bot.entity) return { gone: 0 };
       const names = new Set(items.map(i => i.name)), have = () => countOf(bot, i => names.has(i.name));
       const before = have(), planned = items.reduce((n, i) => n + i.count, 0);
-      const { yaw, pitch } = bot.entity, side = openSide(bot);
+      const { yaw, pitch } = bot.entity, side = openSide(bot, next);
       if (side && side.room < 3) return { gone: 0, why: `no side is open far enough here (${side.room} blocks at most)` };
-      try { bot.clearControlStates?.(); await bot.look?.(side ? side.yaw : yaw + Math.PI, 0, true); } catch {}
+      const way = side ? side.yaw : yaw + Math.PI;
+      // The server has to know where the bot looks before the first stack flies. Looking where it
+      // already looks does nothing, even while the server is still told of a turn bit by bit, so
+      // glance aside first. Twice, because a teleport or push-back from the server undoes the first.
+      try {
+        bot.clearControlStates?.();
+        for (let i = 0; i < 2; i++) { await bot.look?.(way + 0.1, 0, true); await bot.look?.(way, 0, true); await speed.wait(bot, "verify", 120); }
+      } catch {}
       const picked = pickups();
       const round = async pause => {
         for (const i of items) {
@@ -183,15 +217,15 @@ function createHandling({ bot, speed, say }) {
         else if (!slowTosses) { slowTosses = true; speed.report?.(bot, "click-ignored", "thrown items came back"); }
       }
       try { await bot.look?.(yaw, pitch ?? 0, true); } catch {}
-      return { gone, why };
+      return { gone, why, side };
     },
 
     // Put single items of what the bot keeps anyway into empty slots, so junk can't get in.
-    async reserveSlots(classes, wanted, check) {
+    async reserveSlots(classes, wanted, check, coming = wanted) {
       if (Date.now() < fillRestUntil || fillRefusals >= 3) return 0;
       const slots = window().slots, foods = bot.registry?.foodsByName || {};
       const source = stacks(bot).filter(i => ["keep", "haul"].includes(classes.get(i.slot)) && !foods[i.name] && stackLimit(i) > 1 && i.count > 1 && !i.nbt && !i.customName)
-        .sort((a, b) => (wanted.has(b.name) - wanted.has(a.name)) || b.count - a.count)[0];
+        .sort((a, b) => (coming.has(b.name) - coming.has(a.name)) || (wanted.has(b.name) - wanted.has(a.name)) || b.count - a.count)[0];
       if (!source) return 0;
       const empty = []; for (let s = FIRST; s <= LAST; s++) if (!slots[s]) empty.push(s);
       const carried = new Set(stacks(bot).map(i => i.name));
@@ -223,4 +257,4 @@ function pickFood(bot, { lowHealth = false } = {}) {
     || list.filter(i => RISKY_FOOD.has(i.name)).sort((a, b) => worth(b) - worth(a))[0] || null;
 }
 
-module.exports = { FIRST, LAST, GEAR, BUILDING, ROCK, GOLDEN, RISKY_FOOD, stacks, freeSlots, countOf, isKeyItem, sortOut, isFull, describe, createHandling, pickFood, openSide };
+module.exports = { FIRST, LAST, GEAR, BUILDING, GOLDEN, RISKY_FOOD, onList, stacks, freeSlots, countOf, isKeyItem, sortOut, isFull, describe, createHandling, pickFood, openSide };

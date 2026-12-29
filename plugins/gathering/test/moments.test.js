@@ -7,8 +7,8 @@ const { loadPlugin, until } = require("./support/plugin");
 const T = { timeout: 90000 };
 const run = async (world, cfg, shared) => { const w = await createWorld(world), p = loadPlugin({ jobs: { 1: { homeCommand: "", ...cfg } }, running: { 1: true }, shared }); p.join(w.bot); return { w, p, end: async () => { await p.close(); w.close(); } }; };
 
-test("in a pocket with no open side nothing is thrown away", T, async () => {
-  const { w, p, end } = await run({ spawn: new Vec3(8, 55, 8), items: [[36, "iron_pickaxe"], [10, "granite", 64]], build: ({ set }) => { set(8, 55, 8, "air"); set(8, 56, 8, "air"); } }, { resources: ["diamond"], dropUnwanted: "always", explore: false });
+test("in a pocket that can't be opened nothing is thrown away", T, async () => {
+  const { w, p, end } = await run({ spawn: new Vec3(8, 55, 8), items: [[36, "iron_pickaxe"], [10, "granite", 64]], build: ({ set, fill }) => { fill([5, 53, 5], [11, 59, 11], "bedrock"); set(8, 55, 8, "air"); set(8, 56, 8, "air"); } }, { resources: ["diamond"], dropUnwanted: "always", explore: false });
   await until(() => p.logs.some(l => /no side is open/.test(l.text)), 15000, "the log line"); await new Promise(r => setTimeout(r, 6000));
   assert.equal(w.log.tossed, 0); assert.equal(p.logs.filter(l => /no side is open/.test(l.text)).length, 1); await end();
 });

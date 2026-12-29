@@ -81,15 +81,17 @@ async function waitClear(bot,p,name,report,packed){
 }
 // Which other bot holds a packed box this bot broke but didn't pick up (1.26.12): a filled box
 // of that colour with the same number of the same item in it. checked: how many bots were looked at.
+const carried=b=>[...(b.inventory?.items?.()||[]),...((b.currentWindow?.slots)||[]).filter(Boolean)];
+const boxCount=i=>SB.rawContents(i).reduce((s,{raw:x})=>s+(x.itemCount??x.count??0),0);
 function whoHas(bot,name,expect){
  const R=require('../storage/roster'),others=R.others(bot);
  if(!expect||!others.length)return {checked:others.length,holder:null};
  for(const o of others){
-  const b=o.bot,items=[...(b.inventory?.items?.()||[]),...((b.currentWindow?.slots)||[]).filter(Boolean)];
-  for(const i of items){
+  const b=o.bot;
+  for(const i of carried(b)){
    if(i?.name!==name||!filled(i))continue;
-   const raws=SB.rawContents(i).map(x=>x.raw),n=raws.reduce((s,x)=>s+(x.itemCount??x.count??0),0);
-   if(n!==expect.count)continue;
+   if(boxCount(i)!==expect.count)continue;
+   const raws=SB.rawContents(i).map(x=>x.raw);
    const names=raws.map(x=>b.registry?.items?.[x.itemId]?.name).filter(Boolean);
    if(expect.name&&names.length&&names.some(x=>x!==expect.name))continue;
    return {checked:others.length,holder:{id:o.id,name:o.name||b.username||`bot ${o.id}`,storageBot:R.isStorageBot(o.id)}};
@@ -97,9 +99,30 @@ function whoHas(bot,name,expect){
  }
  return {checked:others.length,holder:null};
 }
+// Ask the bot that has the box to go home and dump, as its job allows (Drop inventory plugin).
+function askHome(holder,what){
+ const home=globalThis.TorikBotShared?.homeDump;if(typeof home?.sendHome!=='function')return false;
+ try{const r=home.sendHome(holder.id);log('info',`${holder.name} picked up the packed ${what}; asked it to bring it to the dump chest${r?.message?`: ${r.message}`:''}`);return true;}
+ catch(e){log('warn',`${holder.name} picked up the packed ${what} and could not be sent to the dump chest: ${e.message}`);return false;}
+}
 // The last 20 packed boxes that weren't picked back up (settings key storage_missed_box_pickups).
+// Only a record: a bot is sent home (askHome) right after the pick-up, never because of an entry.
+function missedList(){try{const l=JSON.parse(getSetting(MISSED)||'[]');return Array.isArray(l)?l:[];}catch{return [];}}
+// 1.27.3: an entry goes away once the bot that had the box no longer carries it. It stays while
+// that bot is offline, and when no bot was seen with the box (that one may really be lost).
+function clearReturned(){
+ const list=missedList(),bots=require('../storage/roster').others(null);
+ const kept=list.filter(e=>{
+  if(!e?.holder)return true;
+  const o=bots.find(x=>x.name===e.holder||x.bot.username===e.holder);if(!o)return true;
+  const n=parseInt(e.contents,10);
+  return carried(o.bot).some(i=>i?.name===e.box&&filled(i)&&(!Number.isFinite(n)||boxCount(i)===n));
+ });
+ if(kept.length!==list.length)setSetting(MISSED,JSON.stringify(kept));
+ return list.length-kept.length;
+}
 function noteMissed(entry){
- let list=[];try{list=JSON.parse(getSetting(MISSED)||'[]');if(!Array.isArray(list))list=[];}catch{list=[];}
+ clearReturned();const list=missedList();
  list.push(entry);setSetting(MISSED,JSON.stringify(list.slice(-20)));
 }
 function findSpot(bot,exclude=[]){
@@ -196,6 +219,9 @@ async function breakAndCollect(bot,p,name,report=()=>{},{filled:wantFilled=false
   const n=near(),{checked,holder}=whoHas(bot,name,expect),inside=expect?.label?` (${expect.label})`:'';
   noteMissed({at:new Date().toISOString(),bot:bot.username||null,spot:key(p),box:name,contents:expect?.label||null,near:n,holder:holder?.name||null});
   if(holder?.storageBot){report({stage:`${holder.name} picked up the packed ${name}${inside}; it sorts it into storage`});return {collected:false,holder:holder.name};}
+  // 1.27.2: any other bot of ours is asked to bring it to the dump chest, where it gets sorted.
+  // Only when it can't be asked does the task still fail.
+  if(holder&&askHome(holder,`${name}${inside}`)){report({stage:`${holder.name} picked up the packed ${name}${inside}; it brings it to the dump chest`});return {collected:false,holder:holder.name,sentHome:true};}
   if(holder)throw Error(`Broke the ${what} ${name}${inside} at ${key(p)} but ${holder.name} picked it up; it stays with that bot until it is put in storage`);
   throw Error(`Broke the ${what} ${name}${inside} at ${key(p)} but could not pick it up${n.length?` (near it: ${n.join(', ')})`:''}${checked?'; none of the bots has it, so it may be lost':''}`);
  }
@@ -281,4 +307,4 @@ async function fromDump(bot,drop,report=()=>{}){
  }
  return {boxes,items,reason};
 }
-module.exports={otherBoxesNear,enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,_pickup:PICKUP};
+module.exports={clearReturned,otherBoxesNear,enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,_pickup:PICKUP};

@@ -19,8 +19,9 @@ function create(db) {
   )`);
   // is_bot = added automatically because it's one of TorikBot's own bots.
   if (!db.prepare("PRAGMA table_info(trusted_players)").all().some(c => c.name === "is_bot")) db.exec("ALTER TABLE trusted_players ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0");
-  let cache = null;
-  const load = () => (cache = new Set(db.prepare("SELECT name FROM trusted_players").all().map(r => r.name.toLowerCase())));
+  // Read again every 10 s: core puts names on the list too.
+  let cache = null, readAt = 0;
+  const load = () => { readAt = Date.now(); return (cache = new Set(db.prepare("SELECT name FROM trusted_players").all().map(r => r.name.toLowerCase()))); };
   load();
   function list() { return db.prepare("SELECT name, note, added_at, is_bot FROM trusted_players ORDER BY is_bot DESC, name COLLATE NOCASE").all().map(r => ({ ...r, bot: !!r.is_bot })); }
   // Put these bot usernames on the list, tagged as bots. Names that aren't valid Minecraft
@@ -35,7 +36,7 @@ function create(db) {
     if (n) load();
     return n;
   }
-  function isTrusted(name) { return !!name && cache.has(String(name).toLowerCase()); }
+  function isTrusted(name) { if (Math.abs(Date.now() - readAt) > 10000) load(); return !!name && cache.has(String(name).toLowerCase()); }
   function add(name, note) {
     name = String(name ?? "").trim();
     if (!NAME.test(name)) throw new Error("Enter a Minecraft username: 1 to 16 letters, numbers or underscores.");

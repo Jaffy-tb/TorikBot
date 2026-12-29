@@ -4,6 +4,7 @@ const { ask, sleep, pretty, createTurnstile } = require("./util");
 const catalog = require("./catalog");
 const settings = require("./settings");
 const { createJob } = require("./job");
+const { countOf } = require("./pack");
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 
@@ -35,6 +36,21 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   const inWorld = s => !!s.bot?.entity?.position && !!s.bot.registry;
   const changed = () => { try { ctx.bots.rolesChanged?.(); } catch {} };
 
+  // How many more of this item Storage would keep: it throws away what goes over the limit in its
+  // trash rules. null when there is no such rule, or when Storage isn't there: rules it left
+  // behind don't count. What gathering bots before this one already carry counts as well, so they
+  // don't all bring the same missing stack.
+  const totals = new Map();
+  function stockRoom(id, name) {
+    const api = others.storage(), keep = !api?.basic && typeof api?.totals === "function" ? store.trashLimit(name) : null;
+    if (keep === null) return null;
+    let t = totals.get(name);
+    if (!t || Date.now() - t.at > 60000) { const n = ask(() => api.totals(name)); if (!Number.isFinite(n)) return null; totals.set(name, t = { at: Date.now(), n }); }
+    let room = keep - t.n;
+    for (const s of stations.values()) { if (String(s.id) === String(id)) break; if (s.job && inWorld(s)) room -= countOf(s.bot, i => i.name === name); }
+    return room;
+  }
+
   // Starts and stops of one bot happen strictly one after the other.
   const inTurn = (s, fn) => { const p = s.busy.then(fn); s.busy = p.catch(() => {}); return p; };
   async function halt(s) { await s.closing; const j = s.job; if (!j) return false; await j.stop(); if (s.job === j) s.job = null; return true; }
@@ -42,7 +58,7 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   function launch(s, cfg, batch) {
     const id = s.id, say = s.say ||= sayer(id), log = logger(id), bot = s.bot;
     const job = createJob({
-      bot, id, cfg: { ...cfg }, db: ctx.db, store, chestList, others, lib, speed, goals: ctx.bot.goals, Movements, turnstile, combining,
+      bot, id, cfg: { ...cfg }, db: ctx.db, store, chestList, others, lib, speed, goals: ctx.bot.goals, Movements, turnstile, combining, stockRoom: name => stockRoom(id, name),
       memory: s.memory, batch, carried: s.carried, ownResources: batch ? ownResources(id) : [], say, log,
       relogin: reason => { if (!ask(() => ctx.bot.resetSession(bot, reason), false)) log("warn", "couldn't log in again: that connection is already gone"); },
       onDelivered: goal => settle(goal, { ok: true, got: goal.got, message: `brought home ${goal.got} ${pretty(goal.item)}` }),

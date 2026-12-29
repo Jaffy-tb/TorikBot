@@ -1,15 +1,16 @@
-// TorikBot's window on Windows (Electron's main process). backend.js runs TorikBot itself, bridge.js
+// TorikBot's window on Windows and Linux (Electron's main process). backend.js runs TorikBot itself, bridge.js
 // connects the window to it. Everything TorikBot saves is in %LOCALAPPDATA%\TorikBot, never in the
-// program folder.
+// program folder. What Linux does differently is in linux.js (packaging/linux/window).
 const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, screen, session, shell } = require("electron");
 const fs = require("node:fs"), path = require("node:path");
 const edition = require("./edition.json"), { name: NAME, appId, dataFolder, origin: ORIGIN } = edition;
 const backend = require("./backend"), { createBridge } = require("./bridge"), updating = require("./updates"), updateSource = require("./update-source");
 
-const ROOT = path.resolve(process.resourcesPath, "..", "..");
+const linux = process.platform === "linux" ? require("./linux") : null;
 const HOME = process.env.TORIKBOT_HOME || path.join(process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"), dataFolder);
-const SAVED = path.join(HOME, "window", "window.json"), ICON = path.join(ROOT, "torikbot.ico");
-const VERSION = (() => { try { return require(path.join(ROOT, "app", "package.json")).version; } catch { return "0.0.0"; } })();
+const PROGRAM = path.resolve(process.resourcesPath, "..", ".."), ROOT = linux ? HOME : PROGRAM;   // on Linux the program folder belongs to the system, so TorikBot runs from a copy
+const SAVED = path.join(HOME, "window", "window.json"), ICON = path.join(PROGRAM, linux ? "torikbot.png" : "torikbot.ico");
+const VERSION = (() => { try { return require(path.join(PROGRAM, "app", "package.json")).version; } catch { return "0.0.0"; } })();
 const CHECK_EVERY = 6 * 60 * 60 * 1000;
 const HIDDEN_FOR = 10 * 60 * 1000;   // a window hidden this long is closed for real, which frees its memory
 
@@ -30,7 +31,7 @@ function main() {
 
   // ---- the window
   function status() {
-    const text = { starting: ["Starting TorikBot", "", 1], restarting: ["Restarting TorikBot", detail, 1], failed: ["TorikBot could not start", `${detail}\nDetails are in ${path.join(HOME, "logs", "torikbot.log")}\nQuit TorikBot from its icon by the clock, then start it again.`, 0] }[state];
+    const text = { starting: ["Starting TorikBot", "", 1], restarting: ["Restarting TorikBot", detail, 1], failed: ["TorikBot could not start", `${detail}\nDetails are in ${path.join(HOME, "logs", "torikbot.log")}\n${linux ? "Quit TorikBot, then start it again." : "Quit TorikBot from its icon by the clock, then start it again."}`, 0] }[state];
     return { query: { title: text[0], text: text[1], busy: String(text[2]) } };
   }
   const show = () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } else open(); };
@@ -84,7 +85,7 @@ function main() {
   async function closing(w) {
     if (typeof saved.keepRunning !== "boolean") {
       const { response, checkboxChecked } = await dialog.showMessageBox(w, { type: "question", title: NAME, message: "Keep the bots running?",
-        detail: `${NAME} can go on in the background. Its icon by the clock opens it again or quits it.`, buttons: ["Keep running", `Quit ${NAME}`, "Cancel"], defaultId: 0, cancelId: 2, noLink: true, checkboxLabel: "Remember my answer", checkboxChecked: true });
+        detail: `${NAME} can go on in the background. ${linux ? linux.BACKGROUND : "Its icon by the clock opens it again or quits it."}`, buttons: ["Keep running", `Quit ${NAME}`, "Cancel"], defaultId: 0, cancelId: 2, noLink: true, checkboxLabel: "Remember my answer", checkboxChecked: true });
       if (response === 2) return;
       if (checkboxChecked) { save({ keepRunning: response === 0 }); menu(); }
       if (response === 1) return quit();
@@ -102,7 +103,7 @@ function main() {
       { label: "Keep running when the window closes", type: "checkbox", checked: saved.keepRunning !== false, click: i => save({ keepRunning: i.checked }) },
       { type: "separator" },
       updates?.state.latest ? { label: `Update to ${updates.state.latest}`, enabled: updates.state.step === "idle", click: () => update() } : { label: "Check for updates", enabled: updates?.state.step === "idle", click: () => checkNow() },
-      { label: "Install updates automatically", type: "checkbox", checked: !!saved.autoUpdate, click: i => automatic(i.checked) },
+      ...(linux ? [] : [{ label: "Install updates automatically", type: "checkbox", checked: isAutomatic(), click: i => automatic(i.checked) }]),
       { type: "separator" }, { label: `Quit ${NAME}`, click: () => quit() }]));
   }
   async function quit() {
@@ -115,28 +116,30 @@ function main() {
 
   // ---- updates (updates.js)
   const say = (message, detail = "") => { const o = { type: "info", title: NAME, message, detail, buttons: ["OK"], noLink: true }; return win?.isVisible() ? dialog.showMessageBox(win, o) : dialog.showMessageBox(o); };
+  const isAutomatic = () => !linux && updating.automatic(saved);   // Linux asks for a password, so never by itself there
   const automatic = on => { save({ autoUpdate: on }); menu(); if (on) idleUpdate(); };
   const update = async () => updates.page ? outside(updates.page) : updates.install({ hidden: !win?.isVisible() }).catch(e => say("The update could not be installed", `${e.message}. ${NAME} goes on as it was.`));
   async function checkNow() {
     await updates.look();
     if (updates.found) offer(true); else say(updates.state.error ? "Could not check for updates" : `${NAME} ${VERSION} is the newest version`, updates.state.error);
   }
-  // The pop-up: once for each version and start, when the window is in use.
+  // The pop-up: once for each version and start, when the window is in use. With automatic updates on it
+  // only comes for a version that could not be installed by itself.
   async function offer(asked = false) {
     const u = updates?.found;
-    if (!u || offering || quitting || updates.state.step !== "idle" || (!asked && (offered === u.version || saved.autoUpdate || !win?.isVisible()))) return;
+    if (!u || offering || quitting || updates.state.step !== "idle" || (!asked && (offered === u.version || (isAutomatic() && !updates.gaveUp) || !win?.isVisible()))) return;
     offering = true; offered = u.version;
     const o = { type: "info", title: NAME, message: `${NAME} ${u.version} is available`, detail: `${u.notes ? `${u.notes}\n\n` : ""}You have ${VERSION}. ${updates.page ? "Its page on the website opens, where you can download it." : "The bots leave the server for a minute or two and come back after the update."} Your data stays.`,
-      buttons: [updates.page ? "Open the website" : "Update", "Later"], defaultId: 0, cancelId: 1, noLink: true, checkboxLabel: "Install updates automatically from now on", checkboxChecked: !!saved.autoUpdate };
+      buttons: [updates.page ? "Open the website" : "Update", "Later"], defaultId: 0, cancelId: 1, noLink: true, ...(linux ? {} : { checkboxLabel: "Install updates automatically from now on", checkboxChecked: isAutomatic() }) };
     const { response, checkboxChecked } = await (win?.isVisible() ? dialog.showMessageBox(win, o) : dialog.showMessageBox(o)).finally(() => { offering = false; });
-    if (checkboxChecked !== !!saved.autoUpdate) { save({ autoUpdate: checkboxChecked }); menu(); }
+    if (!linux && checkboxChecked !== isAutomatic()) { save({ autoUpdate: checkboxChecked }); menu(); }
     if (response === 0) update();
   }
   // Automatic: not while someone is using the window.
-  function idleUpdate() { if (saved.autoUpdate && !quitting && !offering && updates?.mayInstall && !win?.isFocused()) updates.install({ hidden: !win?.isVisible() }).catch(() => {}); }
+  function idleUpdate() { if (isAutomatic() && !quitting && !offering && updates?.mayInstall && !win?.isFocused()) updates.install({ hidden: !win?.isVisible() }).catch(() => {}); }
   function startUpdates() {
     let shown = "";
-    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, onChange(s) {
+    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, ...(linux ? { system: linux.updates(edition), onInstalled: () => { openAgain = true; quit(); } } : {}), onChange(s) {
       const now = `${s.step} ${s.latest}`; if (now !== shown) { shown = now; menu(); }
       if (win && !win.isDestroyed()) win.setProgressBar(s.step === "downloading" ? s.percent / 100 : -1);
     } });
@@ -144,7 +147,7 @@ function main() {
     if (last === "installed") tray?.displayBalloon?.({ title: NAME, content: `Updated to ${VERSION}.`, iconType: "info" });
     const check = async () => { await updates.look(); offer(); idleUpdate(); };
     setTimeout(check, 60000 + Math.random() * 60000); setInterval(check, CHECK_EVERY); setInterval(idleUpdate, 60000);
-    const answer = () => Response.json({ ...updates.state, automatic: !!saved.autoUpdate, failed: last === "failed" });
+    const answer = () => Response.json({ ...updates.state, automatic: linux ? null : isAutomatic(), failed: last === "failed" });
     bridge.answer("/window/updates", async request => {
       if (request.method === "POST") {
         const { automatic: on, action } = await request.json().catch(() => ({}));
@@ -161,7 +164,8 @@ function main() {
   app.on("window-all-closed", () => {});
   app.on("before-quit", e => { if (!quitting) { e.preventDefault(); quit(); } });
   process.on("uncaughtException", e => { try { fs.appendFileSync(path.join(HOME, "logs", "window.log"), `${new Date().toISOString()} ${e.stack}\n`); } catch {} });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (linux && !await linux.start({ app, dialog, shell, program: PROGRAM, home: HOME, name: NAME })) return app.exit(0);
     const s = session.defaultSession;
     Menu.setApplicationMenu(null);
     s.setSpellCheckerEnabled(false);

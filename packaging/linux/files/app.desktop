@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=@TITLE@
+Comment=Minecraft bots with a dashboard
+Exec=/usr/bin/@NAME@
+Icon=@NAME@
+Terminal=false
+StartupWMClass=@NAME@
+Categories=Game;
+Keywords=minecraft;bot;
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit @TITLE@
+Exec=/usr/bin/@NAME@ --quit

@@ -37,6 +37,24 @@ test("names, places, addresses and logins are removed", () => {
   };
   for (const [from, to] of Object.entries(cases)) assert.equal(clean.text(from), to);
 });
+test("storage's chest errors leave without the chest's place, the bot's place or the lowest height", () => {
+  const far = "Bring-To at -3141592,70,2718281 is too far away to load (the bot is at -3141592,71,2718281)", sent = "Bring-To at <pos> is too far away to load (the bot is at <pos>)";
+  const cases = {
+    [far]: sent,
+    [`${far}; last walk: No path to the goal!`]: `${sent}; last walk: No path to the goal!`,
+    [`${far}; last walk: Bot descended below Y 12`]: `${sent}; last walk: Bot descended below Y <n>`,
+    "dumpchest at 12,64,-7 is too far away to load (the bot is at 0,-12,9)": "dumpchest at <pos> is too far away to load (the bot is at <pos>)",
+    "Bot not grounded on loaded terrain at Y >= -12; check": "Bot not grounded on loaded terrain at Y >= <n>; check",
+    "Cannot access Stone (#7, storage, -3141592,70,2718281): Pathfinder ended outside goal; the bot ended at -3141592,71,2718281 (in the spot -3141592,71,2718281)":
+      "Cannot access Stone (#7, storage, <pos>): Pathfinder ended outside goal; the bot ended at <pos> (in the spot <pos>)"
+  };
+  for (const [from, to] of Object.entries(cases)) {
+    assert.equal(clean.text(from), to);
+    // As it really leaves: a failed task, through the reporter.
+    const [r] = make().preview([entry(`Task #5 failed: ${from} (scan_chest)`, { error: from })]);
+    assert.equal(r.message, to); assert.ok(!/3141|2718/.test(JSON.stringify(r)));
+  }
+});
 test("useful text survives", () => {
   for (const s of ["not enough in storage: missing 9 Diamond", "core 1.0.0-rc.97 raw_iron x64", "Cannot read properties of undefined (reading 'slots')", "timed out at 12:30:45", "bot.players.get is not a function", "Cannot find module 'socket.io'", "index.js failed", "server-address.js: bad", "ctx.db.prepare(...) failed", "0/1 Drop-Off chests", "used /home then /rtp", "GET /api/settings/reports 500", "e.g. raw_iron", "order #2349 failed"]) assert.equal(clean.text(s), s);
 });
@@ -167,4 +185,20 @@ test("notes from a failed start and a killed run are sent by the next run", asyn
 test(".env wins over the switch, and a no clears what was waiting", () => {
   const on = make({ env: { TORIKBOT_REPORTS: "on" } }); assert.equal(on.status().enabled, true); assert.throws(() => on.setEnabled(false), /\.env/);
   const r = make(); r.setEnabled(true); r.onEntry(entry("boom")); assert.equal(r.status().waiting, 1); r.setEnabled(false); assert.equal(r.status().waiting, 0); assert.equal(r.status().asked, true);
+});
+test("a dropped connection and a console word kept out of the chat are not reported", () => {
+  const seen = m => make().preview([entry(m)]).length;
+  assert.equal(seen("Task #5 failed: Sorting stopped after 0/1 Drop-Off chests; Bot disconnected (sort_dropoffs)"), 0);
+  assert.equal(seen("Task #5 failed: Bot disconnected during batch (sort_dropoffs)"), 0);
+  assert.equal(seen('[Digger_99] Chat guard: refused plain chat that starts like the TorikBot console command "status" (meant for the console, not the game chat)'), 0);
+  assert.equal(seen("[Digger_99] Chat guard: refused coordinates in public chat; not sent"), 1, "coordinates are still reported");
+  assert.equal(seen("Task #5 failed: Sorting stopped after 0/1 Drop-Off chests; the bot lost 64 and the chest gained 0 (sort_dropoffs)"), 1);
+});
+test("killed while running is reported at the next start, killed during an asked-for stop is not", () => {
+  const crashes = r => [...r._entries.values()].filter(e => /without shutting down/.test(e.message)).length;
+  // make() without stop() stands for a process that was killed.
+  const killed = tmp(); let r = make({ dataDir: killed }); r.setEnabled(true); r.start();
+  r = make({ dataDir: killed }); r.start(); assert.equal(crashes(r), 1); r.stop();
+  const asked = tmp(); r = make({ dataDir: asked }); r.setEnabled(true); r.start(); r.stopAsked();
+  r = make({ dataDir: asked }); r.start(); assert.equal(crashes(r), 0); r.stop();
 });

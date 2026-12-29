@@ -43,8 +43,9 @@
     { name: "healSeconds", kind: "number", label: "Longest wait at home to heal (seconds)" },
     { name: "afterHome", kind: "choice", label: "After a trip home", options: { start: "Go to the work place again", last: "Back to where it worked last" } },
     { name: "keepItems", kind: "list", area: true, label: "Also keep these items" },
+    { name: "junkItems", kind: "list", area: true, label: "Junk: thrown away at the mine, never taken home (* stands for any text; what the bot is told to gather is never junk)" },
     { name: "whenFull", kind: "choice", label: "When the inventory is full", options: { home: "Take it home", keep: "Mine on" } },
-    { name: "dropUnwanted", kind: "choice", label: "Throw unwanted items away", options: { off: "Never", full: "When nearly full", always: "Right away" } }
+    { name: "dropUnwanted", kind: "choice", label: "Throw junk away", options: { off: "Never", full: "When nearly full", always: "Right away" } }
   ];
   const settings = FORM.filter(r => r.name);
   const WIDE = "grid-column:1/-1";

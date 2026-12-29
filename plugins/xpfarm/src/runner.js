@@ -250,7 +250,10 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
 
   let lastFood = 0;
   // Mob drops (src/drops.js): what the bot brought along isn't one, nor is a piece of a kit order.
-  const track = dropsLib.tracker(() => bot.registry);
+  // 1.5.6: the bot's own tracker, kept from stint to stint; each stint begins as a new arrival. Its first
+  // look counts at most a stack of an item as the bot's own, or Auto eat's food to carry if that is more.
+  const ownCap = () => { let n = 0; try { n = Number(shared().autoeat?.config?.()?.carry) || 0; } catch {} return Math.max(dropsLib.OWN_CAP, n); };
+  const track = dropsLib.trackerFor(bot, () => bot.registry, ownCap); track.away();
   const mine = { get own() { return track.own(); }, making: it => { try { return !!shared().jobs?.kits?.making?.(id, it); } catch { return true; } } };
   // Drops /sell hand won't take (1.5.0): they don't start a round of their own for 30 minutes,
   // only a nearly full inventory does, so the bot isn't walking home for every stack of bones.
@@ -314,7 +317,7 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
   // 1.3.7: a bot that stands at the grinder and gets no XP (a bot sat at level 9 for 27 min
   // after the server dropped every bot, while two bots waited their turn) steps off and back
   // after 5 min, and after 10 min ends a borrowed turn (farmTo) so the next bot gets the spot.
-  let gainAt = 0, lastPts = null, nudged = false, hitsAt0 = null;
+  let gainAt = 0, lastPts = null, nudged = false, hitsAt0 = null, stale = {};   // stale: a window nobody uses (1.5.5)
   const xpPts = () => bot.experience ? (bot.experience.level || 0) * 100000 + (bot.experience.points || 0) + (bot.experience.progress || 0) : null;
   async function loop() {
     while (active) {
@@ -366,6 +369,18 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
             catch (e) { if (!active) break; log("warn", `XP farm: getting food failed: ${e.message}`); }
             continue;
           } }
+        // 1.5.5: a chest window the server opened late (it answered a click after the bot
+        // had moved on) stays open, and Kill Aura waits while a window is open: the anvil bot
+        // stood at the grinder 40 min without a hit (2026-12-28). Nothing in this loop keeps a
+        // window open from one round to the next, so one still open after 20 s is left over.
+        if (bot.currentWindow) {
+          if (stale.window !== bot.currentWindow) stale = { window: bot.currentWindow, at: now() };
+          else if (now() - stale.at >= 20000) {
+            log("warn", `XP farm: closing a ${String(bot.currentWindow.type || "chest").replace(/^minecraft:/, "")} window nobody is using (the server opened it late; Kill Aura waits while one is open)`);
+            try { bot.closeWindow(bot.currentWindow); } catch {}
+            stale = {}; await nap(300); continue;
+          }
+        } else if (stale.window) stale = {};
         aura(true);
         if (grinder) track.at(bot.inventory.items());
         if (grinder && (trashWanted || trashLib.due(bot, c, mine, { unsold: unsoldNow() }))) {   // mob drops into /trash

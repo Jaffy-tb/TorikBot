@@ -341,9 +341,18 @@ async function unpackTask({ name, count, plain = true, boxes: only = null }, tas
 // counts are right straight away. Returns { chest, removed: {name: n}, added: {name: n} }.
 // A chest named in an unresolved storage transfer is only marked for a rescan.
 function reportContents(chestId, items, { by = 'plugin', registry: reg = null } = {}) {
+  if (!Array.isArray(items)) throw Error('items must be the open window\'s container items');
+  // One transaction.
+  return recordChest(chestId, by, chest => require('../storage/inventory-index').replaceChestContents(chest.id,
+    items.filter(i => i && i.name && i.count > 0 && Number.isInteger(i.slot) && i.slot >= 0 && i.slot < 54)));
+}
+// The same from finished index rows instead of a window (1.28.0).
+function reportRows(chestId, rows, boxes = [], { by = 'plugin' } = {}) {
+  return recordChest(chestId, by, chest => require('../storage/inventory-index').writeRows(chest.id, rows, boxes));
+}
+function recordChest(chestId, by, write) {
   const chest = registry.list().find(c => c.id === Number(chestId));
   if (!chest) throw Error(`Chest #${chestId} is not registered`);
-  if (!Array.isArray(items)) throw Error('items must be the open window\'s container items');
   // 1.27.0: remembered for sorting recovery, also when the chest is in an unfinished transfer.
   require('../storage/others').note(chest.id, by);
   // Any storage bot's unresolved transfer (1.24.0: each bot has its own journal).
@@ -351,12 +360,11 @@ function reportContents(chestId, items, { by = 'plugin', registry: reg = null } 
     let j = {}; try { j = JSON.parse(h.value); } catch {}
     if ([j.source, j.destination, ...(j.affected || [])].includes(chest.id)) { T().invalidate(chest); log('warn', `${by}: ${label(chest)} is part of an unresolved transfer; marked for a rescan instead`); return { chest: chest.id, removed: {}, added: {}, rescan: true }; }
   }
-  const before = new Map();
-  for (const r of db.prepare('SELECT item_name,count FROM chest_contents WHERE chest_id=?').all(chest.id)) before.set(r.item_name, (before.get(r.item_name) || 0) + r.count);
-  const clean = items.filter(i => i && i.name && i.count > 0 && Number.isInteger(i.slot) && i.slot >= 0 && i.slot < 54);
-  require('../storage/inventory-index').replaceChestContents(chest.id, clean);   // one transaction
+  const counts = () => { const m = new Map(); for (const r of db.prepare('SELECT item_name,count FROM chest_contents WHERE chest_id=?').all(chest.id)) m.set(r.item_name, (m.get(r.item_name) || 0) + r.count); return m; };
+  const before = counts();
+  write(chest);
   registry.updateScan(chest.id);
-  const after = new Map(); for (const i of clean) after.set(i.name, (after.get(i.name) || 0) + i.count);
+  const after = counts();
   const removed = {}, added = {};
   for (const n of new Set([...before.keys(), ...after.keys()])) { const d = (after.get(n) || 0) - (before.get(n) || 0); if (d < 0) removed[n] = -d; else if (d > 0) added[n] = d; }
   const text = o => Object.entries(o).map(([n, c]) => `${c} ${n}`).join(', ');
@@ -377,7 +385,7 @@ async function prepare(bot) { ensureStorageBot(bot); await require('../automatio
 async function selectSafeHand(bot) { return require('../bot/safe-hand').select(bot); }
 function hasCargo(bot) { try { return require('../automation/self-sort').hasCargo(bot); } catch { return false; } }
 
-const api = { version: 3, customKeys: !!customItems(), reportContents, plainItem, stock, totals, sources, boxedSources, take, unpack, unpackTask, bringToChests, dropoffChest, withdraw, depositToDropoff, returnInventory, deliver,
+const api = { version: 3, customKeys: !!customItems(), reportContents, reportRows, writeRows: (...a) => require('../storage/inventory-index').writeRows(...a), indexChanged: () => require('../storage/inventory-index').changed(), plainItem, stock, totals, sources, boxedSources, take, unpack, unpackTask, bringToChests, dropoffChest, withdraw, depositToDropoff, returnInventory, deliver,
   clicks, prepare, selectSafeHand, hasCargo, hasHold: () => !!hold(), storageBot: () => conn.getBot() };
 
 function install() {
