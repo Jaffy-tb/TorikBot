@@ -1,11 +1,9 @@
 // Which tool for which block, and which tools a job needs.
-const { stacks } = require("./pack");
+const { stacks, rank } = require("./pack");
 const { isLog, isOre } = require("./catalog");
 const { ask } = require("./util");
 
 const KIND = /_(pickaxe|axe|shovel|hoe)$/;
-const ORDER = ["netherite", "diamond", "iron", "stone", "copper", "golden", "wooden"];
-const rank = name => { const n = ORDER.findIndex(m => name.startsWith(m)); return n < 0 ? 99 : n; };
 
 function createTools({ bot, enchants }) {
   const listOf = item => enchants?.of ? ask(() => enchants.of(bot, item), []) : ask(() => (Array.isArray(item.enchants) ? item.enchants : []), []);
@@ -42,6 +40,11 @@ function createTools({ bot, enchants }) {
       if (blocks.some(b => isLog(b.name))) out.push({ kind: "axe", fits: () => true });
       if (!out.some(n => n.kind === "shovel") && blocks.some(b => /shovel/.test(b.material || ""))) out.push({ kind: "shovel", fits: () => true });
       return out;
+    },
+    // The simplest tool that would do for this block, for people to read: "stone pickaxe".
+    simplest(block) {
+      const names = Object.keys(block.harvestTools || {}).map(t => bot.registry.items[t]?.name).filter(Boolean), grade = n => { const i = ["wooden_", "stone_", "iron_", "diamond_", "netherite_"].findIndex(g => n.startsWith(g)); return i < 0 ? 9 : i; };
+      return (names.sort((a, b) => grade(a) - grade(b))[0] || "tool").replace(/_/g, " ");
     },
     // Can the bot get anything at all out of these blocks with what it carries?
     canWork(target) { return target.blocks.some(n => { const b = bot.registry.blocksByName[n]; return b && (!b.harvestTools || stacks(bot).some(i => b.harvestTools[i.type])); }); },

@@ -15,10 +15,12 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   const combining = { id: null };
   const shared = () => globalThis.TorikBotShared || {};
   // Other plugins are looked up when needed: they load in any order and may be switched off.
-  const others = {
+  // For one bot: a bot of a storage of its own (core rc.121) finds that one, and no crafting, anvil or kits of the main base.
+  const lookup = shared => ({
     combat: () => shared().combat, controller: () => shared().controller, autoeat: () => shared().autoeat, homeDump: () => shared().homeDump,
     storage: () => shared().storage, anvil: () => shared().anvil, kits: () => shared().jobs?.kits
-  };
+  });
+  const others = lookup(shared), mine = id => lookup(() => shared().storages?.shared(id) || shared());
   const station = id => {
     const key = String(id);
     if (!stations.has(key)) stations.set(key, { id, bot: null, job: null, batch: null, paused: false, orphanChecks: 0, carried: new Set(), memory: {}, busy: Promise.resolve() });
@@ -42,6 +44,8 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   // don't all bring the same missing stack.
   const totals = new Map();
   function stockRoom(id, name) {
+    if (station(id).batch?.keep) return null;   // it isn't for storage
+    if (shared().storages?.idOf(id) != null) return null;   // that storage keeps its own rules
     const api = others.storage(), keep = !api?.basic && typeof api?.totals === "function" ? store.trashLimit(name) : null;
     if (keep === null) return null;
     let t = totals.get(name);
@@ -58,7 +62,7 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   function launch(s, cfg, batch) {
     const id = s.id, say = s.say ||= sayer(id), log = logger(id), bot = s.bot;
     const job = createJob({
-      bot, id, cfg: { ...cfg }, db: ctx.db, store, chestList, others, lib, speed, goals: ctx.bot.goals, Movements, turnstile, combining, stockRoom: name => stockRoom(id, name),
+      bot, id, cfg: { ...cfg }, db: ctx.db, store, chestList: role => chestList(role, id), others: mine(id), lib, speed, goals: ctx.bot.goals, Movements, turnstile, combining, stockRoom: name => stockRoom(id, name),
       memory: s.memory, batch, carried: s.carried, ownResources: batch ? ownResources(id) : [], say, log,
       relogin: reason => { if (!ask(() => ctx.bot.resetSession(bot, reason), false)) log("warn", "couldn't log in again: that connection is already gone"); },
       onDelivered: goal => settle(goal, { ok: true, got: goal.got, message: `brought home ${goal.got} ${pretty(goal.item)}` }),
@@ -104,13 +108,16 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
     s.waitingCollects?.splice(0).forEach(again => again());
   }
   function joinable(s) { return !!s.batch && !s.batch.closed && !s.batch.finishing; }
-  function collect(id, { item, count, reason = "a request", where = "rtp", timeoutMs = 3600000 } = {}) {
+  // keep: the bot keeps what it gathered and the caller takes it from there; nothing is brought home.
+  // there: the bot stands at a fresh place already, so it starts without a teleport.
+  // hold: what it carries now belongs to that caller, so it isn't thrown away as junk.
+  function collect(id, { item, count, reason = "a request", where = "rtp", timeoutMs = 3600000, keep = false, there = false, hold = false } = {}) {
     const s = station(id);
     item = String(item || "").replace(/^minecraft:/, ""); count = Math.max(1, Math.floor(Number(count) || 1));
     if (closed) return Promise.resolve({ ok: false, got: 0, message: "TorikBot is shutting down" });
     if (!inWorld(s)) return Promise.resolve({ ok: false, got: 0, message: "that bot is offline right now" });
     if (!catalog.canGather(s.bot.registry, item) && !catalog.resolve(s.bot.registry, [item]).blocks.length) return Promise.resolve({ ok: false, got: 0, message: `${pretty(item)} can't be gathered: nothing drops it` });
-    if (s.batch && !joinable(s)) return new Promise(done => { (s.waitingCollects ||= []).push(() => done(collect(id, { item, count, reason, where, timeoutMs }))); });
+    if (s.batch && (!joinable(s) || !!s.batch.keep !== !!keep)) return new Promise(done => { (s.waitingCollects ||= []).push(() => done(collect(id, { item, count, reason, where, timeoutMs, keep, there, hold }))); });
     return new Promise(done => {
       const deadline = Date.now() + timeoutMs;
       if (s.batch) {
@@ -121,11 +128,13 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
         s.say?.(`added ${count} ${pretty(item)} to what it's gathering (${reason})`, "info");
         return;
       }
-      const batch = s.batch = { goals: [{ item, count, got: 0, brought: 0, done: false, callers: [done] }], deadline, timeoutMs, finishing: false };
+      const batch = s.batch = { keep, there, goals: [{ item, count, got: 0, brought: 0, done: false, callers: [done] }], deadline, timeoutMs, finishing: false };
       const own = store.config(id);
       const cfg = { ...own, resources: [item], where: where === "job" && own.where !== "here" && (own.where !== "location" || own.location) ? own.where : "rtp",
-        quantity: 0, homeAfter: 0, biomes: [], rtpIfNoneMinutes: 0, dropUnwanted: "always", whenFull: "home", afterHome: "start" };
+        ...(where === "here" ? { where: "here", rtpCommand: "" } : {}), quantity: 0, homeAfter: 0, biomes: [], rtpIfNoneMinutes: 0, dropUnwanted: "always", whenFull: "home", afterHome: "start" };
       delete cfg.protect; delete cfg.dumpBeforeSwitch;
+      if (hold) cfg.keepItems = [...new Set([...(cfg.keepItems || []), ...s.bot.inventory.items().map(i => i.name).filter(n => n !== item)])];
+      if (keep) { cfg.homeCommand = ""; cfg.homePosition = null; }
       s.say ||= sayer(id); s.say(`${reason}: gathering ${count} ${pretty(item)}`, "info");
       inTurn(s, async () => { await halt(s); if (!batch.closed && inWorld(s)) launch(s, cfg, batch); else closeBatch(s, batch, { ok: false, message: "the bot left the server" }); })
         .catch(e => closeBatch(s, batch, { ok: false, message: e.message }));
@@ -226,6 +235,8 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
     return out;
   }
   const words = settings.defaults();
+  // What Combat does by itself while a bot gathers, in its own words: the owner starts that from here.
+  const safetyNotes = id => { const n = ask(() => shared().combat?.gatheringNotes?.(id), null); return Array.isArray(n) ? n.filter(t => typeof t === "string" && t).slice(0, 8) : []; };
   function view() {
     return {
       defaults: words, aliases: catalog.SHORT_NAMES,
@@ -236,6 +247,7 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
           id: b.id, name: b.name, storageBot: !!b.storageBot, status: b.state?.status || "offline", running: store.isOn(b.id), config: cfg,
           resolved: t ? { blocks: t.blocks, unknown: t.unknown } : null, job: s.job ? s.job.view() : null,
           request: batch ? { item: batch.goals[0].item, count: batch.goals[0].count, goals: batch.goals.map(g => ({ item: g.item, count: g.count, got: g.got, done: !!g.done })) } : null,
+          safety: safetyNotes(b.id),
           paused: s.paused, homeLanding: store.landing(b.id), pickaxes: slow ? slow.pickaxes : null, xpLevel: here ? s.bot.experience?.level ?? null : null, fortuneCombine: slow ? slow.combine : null
         };
       })

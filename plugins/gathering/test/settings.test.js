@@ -9,7 +9,7 @@ test("defaults are the documented ones", () => {
   assert.deepEqual(rest, {
     resources: [], where: "here", location: null, rtpCommand: "/rtp", teleportWaitSeconds: 10, quantity: 0, searchRadius: 64, mineMode: "xray", onlyExposed: false, explore: true,
     branchY: null, minY: null, maxY: null, healthThreshold: 8, emergencyCommand: "", healthyAt: 16, regainSeconds: 45, eatAt: 14, homeMethod: "command", homeCommand: "/home", homePosition: null,
-    chestRadius: 8, dumpChests: [], foodChests: [], foodToCarry: 32, keepBlocks: 64, keepItems: ["totem_of_undying"], dropUnwanted: "full", whenFull: "home", noGhostBlocks: true, avoidDanger: true,
+    chestRadius: 8, dumpChests: [], foodChests: [], foodToCarry: 32, keepBlocks: 64, keepItems: ["totem_of_undying"], onlyWanted: true, dropUnwanted: "full", whenFull: "home", noGhostBlocks: true, avoidDanger: true,
     healSeconds: 120, afterHome: "start", biomes: [], rtpIfNoneMinutes: 0, homeAfter: 0, fortuneCombine: true, fortuneMinLevel: 0, fortuneMaxLevel: 15, fortuneCombinesPerTrip: 4
   });
 });
@@ -62,4 +62,12 @@ test("the store keeps extra keys, survives damaged JSON and sees outside changes
   Object.defineProperty(db, "settingsVersion", { value: 1, writable: true });
   store.config(1); put("gathering_jobs", JSON.stringify({ 1: { quantity: 9 } }));
   clock += 100; assert.equal(store.config(1).quantity, 0); db.settingsVersion = 2; assert.equal(store.config(1).quantity, 9);
+});
+test("an old hidden limit on the haul is cleared once; one set later stays", async () => {
+  const { loadPlugin } = require("./support/plugin");
+  const p = loadPlugin({ oldSettings: true, jobs: { 1: { resources: ["diamond"], homeAfter: 256 }, 2: { resources: ["coal"] } } });
+  assert.equal(p.stored("gathering_jobs")[1].homeAfter, 0); assert.deepEqual(p.stored("gathering_jobs")[2], { resources: ["coal"] });
+  assert.ok(p.logs.some(l => /switched off for 1 bot:/.test(l.text)));
+  await p.call("PUT", "/gathering/1/config", { homeAfter: 500 }); await p.plugin.shutdown(); p.plugin.init(p.ctx);
+  assert.equal(p.stored("gathering_jobs")[1].homeAfter, 500); await p.close();
 });

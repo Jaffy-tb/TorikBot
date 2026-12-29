@@ -5,11 +5,12 @@
 // away the ore is.
 const { Vec3 } = require("vec3");
 const { Interrupt, keyOf } = require("./util");
-const { HEADINGS, LOOSE } = require("./terrain");
+const { HEADINGS } = require("./terrain");
 
 const STUCK_AFTER = 10;      // steps without getting any nearer
+// tooHard: a block that needs a better tool than the bot has, to go round.
 // mayDrop: whether shafts straight down are fine (they are quicker, but there is no walking back up).
-function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, pileCost = () => 0, mayDrop = () => false }) {
+function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, pileCost = () => 0, mayDrop = () => false, tooHard = () => false }) {
   const footing = () => { const p = bot.entity.position; return new Vec3(Math.floor(p.x), Math.floor(p.y + 0.2), Math.floor(p.z)); };
 
   // What moving from `from` to `to` takes, or null when it isn't possible or safe.
@@ -27,7 +28,10 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
       if (terrain.isOpen(b)) { if (terrain.harmful(b)) return no(b.name), null; continue; }
       if (!terrain.safeToOpen(b)) return no(terrain.mayBreak(b) ? `water or lava behind ${b.name}` : `${b.name} can't be dug`), null;
       if (!legs.mayEdit(c)) return no("not allowed to dig"), null;
-      open.push(c); effort += LOOSE.test(terrain.at(c.offset(0, 1, 0))?.name || "") ? 3 : 1;
+      if (tooHard(b)) return no(`no tool for ${b.name}`), null;
+      const loose = terrain.isLoose(terrain.at(c.offset(0, 1, 0)));
+      if (loose && c.x === from.x && c.z === from.z) return no("loose blocks overhead"), null;
+      open.push(c); effort += loose ? 3 : 1;
     }
     return { to, open, effort };
   }
@@ -35,8 +39,8 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
   // Straight down: only the block the bot stands on goes, onto solid ground right below it.
   function surveyDown(from) {
     const to = from.offset(0, -1, 0), b = terrain.at(to), floor = terrain.at(from.offset(0, -2, 0));
-    if (!terrain.isSolid(b) || !terrain.isSolid(floor) || LOOSE.test(floor.name) || legs.forbidden(to)) return null;
-    return terrain.safeToOpen(b) && legs.mayEdit(to) ? { to, open: [to], effort: 1, down: true } : null;
+    if (!terrain.isSolid(b) || !terrain.isSolid(floor) || terrain.isLoose(floor) || legs.forbidden(to)) return null;
+    return terrain.safeToOpen(b) && legs.mayEdit(to) && !tooHard(b) ? { to, open: [to], effort: 1, down: true } : null;
   }
   // The bot is wider than a gap it only half stands over, so it goes to the middle first.
   async function sink(from) {
@@ -45,12 +49,27 @@ function createBurrow({ bot, run, legs, digger, terrain, goals, log = () => {}, 
     return footing().y < from.y;
   }
 
+  // Has everything above this gap come down? False when the gap was filled again. What still hangs
+  // there after a while without moving won't come (some servers don't let blocks fall).
+  async function settled(cell) {
+    const open = () => terrain.isOpen(terrain.at(cell)), end = Date.now() + 2500;
+    for (let quiet = 0, hung = 0; quiet < 4 && hung < 20 && Date.now() < end;) {
+      await run.pause(60);
+      if (!open()) return false;
+      if (terrain.falling(cell)) quiet = hung = 0;
+      else if (terrain.isLoose(terrain.at(cell.offset(0, 1, 0)))) { quiet = 0; hung++; }
+      else quiet++;
+    }
+    return open();
+  }
   async function clear(cell) {
     // Sand and gravel can keep falling into the gap.
+    let loose = false;
     for (let i = 0; i < 12; i++) {
       const b = terrain.at(cell);
       if (!b) return false;
-      if (terrain.isOpen(b)) { if (!LOOSE.test(terrain.at(cell.offset(0, 1, 0))?.name || "")) return true; await run.pause(350); if (terrain.isOpen(terrain.at(cell))) return true; continue; }
+      loose ||= terrain.isLoose(terrain.at(cell.offset(0, 1, 0)));
+      if (terrain.isOpen(b)) { if (!loose || await settled(cell)) return true; continue; }
       const r = await digger.breakAt(cell);
       if (r === "notool") throw Object.assign(new Error("no tool for the rock in the way"), { needsTool: b });
       if (r === "far" || (r === "failed" && i >= 3)) return false;

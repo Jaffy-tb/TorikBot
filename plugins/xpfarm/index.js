@@ -136,6 +136,7 @@ module.exports = {
       if (!b) throw fail(404, "No such bot");
       if (on) {
         if (id === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't XP farm while it handles storage. Use another bot.");
+        ctx.bots.mainStorageOnly?.(id);
         const other = s.otherJob(id);
         if (other) throw fail(409, /[.]$/.test(other) ? other : `That bot is busy with ${other}. Stop ${other} on it first.`);
         const why = store.missing(s.config(id));

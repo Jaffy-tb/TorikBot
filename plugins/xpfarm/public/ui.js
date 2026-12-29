@@ -89,7 +89,7 @@
         <label style="grid-column:1/-1">And always these items (item ids, comma-separated)<input name="trashItems" placeholder="rotten_flesh"></label>
         <label class="inline" style="grid-column:1/-1"><input name="sellHand" type="checkbox"> If the trash doesn't work: hold each drop and sell it with</label>
         <label>Sell command<input name="sellHandCommand" maxlength="100" placeholder="/sell hand"></label>
-        <label class="inline" style="grid-column:1/-1"><input name="storeFallback" type="checkbox"> If selling doesn't work either: take them home to the storage network (dumpchest), then come back</label>
+        <label class="inline" style="grid-column:1/-1"><input name="storeFallback" type="checkbox"> If selling doesn't work either: put the mob drops into storage (dumpchest). Off: they stay with the bot and you get a message when its inventory is full</label>
         <p class="muted" style="grid-column:1/-1;margin:0">What the bot brought along stays: its sword, armor and food, pieces of a kit order, diamond and netherite gear, and anything with a name, lore or a custom look.</p>
         <div style="grid-column:1/-1;display:flex;gap:8px"><button class="button" type="submit">Save</button></div>
       </form>`;

@@ -91,3 +91,34 @@ test("helper blocks nobody could reach are tried again when the build is started
   const again = setup({}, {}, t.db); assert.equal((await again.call("post", "/building/builds/:bid/start", { bid }, { bots: [1], agreed: true })).code, 200);
   assert.deepEqual(JSON.parse(t.db.prepare("SELECT value FROM settings WHERE key=?").get(`building_temps_${bid}`).value), [[101, 75, 101]]);
 });
+
+test("a bot looks away from an enderman's eyes, and calls for its way back when it falls into the void", async () => {
+  const { stares, watch } = require("../src/ender"), eye = { x: 0, y: 65.62, z: 0 };
+  assert.equal(stares(eye, 0, 0, { x: 0, y: 65.62, z: -10 }), true, "yaw 0 is north"); assert.equal(stares(eye, Math.PI, 0, { x: 0, y: 65.62, z: -10 }), false); assert.equal(stares(eye, 0, 0, { x: 2, y: 65.62, z: -10 }), false); assert.equal(stares(eye, Math.PI / 2, 0, { x: -10, y: 65.62, z: 0 }), true, "west");
+  const bot = Object.assign(new EventEmitter(), { said: [], chat(m) { this.said.push(m); }, entities: { 7: { name: "enderman", position: new Vec3(0, 63.07, -10) } }, inventory: { slots: [] }, entity: { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), onGround: true, eyeHeight: 1.62, yaw: 0, pitch: 0 } });
+  const off = watch(bot, { at: () => ({ boxes: [] }), box: { x1: -5, x2: 5, y1: 60, y2: 70, z1: -5, z2: 5 }, back: () => "/home" }); bot.emit("physicsTick"); assert.equal(bot.entity.pitch, 0, "one glance is fine"); bot.emit("physicsTick"); assert.ok(bot.entity.pitch < -1);
+  bot.entity.pitch = 0; bot.inventory.slots[5] = { name: "carved_pumpkin" }; for (let i = 0; i < 5; i++) bot.emit("physicsTick"); assert.equal(bot.entity.pitch, 0);
+  const fall = y => { Object.assign(bot.entity, { onGround: false, position: new Vec3(0, y, 0), velocity: new Vec3(0, -1, 0) }); bot.emit("physicsTick"); };
+  Object.assign(bot.entity, { onGround: true, position: new Vec3(900, 64, 0) }); bot.emit("physicsTick"); fall(50); fall(48); assert.deepEqual(bot.said, [], "it dropped somewhere else, before it was here");
+  Object.assign(bot.entity, { onGround: true, position: new Vec3(0, 64, 0) }); bot.emit("physicsTick"); fall(58); fall(50); fall(48); assert.deepEqual(bot.said, ["/home"]); off(); assert.equal(bot.listenerCount("physicsTick"), 0);
+});
+
+test("a build that doesn't fit between the bottom and the top of the End is refused", async () => {
+  const t = setup(), id = (await t.call("post", "/building/builds", {}, { name: "End", plan: { site: "end", rooms: [{ type: "endgrinder", options: {} }] } })).out.result.id;
+  const at = async y => { const r = await t.call("put", "/building/builds/:bid", { bid: id }, { at: `100 ${y} 100` }); return r.out.builds[0].closed; };
+  assert.equal(await at(100), null); assert.match(await at(240), /blocks lower/); assert.match(await at(-5), /blocks higher/);
+});
+
+
+test("a teleport that did nothing rests a minute for that bot only, a way that leads nowhere half an hour for all", async () => {
+  const { createTravel } = require("../src/travel"), real = Date.now; let t = 1e6, works = false, gone = false; const sent = []; Date.now = () => t;
+  const lib = () => ({ worldOf: b => b.world, missing: () => gone, teleportStill: async (b, cmd) => { sent.push(`${b.username} ${cmd}`); if (works) b.world = "overworld"; return works; }, findBlocks: () => [] });
+  const travel = createTravel({ lib, scale: 1 }), bot = n => ({ username: n, world: "the_end", entity: { position: new Vec3(9000, 65, 9000), onGround: true }, inventory: { items: () => [] }, registry: { blocksByName: {} } }), a = bot("a"), b = bot("b"), memo = {}, s = { rtpCommand: "/rtp", returnWaitSeconds: 0 };
+  const go = async (x, id) => { x.world = "the_end"; sent.length = 0; return (await travel.toOverworld(x, id, s, { memo })).ok; };
+  try {
+    assert.equal(await go(a, 1), false); assert.deepEqual(sent, ["a /rtp"]); assert.equal(await go(a, 1), false); assert.deepEqual(sent, [], "not again right away");
+    works = true; assert.equal(await go(b, 2), true, "the other bots are free to use it"); t += 61000; works = false; assert.equal(await go(a, 1), false); assert.deepEqual(sent, ["a /rtp"]);
+    t += 61000; works = true; assert.equal(await go(a, 1), false, "two minutes the second time"); t += 61000; assert.equal(await go(a, 1), true); works = false; await go(a, 1); t += 61000; works = true; assert.equal(await go(a, 1), true, "a success starts it over");
+    works = false; gone = true; await go(a, 1); t += 20 * 60000; works = true; assert.equal(await go(b, 2), false, "a command the server doesn't have");
+  } finally { Date.now = real; }
+});

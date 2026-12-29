@@ -32,5 +32,9 @@ switched on, so its bot never got food). Waiting rechecks every 30 s. At or belo
 (6) food while still waiting, it takes food close by at a quiet moment (no window, not
 walking), without /home. `safePoint(bot, { travel })`.
 
+1.4.0: a bot that gathers doesn't eat by itself near home (`restAtHome`, on). It still does at
+`starveAt` food or `eatHealthAt` health, and gathering's own calls (healing, taking food along)
+work as before, so a bot that comes home hungry takes food and eats it once it is out again.
+
 1.3.4: `src/hand.js` (food into the hand with a number-key swap) written anew. It reports kept
 and ignored clicks to the speed service.

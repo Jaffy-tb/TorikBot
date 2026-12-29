@@ -188,7 +188,7 @@ a.sum:hover{border-color:#36483d;color:inherit}
 .copy-btn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .copy-btn:hover{background:#2c4636;color:#fff}.copy-btn.copied{background:#2f6a43;border-color:#3f8a57;color:#fff}
 /* The Windows version has no VPN feature. */
-.local-only :is(.vpn-label,.vpn-head,.vpn-list,.vpn-help,label:has(>.vpn-select)){display:none!important}
+.no-vpn :is(.vpn-head,.vpn-list,.vpn-help),.no-vpn.no-proxies :is(.via-label,label:has(>.vpn-select)){display:none!important}
 .copy-float{position:fixed;z-index:9000;padding:5px;box-shadow:0 6px 18px -6px rgba(0,0,0,.7)}
 .copy-errors{display:inline-flex;align-items:center;gap:8px;margin:6px 0}.copy-errors-link{font-size:12px;color:#9fc7ab}
 #bot-errors-copy{display:block}
@@ -249,3 +249,9 @@ a.sum:hover{border-color:#36483d;color:inherit}
 .page-note{background:var(--bg-2);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;margin:0 0 14px;font-size:13px}.page-note p{margin:0 0 6px}.page-note ul{margin:6px 0 0;padding-left:18px}.page-note summary{cursor:pointer}
 .update-line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:10px 14px;border:1px solid var(--info);border-radius:var(--radius);background:var(--surface)}
 .update-line[hidden]{display:none}
+
+/* ---- Get plugins ---- */
+#get-plugins h3{margin:22px 0 10px}#gp-search{width:100%;max-width:420px}.gp-have{color:var(--accent-2)}
+#gp-dialog{width:min(520px,94vw);max-height:92vh;overflow:auto;color:var(--text)}#gp-dialog h3{margin:0 0 6px}
+.gp-head{margin:14px 0 4px;color:var(--muted);font-weight:600}.gp-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--border);cursor:pointer}
+.gp-row input{width:18px;height:18px;margin-top:2px;flex:none}.gp-row small{color:var(--muted)}

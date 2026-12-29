@@ -48,3 +48,7 @@ a.button{text-decoration:none;display:inline-flex;align-items:center}
 .speed-opt span{display:grid;gap:4px}.speed-opt small{color:#9fb5a6;font-size:12.5px;line-height:1.45}
 .speed-table{width:100%;border-collapse:collapse;font-size:13px}.speed-table th,.speed-table td{text-align:left;padding:7px 8px;border-bottom:1px solid #223027;vertical-align:top}
 .speed-table th{color:#8fa596;font-weight:600;font-size:12px}.pace{font-weight:700;color:#bdf0c9}.pace.careful{color:#f0c97a}
+.bot-form label.inline input{flex:none}
+.px-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.px-buttons{white-space:nowrap;text-align:right!important}.px-many{display:grid;gap:12px;margin-bottom:12px;max-width:640px}.px-many label{display:grid;gap:6px;font-size:13px;color:#b9c7be}.px-many textarea{resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.px-warning{border-left:3px solid #e7b552;padding:2px 0 2px 14px;margin:8px 0 14px;font-size:13px}.px-warning p{margin:6px 0}.px-warning ul{margin:6px 0;padding-left:18px;display:grid;gap:5px}.px-agree{display:flex;gap:8px;align-items:center;font-size:13px}
+#ask-dialog{max-width:480px}.ask-buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}

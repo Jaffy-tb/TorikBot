@@ -211,9 +211,9 @@
     }
     q("#up-chest-found").innerHTML = t.method === "command" ? `The bot types <b>${esc(t.command)}</b> and puts the items in the window that opens.` : d.trashChest ? `Trash chest: <b>${esc(d.trashChest.name)}</b> at ${d.trashChest.x}, ${d.trashChest.y}, ${d.trashChest.z}` : '<span class="warn">No Trash chest yet. Name a chest "Trash" with an anvil and scan it (Chest Manager), or pick one above.</span>';
     const plan = new Map(d.trashPlan.map(p => [p.id, p]));
-    q("#up-rules").innerHTML = t.rules.length ? `<table><thead><tr><th>Items</th><th>Keep</th><th>In storage</th><th>Over the limit</th><th></th></tr></thead><tbody>${t.rules.map(r => {
+    q("#up-rules").innerHTML = t.rules.length ? `<table><thead><tr><th>Items</th><th>Keep</th><th>In storage</th><th>Over the limit</th><th>Sell</th><th></th></tr></thead><tbody>${t.rules.map(r => {
       const p = plan.get(r.id) || { total: 0, inBoxes: 0, excess: 0 };
-      return `<tr><td>${esc(ruleText(r))}</td><td><input type="number" min="0" value="${r.keep}" data-keep="${esc(r.id)}" style="width:90px"></td><td>${p.total.toLocaleString()}${p.inBoxes ? `<div class="muted" style="font-size:11px">${p.inBoxes.toLocaleString()} in shulker boxes</div>` : ""}</td><td>${p.excess ? `<span class="warn">${p.excess.toLocaleString()}</span>` : '<span class="muted">0</span>'}</td><td><button class="button secondary" data-del="${esc(r.id)}">Remove</button></td></tr>`;
+      return `<tr><td>${esc(ruleText(r))}</td><td><input type="number" min="0" value="${r.keep}" data-keep="${esc(r.id)}" style="width:90px"></td><td>${p.total.toLocaleString()}${p.inBoxes ? `<div class="muted" style="font-size:11px">${p.inBoxes.toLocaleString()} in shulker boxes</div>` : ""}</td><td>${p.excess ? `<span class="warn">${p.excess.toLocaleString()}</span>` : '<span class="muted">0</span>'}</td><td>${r.match === "plain" ? `<input type="checkbox" data-sell="${esc(r.id)}" ${r.sell ? "checked" : ""} title="Sell it with the sell command instead of trashing it" style="width:16px;height:16px">` : '<span class="muted">-</span>'}</td><td><button class="button secondary" data-del="${esc(r.id)}">Remove</button></td></tr>`;
     }).join("")}</tbody></table>` : '<p class="muted">No trash rules yet. Search for an item below to add one.</p>';
     if (!q("#up-compact-box").contains(document.activeElement)) {
       q("#up-compact-on").checked = !!c.enabled;
@@ -233,6 +233,9 @@
       (recent.length ? `<div class="muted" style="font-size:12px;margin-top:4px">Last trashed: ${recent.map(r => `${esc(r.label)} ×${Number(r.n).toLocaleString()} <span style="opacity:.7">(${esc(when(r.at))})</span>`).join(" · ")}</div>` : "") +
       (all.length ? ` <button class="button secondary" id="up-stats-all" style="margin-top:4px">${upShowAll ? "Hide totals" : `Show all (${all.length} items)`}</button>` +
         (upShowAll ? `<div class="muted" style="font-size:12px;margin-top:4px">${all.map(([n, c]) => `${esc(n)}: ${c.toLocaleString()}`).join(" · ")}</div>` : "") : "");
+    const ss = d.sellStats || { total: 0, money: 0, items: {} }, sold = Object.entries(ss.items || {}).sort((a, b) => b[1].money - a[1].money || b[1].n - a[1].n);
+    q("#up-sell-stats").innerHTML = ss.total ? `Sold so far: <b>${Number(ss.total).toLocaleString()}</b> items${ss.money ? ` for <b>${Number(ss.money).toLocaleString()}</b>` : ""}<div class="muted" style="font-size:12px;margin-top:4px">${sold.slice(0, 20).map(([n, x]) => `${esc(n)}: ${Number(x.n).toLocaleString()}${x.money ? ` for ${Number(x.money).toLocaleString()}` : ""}`).join(" · ")}</div>` : "";
+    if (document.activeElement !== q("#up-sell-command")) q("#up-sell-command").value = t.sellCommand || "/sell hand";
     q("#up-task").textContent = d.task ? `Trash & compacting task #${d.task.id} is ${d.task.status}.` : "";
   }
   // One load at a time: a slow answer never stacks up more requests (one more runs after it).
@@ -264,6 +267,8 @@
           </div>
           <p class="muted" id="up-chest-found"></p>
           <p id="up-stats"></p>
+          <p id="up-sell-stats"></p>
+          <p class="muted">Rules with <b>Sell</b> ticked are sold with <input id="up-sell-command" style="width:120px" value="/sell hand"> <button class="button secondary" id="up-sell-save">Save</button> instead of trashed, one stack in the hand at a time. Only for plain items: named, enchanted and exact items can't be sold. What the server doesn't buy goes back into Storage.</p>
           <div class="table-wrap" id="up-rules"></div>
           <h4>Add a rule</h4>
           <input id="up-search" placeholder="Search stored items (e.g. stone)" style="max-width:320px"> <span class="muted">then pick one</span>
@@ -287,7 +292,9 @@
       q("#up-compact-on").onchange = e => upSave(section, "compact", { enabled: e.target.checked });
       section.onchange = e => { if (e.target.name === "up-method") upSave(section, "trash", { method: e.target.value }); if (e.target.id === "up-chest") upSave(section, "trash", { chestId: e.target.value || null });
         if (e.target.id === "up-keep-empty") upSave(section, "compact", { keepEmpty: Number(e.target.value) });
+        if (e.target.dataset?.sell) upSave(section, "trash", { rules: upData.trash.rules.map(r => r.id === e.target.dataset.sell ? { ...r, sell: e.target.checked } : r) }, e.target.checked ? "This item is sold now" : "This item is trashed now");
         if (e.target.dataset?.keep) { const rules = upData.trash.rules.map(r => r.id === e.target.dataset.keep ? { ...r, keep: Number(e.target.value) } : r); upSave(section, "trash", { rules }, "Limit saved"); } };
+      q("#up-sell-save").onclick = () => upSave(section, "trash", { sellCommand: q("#up-sell-command").value });
       q("#up-command-save").onclick = () => upSave(section, "trash", { command: q("#up-command").value });
       q("#up-spot-save").onclick = () => upSave(section, "compact", { spot: { x: q("#up-sx").value, y: q("#up-sy").value, z: q("#up-sz").value } });
       q("#up-spot-clear").onclick = () => upSave(section, "compact", { spot: null });

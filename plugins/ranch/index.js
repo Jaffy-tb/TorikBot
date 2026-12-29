@@ -88,6 +88,7 @@ module.exports = {
       if (!b) throw fail(404, "No such bot");
       if (!p) throw fail(404, "No such pen");
       if (ctx.bots.isStorageBot ? ctx.bots.isStorageBot(id) : id === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't farm animals while it handles storage. Use another bot.");
+      ctx.bots.mainStorageOnly?.(id);
       const other = s.otherJob(id);
       if (other) throw fail(409, /[.]$/.test(other) ? other : `That bot is ${other}. Stop ${other} on it first.`);
       const why = store.missing(p);

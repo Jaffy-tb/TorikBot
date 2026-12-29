@@ -30,6 +30,9 @@ const REGISTER_FAILED = /password\b.{0,40}\b(too\s+(short|long|weak|simple)|unsa
 // The server's limit on accounts per IP. The bot stops here: it does not retry, and
 // does not try another VPN to get around the limit.
 const ACCOUNT_LIMIT = /(max(imum)?|too\s+many|limit\s+of|reached\s+the)\s+(number\s+of\s+)?(accounts|registrations|registered|players|connections|logins|alts)|(accounts?|registrations?|players|connections|alts)\s+(already\s+)?(logged\s+in\s+|connected\s+|registered\s+|online\s+)?(per|for|from|on|with)\s+(this|your|the\s+same|an?|one)\s+(ip|address|connection|vpn)|(ip|address)\s+(has\s+)?(already\s+)?(registered|reached|exceeded).{0,30}(accounts|limit)/i;
+// No login plugin at all: the server doesn't know the command, and the bot is in the game already.
+const NO_LOGIN = /unknown (or incomplete )?command|command (not found|does not exist)|commands\.help\.failed|command\.unknown/i;
+const NO_LOGIN_MS = 5000;
 const LOGIN_PROMPT = /\/(login|l)\b/i;
 
 // Everything visible about an item, as plain text, for matching the button label.
@@ -72,7 +75,7 @@ function install(bot, account, log, hooks = {}) {
   function clearTimers() { for (const t of timers) clearTimeout(t); timers.clear(); }
   function sendOnce(why) {
     if (state.sent || state.ended || state.authenticated) return;
-    state.sent = true;
+    state.sent = true; state.sentAt = Date.now();
     clearTimers();
     // bot.chat, not the console's sendChat: keeps the password out of chat history and logs.
     try { bot.chat(template.split("{password}").join(password)); log("info", `Auto-${registering ? "register" : "login"}: sent "${shown}"${why}`); }
@@ -105,6 +108,7 @@ function install(bot, account, log, hooks = {}) {
   });
   bot.on("messagestr", text => {
     if (state.authenticated || state.ended) return;
+    if (state.sent && !state.failed && !state.registered && Date.now() - state.sentAt < NO_LOGIN_MS && NO_LOGIN.test(text)) { log("info", "Auto-login: this server has no login command, so there is nothing to log in to"); authenticated(text); return; }
     if (registering) {
       if (state.registered || state.failed) return;
       if (ACCOUNT_LIMIT.test(text)) { state.failed = true; clearTimers(); log("warn", `Auto-register: the server refused the new account (account limit): "${text.trim().slice(0, 160)}". The bot stops; it will not retry.`); hooks.onFailed?.("limit", text); return; }
@@ -126,4 +130,18 @@ function install(bot, account, log, hooks = {}) {
   return state;
 }
 
-module.exports = { ACCOUNT_LIMIT, install, itemText, redactor, DEFAULT_COMMAND, DEFAULT_REGISTER_COMMAND };
+// Changes the password on the server ("/changepassword old new", as most login plugins take it) and
+// says what came of it: "changed", "refused" (with the server's words) or "unsure" (it said nothing clear).
+const CHANGED = /password.{0,40}\b(changed|updated)|\b(changed|updated)\b.{0,40}password/i;
+const NOT_CHANGED = /unknown (or incomplete )?command|usage:|\/change\w*\s*[<\[]|wrong|incorrect|invalid|too (short|long)|not allowed|don'?t have permission|must (be|contain|have)/i;
+function changePassword(bot, from, to, waitMs = 10000) {
+  return new Promise(resolve => {
+    const done = (result, text = "") => { clearTimeout(timer); bot.removeListener("messagestr", hear); bot.removeListener("end", gone); resolve({ result, text: text.replace(/§./g, "").trim().slice(0, 200) }); };
+    const hear = text => { if (NOT_CHANGED.test(text)) done("refused", text); else if (CHANGED.test(text)) done("changed", text); };
+    const gone = () => done("unsure"), timer = setTimeout(gone, waitMs);
+    bot.on("messagestr", hear); bot.once("end", gone);
+    try { bot.chat(`/changepassword ${from} ${to}`); } catch (e) { done("refused", e.message); }
+  });
+}
+
+module.exports = { changePassword, ACCOUNT_LIMIT, install, itemText, redactor, DEFAULT_COMMAND, DEFAULT_REGISTER_COMMAND };

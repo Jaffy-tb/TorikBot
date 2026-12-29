@@ -4,6 +4,12 @@ const { jsonOf } = require("./util");
 
 const FIRST = 9, LAST = 44, HOTBAR = 36;   // inventory slots, hotbar included
 const GEAR = /(_pickaxe|_axe|_shovel|_hoe|_sword|_spear|_helmet|_chestplate|_leggings|_boots|shulker_box|_arrow)$|^(elytra|shield|shears|flint_and_steel|fishing_rod|bow|crossbow|trident|mace|totem_of_undying|bucket|water_bucket|lava_bucket|ender_pearl|arrow|firework_rocket|ender_chest|experience_bottle|enchanted_book)$/;
+// Best first.
+const MATERIALS = ["netherite", "diamond", "iron", "stone", "copper", "golden", "wooden"];
+const rank = name => { const n = MATERIALS.findIndex(m => name.startsWith(m)); return n < 0 ? 99 : n; };
+// What mobs drop, and one of each is plenty. Tools for digging aren't among it.
+const ONE_OF = /(sword|spear|helmet|chestplate|leggings|boots|crossbow|bow|fishing_rod)$/;
+const WORN = { helmet: 5, chestplate: 6, leggings: 7, boots: 8 };
 const BUILDING = new Set(["dirt", "cobblestone", "netherrack", "stone", "cobbled_deepslate"]);
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish"]);
 const RISKY_FOOD = new Set([...BAD_FOOD, "chicken", "suspicious_stew", "chorus_fruit"]);
@@ -19,6 +25,9 @@ function onList(list, name) {
 }
 // Named or otherwise special items are never junk, whatever they are made of.
 const special = i => !!(i.customName || i.nbt || i.components?.length);
+
+// Nothing about it but wear: no name, no enchantments.
+const ordinary = i => !i.customName && !i.nbt && !(i.enchants?.length) && (i.components || []).every(c => ["damage", "repair_cost"].includes(c.type));
 
 const stackLimit = i => i.stackSize || 64;
 function stacks(bot) {
@@ -46,7 +55,10 @@ function isKeyItem(item) {
 //   junk: on the junk list, or storage has so much of it that it would throw it away
 // rules: { cfg, wanted, secured (Sets of item names), deliver (names a request needs in full),
 //   room(name): how many more storage would keep, null when it has no limit for that item }
-function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => null }) {
+// With cfg.onlyWanted there is no "find" and no "filler": what wasn't asked for is junk. Named items
+// and keys can't be got again, so they still go home, and food stays with the bot.
+//   securedMost(name): how many of an older haul there were, for things that keep turning up
+function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => null, securedMost = () => Infinity }) {
   const out = new Map(), all = stacks(bot), foods = bot.registry?.foodsByName || {};
   const extra = new Set(cfg.keepItems);
   const biggestFirst = (a, b) => b.count - a.count;
@@ -55,9 +67,26 @@ function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => 
   for (const i of blocks.slice(0, Math.ceil(cfg.keepBlocks / 64))) { if (need <= 0) break; out.set(i.slot, "keep"); need -= i.count; }
   const food = all.filter(i => foods[i.name] && !BAD_FOOD.has(i.name) && !wanted.has(i.name) && !deliver.has(i.name)).sort(biggestFirst);
   for (const i of food.slice(0, cfg.keepFoodSlots ?? 4)) out.set(i.slot, "keep");
+  // Picked-up gear: ordinary pieces beyond the best one, or beyond what it wears, only take up slots.
+  const surplus = new Set();
+  if (cfg.onlyWanted) {
+    const kinds = new Map();
+    for (const i of all) { const kind = !wanted.has(i.name) && !deliver.has(i.name) && !extra.has(i.name) && !secured.has(i.name) && i.name.match(ONE_OF)?.[1]; if (kind) kinds.set(kind, [...(kinds.get(kind) || []), i]); }
+    for (const [kind, list] of kinds) {
+      list.sort((a, b) => ordinary(a) - ordinary(b) || rank(a.name) - rank(b.name));
+      for (const i of bot.inventory.slots[WORN[kind]] ? list : list.slice(1)) if (ordinary(i) && !isKeyItem(i)) surplus.add(i.slot);
+    }
+  }
   const left = new Map();
+  const older = new Map();
+  const isOlder = i => {
+    if (!secured.has(i.name)) return false;
+    const had = older.get(i.name) || 0; if (had >= securedMost(i.name)) return false;
+    older.set(i.name, had + i.count); return true;
+  };
   const leftover = i => {
     if (special(i)) return "find";
+    if (cfg.onlyWanted) return foods[i.name] && !BAD_FOOD.has(i.name) ? "keep" : "junk";
     if (!left.has(i.name)) left.set(i.name, room(i.name));
     const more = left.get(i.name);
     if (more === null) return onList(cfg.junkItems, i.name) ? "junk" : "find";
@@ -66,10 +95,11 @@ function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => 
   };
   for (const i of all) {
     if (out.has(i.slot)) continue;
-    out.set(i.slot, deliver.has(i.name) ? "haul"
+    out.set(i.slot, surplus.has(i.slot) ? "junk"
+      : deliver.has(i.name) ? "haul"
       : extra.has(i.name) || (GEAR.test(i.name) && !wanted.has(i.name)) ? "keep"
       : wanted.has(i.name) ? "haul"
-      : secured.has(i.name) ? "secured"
+      : isOlder(i) ? "secured"
       : isKeyItem(i) ? "key" : leftover(i));
   }
   return out;
@@ -91,11 +121,18 @@ function describe(bot) {
 // null when the surroundings can't be read. next: where the bot goes from here. Three open
 // blocks on another side are better than any number on that one (then `inTheWay` is false).
 function openSide(bot, next = null) {
-  const me = bot.entity.position; let best = null;
-  if (!bot.blockAt(me)) return null;
+  const at = bot.entity.position;
+  if (!bot.blockAt(at)) return null;
+  const here = lookAround(bot, at, next); if (here.room >= 3) return here;
+  // Half over an edge or on a low block the lines above and beside it hit things the item doesn't.
+  const mid = lookAround(bot, at.offset(Math.floor(at.x) + 0.5 - at.x, Math.floor(at.y + 0.2) - at.y, Math.floor(at.z) + 0.5 - at.z), next);
+  return mid.room > here.room ? mid : here;
+}
+function lookAround(bot, me, next) {
+  let best = null; const facing = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
   for (const turn of [4, 3, 5, 2, 6, 1, 7, 0]) {
     // Along the grid, the way tunnels run: a thrown item needs some width, and catches on corners.
-    const yaw = (Math.round(bot.entity.yaw / (Math.PI / 4)) + turn) * Math.PI / 4, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+    const yaw = (Math.round(facing / (Math.PI / 4)) + turn) * Math.PI / 4, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
     const free = (d, up) => [-0.2, 0.2].every(w => { const b = bot.blockAt(me.offset(dx * d - dz * w, up, dz * d + dx * w), false); return b && b.boundingBox === "empty"; });
     let room = 0;
     for (let d = 1; d <= 6; d++) {
@@ -129,6 +166,15 @@ function createHandling({ bot, speed, say }) {
       await click(to, 0, 0);
     }
     return cursorEmpty();
+  }
+
+  // The server ignores throws while something hangs on the pointer. With a full bag there may be no
+  // slot to put it back into: swap it for a piece of junk and let go of that outside the window.
+  async function letGoOf(junk) {
+    if (await clearCursor()) return;
+    const spot = junk.find(i => window().slots[i.slot]?.name === i.name); if (!spot) return;
+    await click(spot.slot, 0, 0);
+    if (window().selectedItem?.name === spot.name) await click(-999, 0, 0);
   }
 
   return {
@@ -200,6 +246,7 @@ function createHandling({ bot, speed, say }) {
         for (let i = 0; i < 2; i++) { await bot.look?.(way + 0.1, 0, true); await bot.look?.(way, 0, true); await speed.wait(bot, "verify", 120); }
       } catch {}
       const picked = pickups();
+      if (!cursorEmpty()) { try { await letGoOf(items); } catch {} }
       const round = async pause => {
         for (const i of items) {
           check();
@@ -212,6 +259,13 @@ function createHandling({ bot, speed, say }) {
       await round(slowTosses ? 400 : 50);
       let gone = Math.max(0, before - have()), why;
       if (gone < planned && pickups() === picked) { await round(300); gone = Math.max(0, before - have()); }
+      if (!gone && pickups() === picked) {
+        // Not one stack went. Perhaps the server still has something on the pointer that the bot doesn't
+        // know of; closing the inventory, which players do all the time, puts that back.
+        try { bot._client?.write("close_window", { windowId: 0 }); } catch {}
+        await speed.wait(bot, "verify", 500); await round(300); gone = Math.max(0, before - have());
+        if (!gone) why = "the server didn't take any of the throws";
+      }
       if (gone < planned / 2) {
         if (pickups() > picked) { slowTosses = false; why = `picked most of it up again (${side ? `${side.room} open blocks` : "unknown space"} that way)`; }
         else if (!slowTosses) { slowTosses = true; speed.report?.(bot, "click-ignored", "thrown items came back"); }
@@ -257,4 +311,4 @@ function pickFood(bot, { lowHealth = false } = {}) {
     || list.filter(i => RISKY_FOOD.has(i.name)).sort((a, b) => worth(b) - worth(a))[0] || null;
 }
 
-module.exports = { FIRST, LAST, GEAR, BUILDING, GOLDEN, RISKY_FOOD, onList, stacks, freeSlots, countOf, isKeyItem, sortOut, isFull, describe, createHandling, pickFood, openSide };
+module.exports = { FIRST, LAST, GEAR, BUILDING, rank, GOLDEN, RISKY_FOOD, onList, stacks, freeSlots, countOf, isKeyItem, sortOut, isFull, describe, createHandling, pickFood, openSide };

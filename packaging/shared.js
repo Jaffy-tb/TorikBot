@@ -16,7 +16,8 @@ function fetchPinned([url, want], cache) {
 const extract = (file, dir) => { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); /\.tar\.[gx]z$/.test(file) || WIN ? run("tar", ["-xf", file, "-C", dir]) : run("unzip", ["-qo", file, "-d", dir]); return dir; };
 const copy = (from, to, filter) => fs.cpSync(from, to, { recursive: true, filter });
 
-// Core and plugins without tests and notes, and without the VPN feature (it needs Docker).
+// Core and plugins without tests and notes, and without the VPN feature (it needs Docker; SOCKS5 proxies
+// take its place, core/src/bot/proxies.js).
 function program(app, version) {
   const skip = /(^|[\\/])(test|scripts|README\.md|node_modules)$/;
   copy(path.join(ROOT, "core"), path.join(app, "core"), f => !skip.test(path.relative(ROOT, f)));

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-crafting",
-  "version": "1.7.5",
+  "version": "1.8.1",
   "private": true,
   "description": "Crafts items from storage at a crafting table and sends the results to the dumpchest.",
   "main": "index.js",
@@ -11,7 +11,8 @@
       "storage",
       "smelting",
       "gathering",
-      "controller"
+      "controller",
+      "shop"
     ],
     "chests": [
       "take",
@@ -19,7 +20,8 @@
     ],
     "without": {
       "storage": "takes what it needs from the chests you pick and puts the results into the ones you pick, on the Your chests page. It opens the chests itself, so it can't use items packed in shulker boxes. Pick one chest for both if an order needs things it made earlier.",
-      "controller": "stops an order when an ingredient is missing and says which one, since nothing fetches it."
+      "controller": "stops an order when an ingredient is missing and says which one, since nothing fetches or buys it.",
+      "shop": "can't buy what no bot can gather, smelt or craft."
     }
   },
   "scripts": {

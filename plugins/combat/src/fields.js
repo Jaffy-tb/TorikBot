@@ -53,6 +53,7 @@ const FIELDS = {
   auraAutoSwitch: yes(true),
   auraIgnore: list([], IDS, 64),
   auraNeverNames: list([], NAMES, 50),
+  auraHitBack: yes(false),   // a neutral mob that hurt the bot, also when it leaves neutral mobs alone
   auraDefend: yes(true),
   defendRadius: whole(8, 3, 24, "Defend distance"),
   // Armor, totems, falls, flight
@@ -74,6 +75,10 @@ const FIELDS = {
   eatBlacklist: list(["enchanted_golden_apple", "chorus_fruit", "rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "suspicious_stew"], IDS, 64)
 };
 const DEFAULTS = Object.freeze(Object.fromEntries(Object.entries(FIELDS).map(([k, f]) => [k, f.value])));
+
+// What a bot that gathers has instead, as long as nobody chose something else for it. It fights
+// only what is after it, and near home all of this but NoFall rests.
+const GATHERING = Object.freeze({ noFall: true, killAura: true, auraNeutral: false, auraAnimals: false, auraHitBack: true, autoArmor: true, autoTotem: true, homeAll: true });
 
 const refuse = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const blank = v => v === null || v === undefined || (typeof v === "string" && !v.trim());
@@ -122,4 +127,4 @@ function apply(sent, current = DEFAULTS) {
   if (next.fleeReturnHealth <= next.fleeHealth) refuse("Come back at health must be higher than the health it runs away at");
   return next;
 }
-module.exports = { FIELDS, DEFAULTS, apply };
+module.exports = { FIELDS, DEFAULTS, GATHERING, apply };

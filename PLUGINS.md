@@ -22,9 +22,13 @@ The dashboard's **Plugins** tab lists every plugin with an on/off switch.
 
 ## Adding and removing plugins one by one
 
-- `plugin-library/` holds one zip per plugin and an `index.json`, made by `node packaging/plugin-library.js <folder>`. The Plugins page adds and removes them with a click, without internet. Changes apply after a restart; saved data stays. Without that folder the page only has the on/off switches. `TORIKBOT_PLUGIN_LIBRARY` points somewhere else.
+- `plugin-library/` holds one zip per plugin and an `index.json`, made by `node packaging/plugin-library.js <folder>`. The Get plugins page adds them and the Plugins page removes them with a click, without internet. Changes apply after a restart; saved data stays. Without that folder the page only has the on/off switches. `TORIKBOT_PLUGIN_LIBRARY` points somewhere else.
 - A new install unpacks all of them, or none when `plugins-choice.txt` in the data folder says `none`. An install that already has plugins keeps them and gets their updates.
-- A zip from the library is checked against its checksum. That shows it arrived undamaged; it is as trustworthy as the program it came with. Any other zip asks first, because a plugin can do anything TorikBot can.
+- A zip from the library is checked against its checksum. That shows it arrived undamaged; it is as trustworthy as the program it came with. TorikBot's own zips, from the library or the website, can also be uploaded by hand, several at once and without a dashboard password. Any other zip needs the password and asks first, because a plugin can do anything TorikBot can.
+- **Get plugins** also takes new plugins and plugin updates from the website, without updating the whole program (`core/src/plugins/store.js`, `offers.js`). `TORIKBOT_PLUGIN_STORE` is the address; without it nothing is asked. The website's list is signed with the update key and holds the size and SHA-256 of every zip. New plugins are unpacked at once; an update waits in `plugins/.next-<name>.zip` for the next start, because a running plugin still reads its files.
+- What the page says is in `packaging/store/plugins.json`: a group and a text per plugin, why it `needs` another, and which it `recommends`. Keep recommendations to the few that matter, each with its reason. A new plugin needs an entry there.
+- `minCore` there is the oldest core a plugin runs on. Raise it, for all or for one plugin, when a plugin starts using something new in core, together with `minApp`, the TorikBot version people know it by.
+- To publish: raise the version of every changed plugin, then `node packaging/store/build.js <folder> --key <private key> --words <file with words that must not be in the list> --previous <the last plugins.json>`.
 - The same source gives the same zips, byte for byte, so anyone can check them.
 
 ## Working without the others
@@ -38,6 +42,37 @@ A plugin must work when the others aren't installed. It asks `globalThis.TorikBo
 | combat | `setOverride`: hits mobs in reach at a farm. |
 
 `torikbot` in a plugin's `package.json` holds its `title`, `needs` (can't work without), `worksWith`, `chests` (`take`, `put`, `food`) and `without`: a sentence per missing plugin, shown on its page and in the library.
+
+## More than one storage
+
+A base that has to stay apart can have a storage of its own (`core/src/storages/`): its own chest list, item index, tasks and storage bot, next to the main storage. A Base building crew that is on its own gets one by itself, and a storage bot from its ranks once its storage room stands. Each one is a separate database file and a separate copy of the storage plugin, so neither can see the other's chests, tasks or bots. Without such a base nothing changes.
+
+Every bot belongs to one storage: the main one, unless it is a member of another. A plugin that works for any bot asks `globalThis.TorikBotShared.storages` (it may be missing in an older core):
+
+| Call | What it gives |
+| --- | --- |
+| `of(botId)` | The storage API of that bot's own storage (same calls as `TorikBotShared.storage`). `null`: the bot uses the main storage, or its own isn't ready yet. |
+| `shared(botId)` | `TorikBotShared` as that bot should see it. `storage` is its own one, and what makes things out of the main storage isn't there. |
+| `db(botId)` | The database with that bot's `chests` tables. |
+| `idOf(botId)`, `idOfBot(bot)` | The number of its storage (`null`: the main one), and the id of a mineflayer bot. |
+| `dumpOf(botId)` | Its own Drop-Off chests, used instead of the dump chest whatever they are named. |
+
+A job that only works with the main storage calls `ctx.bots.mainStorageOnly?.(botId)` where it refuses the storage bot. Dashboard requests say which storage they mean with the header `X-Torik-Storage`; without it that is the main one (`core/public/js/storages.js` sends it).
+
+## Walking
+
+Core fixes the pathfinder for every bot (`core/src/bot/walking.js`): blocks the server refuses, steps it takes back, building straight up, edges, long ways. A plugin calls `bot.pathfinder.goto(goal)` or `setGoal(goal)` with its own `Movements` as always, and needs no fixes of its own. `goto` ends with "No path to the goal!" when there is no way with those rules. The setting `core_walking` = `off` gives the old walking back.
+
+It also adds steps the pathfinder doesn't know (`core/src/bot/ways.js`): one step straight down, ladders and vines both ways, open doors, gates and hatches, water. Only when `goto` finds no way at all, it looks once more with shut doors, gates and hatches (opened, and shut again behind the bot; never iron ones, and no gate with an animal close by), drops of two or three blocks that it can get back from, and jumps over a gap of one block. Your `Movements` count for these steps too: `exclusionAreasStep` keeps a bot off a door as it does off any other place. Nothing is dug or placed for them. The setting `core_walking_ways` = `off` takes them out.
+
+## Flying
+
+Where the server allows it and Settings → General says so (off from the start), core flies a bot back up from the void, lava or a deadly fall, and with Fast speed it turns longer walks into flights. A plugin does nothing for that: it calls `bot.pathfinder.goto(goal)` as always. No job may need flying: every walk has to work on foot. For a place that is hard to reach on foot there is `globalThis.TorikBotShared.flight` (it may be missing in an older core):
+
+| Call | What it does |
+|---|---|
+| `can(bot)` | May this bot fly right now? |
+| `hover(bot, { x, y, z })` | Flies there and holds still. `{ ok, why, holding, release() }`. `release()` brings it down safely; a new walk does that too. When `ok` is false, go on foot. |
 
 ## Running
 
@@ -85,6 +120,8 @@ module.exports = {
 | --- | --- |
 | `ctx.bot` | `{ getBot(), getState(), resetSession(bot, reason), events, goals }` for the **storage bot**, the one chosen on the Bots page. It follows that choice automatically. `getBot()` is `null` while offline. |
 | `ctx.bots` | `{ list(), storageBotId(), addStorageBotVeto(fn) }`. Every bot account. `fn(fromId, toId)` returns an error string to refuse a storage-bot change: storage uses this to block the switch while a transfer is unresolved. |
+| `ctx.bots.visit(id)`, `.leave(id)`, `.stayOut(fn)`, `.secretPlaces(fn)` | Core rc.125, for a bot that is only in the game while a plugin needs it (Stash holder). `visit` logs it on without touching its Log in switch, `leave` logs it off and switches that off. With `stayOut(fn)`, `fn(id)` true keeps the bot out of "Log in all", the login times and the program's start. `secretPlaces(fn)` returns `[{ x, z, r }]`: coordinates near these are taken out of logs, errors and consoles. A Mineflayer bot with `torikSecret()` true doesn't show its position either. |
+| `ctx.lib.items` | Core rc.125: what an item is, with the same fingerprint as the Storage plugin: `describe`, `fingerprint`, `stackSize`, `isShulker`, `inside`, `iconUrl`. |
 | `ctx.navigation` | `{ navigate(bot, goal, opts), ready(bot) }`, with core's safety floor (`STORAGE_MIN_Y`). |
 | `ctx.cancellation` | Cooperative cancellation for the running task: `check`, `navigationCheck`, `critical`, `network`, `bounded`, `sleep`, `activity`, `requested`, `CancelledError`. |
 | `ctx.db` | The shared better-sqlite3 connection. Core owns the `tasks`, `settings` and `logs` tables. A plugin creates its own tables in `init` (storage: `src/database/schema.js`). |

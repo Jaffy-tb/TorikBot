@@ -1,0 +1,229 @@
+{
+  "minCore": "1.0.0-rc.120",
+  "minApp": "1.2.1",
+  "groups": [
+    "Storage",
+    "Making things",
+    "Collecting",
+    "Trading",
+    "Staying alive",
+    "Control"
+  ],
+  "plugins": {
+    "storage": {
+      "minCore": "1.0.0-rc.126",
+      "group": "Storage",
+      "summary": "Sorts everything you own into labelled chests, finds it again and delivers it.",
+      "about": "One bot keeps an index of your chests, sorts what lands in the drop-off chest and brings you what you ask for on the Storage page.",
+      "recommends": {
+        "inventory-drop": "Your other bots empty their bags at home, and Storage sorts what they bring.",
+        "autoeat": "Keeps the storage bot fed, so it can go on working."
+      }
+    },
+    "inventory-drop": {
+      "group": "Storage",
+      "summary": "Bots go home and empty their bags into a chest, or next to a player you trust.",
+      "about": "Other plugins use it to bring home what their bots collect.",
+      "recommends": {
+        "storage": "Sorts what the bots drop off. Without it everything stays in the chest it was put in."
+      }
+    },
+    "crafting": {
+      "group": "Making things",
+      "summary": "Crafts what you order at a crafting table, and can keep items in stock.",
+      "about": "Place an order, or set rules such as \"always keep 64 torches\".",
+      "recommends": {
+        "storage": "Finds the ingredients in all your chests, also inside shulker boxes, and puts the results away.",
+        "controller": "Lets crafting ask other bots for ingredients that are missing. Without it the order stops."
+      }
+    },
+    "smelting": {
+      "group": "Making things",
+      "summary": "Runs your furnaces: always smelt an item, keep a stock level, or do one order.",
+      "about": "The bot loads the furnaces with input and fuel and collects the results.",
+      "recommends": {
+        "storage": "Finds what to smelt in all your chests and puts the results away."
+      }
+    },
+    "brewing": {
+      "group": "Making things",
+      "summary": "Fills bottles and brews the potions you order in your brewing stands.",
+      "about": "It knows the right order of the ingredients and adds the blaze powder.",
+      "recommends": {
+        "storage": "Finds the ingredients in all your chests, also inside shulker boxes, and puts the potions away.",
+        "crafting": "Makes missing glass bottles and blaze powder."
+      }
+    },
+    "anvil": {
+      "group": "Making things",
+      "summary": "Combines enchanted books, two at a time, up to the level you ask for.",
+      "about": "Made for servers where two books of one level make a book of the next.",
+      "recommends": {
+        "xpfarm": "Collects the XP the anvil needs. Without it the bot stops when its levels run out.",
+        "storage": "Finds the books in all your chests, also inside shulker boxes, and puts the results away."
+      }
+    },
+    "kits": {
+      "group": "Making things",
+      "summary": "Builds enchanted gear sets and packs them into shulker boxes.",
+      "about": "Choose the gear and the enchantments, and the bot puts the books on in the cheapest order.",
+      "needs": {
+        "anvil": "Kits puts the books on the gear with Auto anvil."
+      },
+      "recommends": {
+        "storage": "Finds gear, books and boxes in all your chests, also inside shulker boxes.",
+        "xpfarm": "Collects the XP the anvil needs. Without it the bot uses only the levels it has."
+      }
+    },
+    "building": {
+      "group": "Making things",
+      "summary": "Bots build a base together from ready-made rooms or your own schematics.",
+      "about": "They light it so no mobs spawn inside, and any number of bots can work on one build.",
+      "recommends": {
+        "storage": "Finds the building materials in all your chests.",
+        "gathering": "Sends bots out for raw materials that are missing.",
+        "crafting": "Makes slabs, chests and other blocks the build needs."
+      }
+    },
+    "gathering": {
+      "group": "Collecting",
+      "summary": "Sends bots out to mine and collect what you list, and brings the haul home.",
+      "about": "Set the items and amounts you want. The bots look for them, dig, and come home when their bags are full.",
+      "recommends": {
+        "combat": "Bots fight or run from mobs and players. Without it they do neither.",
+        "autoeat": "Keeps the bots fed on long trips."
+      }
+    },
+    "tree-harvester": {
+      "minCore": "1.0.0-rc.126",
+      "group": "Collecting",
+      "summary": "Cuts whole trees, forest after forest, and brings the wood home or sells it.",
+      "about": "It leaves buildings alone.",
+      "recommends": {
+        "autoeat": "Fetches food. Without it the bot only eats what it carries.",
+        "combat": "Protects the bot from mobs and players in the forest."
+      }
+    },
+    "farming": {
+      "group": "Collecting",
+      "summary": "Harvests ripe crops between two corners and plants them again.",
+      "about": "It can keep a stock level of each crop.",
+      "recommends": {
+        "storage": "Sorts the crops away and counts what is in all your chests."
+      }
+    },
+    "ranch": {
+      "group": "Collecting",
+      "summary": "Breeds animals in a pen and collects meat, leather, wool and eggs.",
+      "about": "It always leaves enough animals to go on breeding.",
+      "recommends": {
+        "storage": "Finds feed, shears and swords in all your chests and sorts away what comes in."
+      }
+    },
+    "fishing": {
+      "group": "Collecting",
+      "summary": "Fishes by itself, or casts once where the server fishes for you.",
+      "about": "It can go to a fishing spot with a warp.",
+      "recommends": {
+        "inventory-drop": "Takes the catch home when the bag is full, with more settings than the simple way it has by itself."
+      }
+    },
+    "mobfarm": {
+      "group": "Collecting",
+      "summary": "Stands at your mob farm, kills what comes and sells or stores the drops.",
+      "about": "When the bag is full it sells, throws away or takes home, as you choose.",
+      "recommends": {
+        "combat": "Puts on armor, uses totems and runs from danger. Without it the bot only hits mobs in reach."
+      }
+    },
+    "xpfarm": {
+      "minCore": "1.0.0-rc.126",
+      "group": "Collecting",
+      "summary": "Collects XP at an armadillo farm or a mob grinder.",
+      "about": "Auto anvil and Kits can ask it for the levels they need.",
+      "recommends": {
+        "combat": "Puts on armor, uses totems and runs from danger. Without it the bot only hits mobs in reach."
+      }
+    },
+    "trading": {
+      "group": "Trading",
+      "summary": "Trades your items to villagers for emeralds, on a timer.",
+      "about": "It takes the items from supply chests and puts the emeralds away.",
+      "recommends": {
+        "storage": "Finds items to trade in all your chests, not only in the supply chests."
+      }
+    },
+    "librarian": {
+      "group": "Trading",
+      "summary": "Buys the enchanted books you choose from librarian villagers.",
+      "about": "It pays with emeralds and books, on a timer.",
+      "recommends": {
+        "storage": "Finds emeralds and books in all your chests.",
+        "crafting": "Makes the books or bookshelves the villagers ask for."
+      }
+    },
+    "librarian-reroll": {
+      "group": "Trading",
+      "summary": "Rerolls librarians until every villager in the hall sells its own wanted book.",
+      "about": "It locks each trade and never touches villagers you have traded with. Works in a hall you built too.",
+      "recommends": {
+        "building": "Builds the villager hall, with cells the villagers can't get out of during a reroll.",
+        "storage": "Finds lecterns, paper and emeralds in all your chests.",
+        "crafting": "Makes lecterns and paper when they run out.",
+        "librarian": "Buys the books once the trades are locked.",
+        "autoeat": "Keeps the bot fed over the hours a big hall takes."
+      }
+    },
+    "shop": {
+      "group": "Trading",
+      "summary": "Reads the server's /shop for other plugins.",
+      "about": "It has no page of its own and buys nothing by itself."
+    },
+    "payout": {
+      "group": "Trading",
+      "summary": "Checks each bot's money and pays it to a player you choose.",
+      "about": "For servers with /bal and /pay."
+    },
+    "combat": {
+      "group": "Staying alive",
+      "summary": "Fights mobs, wears armor, uses totems, breaks falls and escapes from players.",
+      "about": "It also gets a bot's gear back after a death.",
+      "recommends": {
+        "storage": "Finds spare armor and swords in all your chests."
+      }
+    },
+    "autoeat": {
+      "group": "Staying alive",
+      "summary": "Bots eat when they are hungry and fetch more food when it runs out.",
+      "about": "You choose which foods they may eat.",
+      "recommends": {
+        "storage": "Finds food in all your chests. Without it, food comes from the chests you pick."
+      }
+    },
+    "trusted-players": {
+      "group": "Staying alive",
+      "summary": "Accepts teleport requests from people you trust and warns you about others nearby.",
+      "about": "Drop inventory can also hand things to a trusted player."
+    },
+    "zones": {
+      "group": "Control",
+      "summary": "Makes every bot walk around your farms, so crops aren't trampled.",
+      "about": "Only bots that farm go in. It has no page of its own."
+    },
+    "controller": {
+      "group": "Control",
+      "summary": "Lets one bot hold several jobs, and lets jobs ask each other for items.",
+      "about": "It has nothing to share out until you add plugins that give bots jobs.",
+      "recommends": {
+        "crafting": "Makes items that other jobs ask for.",
+        "smelting": "Smelts items that other jobs ask for.",
+        "gathering": "Fetches raw materials that other jobs ask for."
+      }
+    },
+    "ride": {
+      "group": "Control",
+      "summary": "Bots get into nearby minecarts or boats and stay seated.",
+      "about": "Useful for loading flying machines."
+    }
+  }
+}

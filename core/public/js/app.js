@@ -5,8 +5,14 @@ async function api(url, options={}) {
   const res = await fetch(url, { headers:{"Content-Type":"application/json"}, signal:AbortSignal.timeout(15000), ...options });
   if (res.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname); throw new Error("Sign in first"); }
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Request failed");
+  if (!res.ok) throw Object.assign(new Error(data.error || "Request failed"), { data });
   return data;
+}
+// A question with its own buttons: ask(title, text, [[value, label], ...]) gives the value, or null when closed.
+function ask(title,text,buttons){
+ const d=$('ask-dialog');$('ask-title').textContent=title;$('ask-text').textContent=text;
+ $('ask-buttons').innerHTML=buttons.map(([v,l],i)=>`<button type="button" class="${i?'action':'button'}" value="${esc(v)}">${esc(l)}</button>`).join('');
+ return new Promise(done=>{d.returnValue='';$('ask-buttons').onclick=e=>{const b=e.target.closest('button');if(b)d.close(b.value);};d.addEventListener('close',()=>done(d.returnValue||null),{once:true});d.showModal();});
 }
 // Plugins that loaded at startup, from /api/plugins.js (served before this file).
 const torikPlugins = window.torikPlugins || { loaded: [], pages: {} };
@@ -35,6 +41,7 @@ function renderChatEntry(entry) {
 // ---- Which bot Bot Control is driving ----
 let botsState={bots:[],storageBotId:null,vpns:[]};
 let selectedBotId=Number(localStorage.getItem('torik-bot'))||null;
+const storageBotShown=()=>TorikStorages.botId(botsState.storageBotId);   // of the storage this page shows (js/storages.js)
 const selectedBot=()=>botsState.bots.find(b=>b.id===selectedBotId)||null;
 const botBase=()=>selectedBot()?`/api/bots/${selectedBotId}`:'/api/bot';
 const appControlNames = new Set(["help", "status", "stop", "halt", "come", "goto", "say", "scan", "sort"]);
@@ -73,10 +80,10 @@ async function loadStatus() {
   $("position").textContent=s.bot.position ? `${s.bot.position.x.toFixed(1)}, ${s.bot.position.y.toFixed(1)}, ${s.bot.position.z.toFixed(1)}` : "Unknown";
   if(workspaceBot&&workspaceBot.id===s.bot.id){$("connection").textContent=`● ${s.bot.status}`;$("connection").className="pill "+(s.bot.status==="online"?"online":"offline");}
   updateStorageBotControls(s.bot);
-  if(!selectedBot()||selectedBotId===botsState.storageBotId)updateBotControls(s.bot);
+  if(!selectedBot()||selectedBotId===storageBotShown())updateBotControls(s.bot);
   $("task-food-status").textContent = ["restocking","eating","waiting"].includes(s.autoEat?.phase) && s.bot.status === "online" ? "Food priority: " + s.autoEat.message : "";
   // rc.65: a storage helper's workspace shows that helper's transfer; others are listed by name.
-  const hid=helperWorkspace(),holdsAll=s.transferHolds||[],held=hid?holdsAll.some(h=>h.botId===hid):s.transferHold,others=holdsAll.filter(h=>h.botId!==(hid??botsState.storageBotId));
+  const hid=helperWorkspace(),holdsAll=s.transferHolds||[],held=hid?holdsAll.some(h=>h.botId===hid):s.transferHold,others=holdsAll.filter(h=>h.botId!==(hid??storageBotShown()));
   $('queue-status').textContent=[held?'Transfer recovery required; use Recover Sorting for sorting holds. Do not clear unverified transfers.':'',others.length?`${others.map(h=>h.name).join(', ')} ${others.length>1?'have':'has'} an unresolved transfer; it is cleaned up automatically, or open that bot's Task Queue`:'',s.queueBlocker||''].filter(Boolean).join(' · ');
   $('resume-dropoffs').hidden=!s.dropoffsPaused;
   $('recovery-panel').hidden=!held;
@@ -104,8 +111,8 @@ $("scan-registered").addEventListener("click",async()=>{try{await api("/api/scan
 // ---- Pages and routing ----
 // Global pages:       /  (pick a bot), /bots, /logs, /plugins
 // Pages of one bot:   /bot/<id>/<page>, depending on the bot's role.
-const pageTitles={home:'All bots',bots:'Manage bots',logs:'Activity Log',errors:'Errors',plugins:'Plugins',overview:'Overview',storage:'Storage',chests:'Chest Manager','bot-control':'Bot Control',tasks:'Task Queue',settings:'Food & Settings'};
-const globalPages=['home','bots','logs','errors','plugins',...(pluginOn('storage')?['storage']:[])];
+const pageTitles={home:'All bots',bots:'Manage bots',logs:'Activity Log',errors:'Errors',plugins:'Plugins','get-plugins':'Get plugins',overview:'Overview',storage:'Storage',chests:'Chest Manager','bot-control':'Bot Control',tasks:'Task Queue',settings:'Food & Settings'};
+const globalPages=['home','bots','logs','errors','plugins','get-plugins',...(pluginOn('storage')?['storage']:[])];
 // Every bot gets these pages.
 const basePages=['bot-control'];
 // Roles add pages to a bot's menu. A role needs its plugin running. To add a role
@@ -144,8 +151,9 @@ function showPage(){
   if(selectedBotId!==workspaceBot.id){selectedBotId=workspaceBot.id;localStorage.setItem('torik-bot',String(selectedBotId));loadSelectedChat().catch(()=>{});}
   updateBotControls(workspaceBot.state||{});
  }
+ if(TorikStorages.show(page,workspaceBot))return;
  // The global Storage page works on the storage bot, so its Start, Stop and Come buttons must too.
- if(page==='storage'&&!workspaceBot&&botsState.storageBotId!=null&&selectedBotId!==botsState.storageBotId){selectedBotId=botsState.storageBotId;localStorage.setItem('torik-bot',String(selectedBotId));loadSelectedChat().catch(()=>{});}
+ if(page==='storage'&&!workspaceBot&&storageBotShown()!=null&&selectedBotId!==storageBotShown()){selectedBotId=storageBotShown();localStorage.setItem('torik-bot',String(selectedBotId));loadSelectedChat().catch(()=>{});}
  currentPage=page;
  for(const key of sectionIds)$(key).hidden=key!==page;
  document.body.dataset.roles=workspaceBot?botRoles(workspaceBot).join(' ')||'none':'global';
@@ -168,18 +176,19 @@ function showPage(){
  if(page==='home'){renderHome();loadSpeedMode();}
  if(sectionNav[page])renderSectionHub(page);
  if(page==='plugins')loadPlugins().catch(e=>toast(e.message));
+ if(page==='get-plugins')window.TorikGetPlugins?.show();
  if(page==='errors')openErrorsPage();
  updateErrorScope();
  if(page==='bots'){loadVpns().catch(e=>toast(e.message));loadStagger().catch(()=>{});loadGen().catch(()=>{});}
 }
 // ---- Shell: sidebar groups, breadcrumbs, icons, quick search ----
 const ICON={home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',bots:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
- logs:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',plugins:'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',jobs:'M3 7h18v13H3zM8 7V4h8v3M3 13h18',utility:'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z',
+ logs:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',getplugins:'M12 3v12M7 10l5 5 5-5M4 20h16',plugins:'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',jobs:'M3 7h18v13H3zM8 7V4h8v3M3 13h18',utility:'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z',
  config:'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6','bot-control':'M4 17l6-6-6-6M12 19h8',overview:'M3 3v18h18M7 15l4-4 3 3 6-6',storage:'M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8',
  chests:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',tasks:'M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9',settings:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.9H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
  search:'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',chev:'M9 6l6 6-6 6',dot:'M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',bolt:'M13 2L3 14h9l-1 8 10-12h-9z',user:'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',errors:'M12 3l10 18H2zM12 10v5M12 18h.01'};
 const icon=k=>`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]||ICON.dot}"/></svg>`;
-const navIcon={home:'home',bots:'bots',logs:'logs',errors:'errors',plugins:'plugins',jobs:'jobs',utility:'utility',config:'config','bot-control':'bot-control',overview:'overview',storage:'storage',chests:'chests',tasks:'tasks',settings:'settings'};
+const navIcon={home:'home',bots:'bots',logs:'logs',errors:'errors',plugins:'plugins','get-plugins':'getplugins',jobs:'jobs',utility:'utility',config:'config','bot-control':'bot-control',overview:'overview',storage:'storage',chests:'chests',tasks:'tasks',settings:'settings'};
 function crumbs(list){return `<nav class="crumbs" aria-label="Breadcrumb">${list.map(([h,l])=>`<a href="${h}">${esc(l)}</a><span aria-hidden="true">›</span>`).join('')}</nav>`;}
 const openGroups=new Set(JSON.parse(localStorage.getItem('torik-nav-open')||'[]'));
 function sideLink(h,l,active,k,sub){return `<a href="${h}" class="${active?'active':''}${sub?' sub':''}" ${active?'aria-current="page"':''}>${sub?'':icon(navIcon[k]||'dot')}<span>${esc(l)}</span></a>`;}
@@ -190,9 +199,9 @@ function renderSidebar(page){
   return `<div class="nav-group ${open?'open':''}" data-group="${key}"><div class="nav-group-head">${sideLink(`/${key}`,title,g&&page===key,key)}<button class="nav-toggle" type="button" data-toggle-group="${key}" aria-expanded="${open}" aria-label="Show ${esc(title)} pages">${icon('chev')}</button></div>
   <div class="nav-children">${items.map(([h,l,k])=>sideLink(h,l,act(k),k,true)).join('')}</div></div>`;};
  const extras=extraGlobalNav.map(([h,l,k])=>sideLink(h,l,act(k),k)).join('');
- $('global-nav').innerHTML=`${pluginOn('storage')?sideLink('/storage','Storage',act('storage'),'storage'):''}<p class="nav-label">Bots</p>${sideLink('/','All bots',act('home'),'home')}${sideLink('/bots','Manage bots',act('bots'),'bots')}
+ $('global-nav').innerHTML=`${pluginOn('storage')?sideLink('/storage','Storage',act('storage'),'storage'):''}${topNav.map(([h,l,k])=>sideLink(h,l,act(k),k)).join('')}<p class="nav-label">Bots</p>${sideLink('/','All bots',act('home'),'home')}${sideLink('/bots','Manage bots',act('bots'),'bots')}
   ${sections.filter(([k])=>k!=='config').length?`<p class="nav-label">Work</p>${sections.filter(([k])=>k!=='config').map(group).join('')}`:''}
-  <p class="nav-label">System</p>${sections.filter(([k])=>k==='config').map(group).join('')}${extras}${sideLink('/plugins','Plugins',act('plugins'),'plugins')}${sideLink('/logs','Activity Log',act('logs'),'logs')}${sideLink('/errors','Errors',act('errors'),'errors')}`;
+  <p class="nav-label">System</p>${sections.filter(([k])=>k==='config').map(group).join('')}${extras}${sideLink('/plugins','Plugins',act('plugins'),'plugins')}${sideLink('/get-plugins','Get plugins',act('get-plugins'),'get-plugins')}${sideLink('/logs','Activity Log',act('logs'),'logs')}${sideLink('/errors','Errors',act('errors'),'errors')}`;
  $('bot-nav-wrap').hidden=!workspaceBot;
  if(workspaceBot){
   const others=botsState.bots;
@@ -251,7 +260,7 @@ function renderHome(){
   return `<div class="home-card bot-tile ${st.enabled?'':'logged-out'} ${on?'is-online':''}"><a class="home-link" href="/bot/${b.id}/${botHome(b)}"><div class="bot-title"><span class="avatar">${esc((b.name||'?').slice(0,1).toUpperCase())}</span><b>${esc(b.name)}</b><span class="pill ${statusClass(st.status)}">● ${esc(st.status||'offline')}</span></div>
   <span class="home-role ${roles.length?'has-role':''}">${roles.length?roles.map(r=>esc(rolePages[r].label)).join(', '):'No job yet'}</span>
   ${on?`<div class="vitals">${bar(st.health,20,'hp','Health')}${bar(st.food,20,'food','Food')}</div>`:''}
-  <small class="muted">${esc(b.username)}${b.vpn?` · VPN ${esc(vpnLabel(b))}`:''}${pos?` · ${pos}`:''}</small>${st.authCode?'<small class="warn">Needs Microsoft sign-in</small>':''}${!on&&st.error&&st.enabled?`<small class="err-line">${esc(String(st.error).slice(0,90))}</small>`:''}</a>
+  <small class="muted">${esc(b.username)}${b.vpn?` · ${viaWord} ${esc(vpnLabel(b))}`:''}${pos?` · ${pos}`:''}</small>${st.authCode?'<small class="warn">Needs Microsoft sign-in</small>':''}${!on&&st.error&&st.enabled?`<small class="err-line">${esc(String(st.error).slice(0,90))}</small>`:''}</a>
   <div class="home-login">${loginSwitch(b)}</div></div>`;}).join(''):'<div class="empty-state"><b>No bots yet</b><p class="muted">Add a Minecraft account to get started.</p><a class="button" href="/bots">Add your first bot</a></div>';
  const on=bots.filter(b=>b.state?.enabled).length, online=bots.filter(b=>b.state?.status==='online').length;$('home-login-count').textContent=bots.length?`${on} of ${bots.length} logged in`:'';
  const sum=$('home-summary');if(sum){const sp=window.__torikSpeed;const plugs=Array.isArray(window.TORIK_PLUGINS)?window.TORIK_PLUGINS.length:null;
@@ -272,7 +281,7 @@ window.botLoginAll=async on=>{const n=botsState.bots.filter(b=>!!b.state?.enable
 //   scope "role":   a page in the menu of bots that have `role`
 // mount(section, {bot}) runs the first time the page opens, onShow(section, {bot}) every time.
 const pluginPageDefs={};
-const extraGlobalNav=[];
+const extraGlobalNav=[],topNav=[];
 // Menu sections under the main links. A plugin page can pick one with section:"utility";
 // these core-known pages go there by default.
 // A section is one sidebar link that opens a hub page listing its pages.
@@ -280,7 +289,7 @@ const navSectionTitles={jobs:'Jobs',utility:'Utility',config:'Settings'};
 const navSectionIntro={jobs:'Work your bots can do. Pick one to open it.',utility:'Extra tools for your bots. Pick one to open it.',config:'TorikBot settings. Pick one to open it.'};
 // Sidebar order of the sections, and of the pages inside a section's hub.
 const navSectionOrder=['jobs','utility','config'];
-const hubOrder={jobs:['fishing','storage-job','gathering'],utility:['trusted-players','combat','inventory-drop','payout','ride'],config:['general','vpn']};
+const hubOrder={jobs:['fishing','storage-job','gathering'],utility:['trusted-players','combat','inventory-drop','payout','ride'],config:['general','vpn','proxies']};
 const defaultSection={fishing:'jobs',gathering:'jobs','trusted-players':'utility',combat:'utility','inventory-drop':'utility',payout:'utility',ride:'utility'};
 const defaultBlurb={fishing:'Fish with your bots, by hand or AFK at the fishing warp.',gathering:'Send bots out to mine and gather blocks, then bring them home.','storage-job':'Open the storage bot: stored items, chests, sorting and its task queue.','trusted-players':'Players your bots trust: auto-accept their teleport requests and warn about strangers.',combat:'Kill aura, fall and fire safety, totems, eating and escaping players, per bot.','inventory-drop':'Empty a bot\'s inventory into a nearby chest or next to a trusted player, and choose items it never drops.',payout:'Check bot balances and pay money out to a player.',ride:'Sit bots in a minecart or boat and keep them seated.'};
 const sectionNav={};
@@ -300,7 +309,7 @@ function renderSectionHub(key){
  $(key).querySelector('[data-hub]').innerHTML=sectionNav[key].map(([h,l,k])=>{const d=pluginPageDefs[k];const blurb=d?.description||defaultBlurb[k]||'';
   return `<div class="home-card hub-card"><a class="home-link" href="${h}"><span class="hub-icon">${esc(String(l).slice(0,1).toUpperCase())}</span><div class="bot-title"><b>${esc(l)}</b></div>${blurb?`<small class="muted">${esc(blurb)}</small>`:''}</a></div>`;}).join('');
 }
-function globalNav(){return [...(pluginOn('storage')?[['/storage','Storage','storage']]:[]),['/','All bots','home'],['/bots','Manage bots','bots'],...extraGlobalNav,['/logs','Activity Log','logs'],['/errors','Errors','errors'],['/plugins','Plugins','plugins']];}
+function globalNav(){return [...(pluginOn('storage')?[['/storage','Storage','storage']]:[]),...topNav,['/','All bots','home'],['/bots','Manage bots','bots'],...extraGlobalNav,['/logs','Activity Log','logs'],['/errors','Errors','errors'],['/plugins','Plugins','plugins'],['/get-plugins','Get plugins','get-plugins']];}
 function registerPluginPage(def){
  if(!def||!/^[a-z][a-z0-9-]{1,40}$/.test(def.id||'')||pageTitles[def.id]){console.warn('TorikUI: bad or duplicate page id',def?.id);return;}
  const sec=document.createElement('section');sec.className='panel';sec.id=def.id;sec.hidden=true;sec.dataset.pluginPage=def.plugin||'1';
@@ -308,7 +317,8 @@ function registerPluginPage(def){
  pageTitles[def.id]=def.title||def.id;sectionIds.push(def.id);pluginPageDefs[def.id]=def;
  if(def.scope==='role'){const r=rolePages[def.role]||(rolePages[def.role]={plugin:def.plugin,label:def.roleLabel||def.role,home:def.id,pages:[]});r.pages.push(def.id);}
  else{globalPages.push(def.id);const link=[`/${def.id}`,def.label||def.title||def.id,def.id];const sec=String(def.section||defaultSection[def.id]||'').toLowerCase().replace(/[^a-z0-9-]/g,'');
-  if(sec)addToSection(sec,link);else extraGlobalNav.push(link);}
+  if(ICON[def.icon])navIcon[def.id]=def.icon; // rc.125: icon, and top:true for a place next to Storage
+  if(sec)addToSection(sec,link);else (def.top?topNav:extraGlobalNav).push(link);}
 }
 // Helpers plugin pages can use.
 Object.assign(window.TorikUI||(window.TorikUI={queue:[]}),{
@@ -413,7 +423,7 @@ async function loadItems(){
  const seq=++itemsRequest;const q=$('search').value;const data=await api('/api/items?q='+encodeURIComponent(q)+'&page='+itemsPage);
  if(seq!==itemsRequest)return;cachedItems=data.items;window.TorikRequests?.know(cachedItems);itemsPage=data.page;itemsPages=data.pages;
  $('inventory-count').textContent=data.total.toLocaleString()+' item variants';$('items-page').textContent=`Page ${itemsPage} / ${itemsPages}`;
- $('items-prev').disabled=itemsPage<=1;$('items-next').disabled=itemsPage>=itemsPages;renderItems();
+ $('items-prev').disabled=itemsPage<=1;$('items-next').disabled=itemsPage>=itemsPages;renderItems();window.TorikStashes?.storageSearch(q);
 }
 const scanTypes=new Set(['scan_chest','scan_all','discover_scan','sort_dropoff','sort_dropoffs','sort_inventory','monitor_dropoffs','deliver','recover_sort','auto_eat']);
 let liveScan=null;
@@ -432,7 +442,7 @@ function renderScan(task){
 }
 function updateScanFromTasks(tasks){const task=tasks.find(t=>scanTypes.has(t.type)&&t.status==='running')||tasks.find(t=>scanTypes.has(t.type)&&t.status==='queued')||tasks.find(t=>scanTypes.has(t.type));liveScan=task||null;renderScan(liveScan);}
 let tasksRequest=0;
-socket.on('scan-progress',task=>{++tasksRequest;liveScan=task;renderScan(task);});
+socket.on('scan-progress',task=>{if(!TorikStorages.mine(task))return;++tasksRequest;liveScan=task;renderScan(task);});
 async function loadTasks() {
   const seq=++tasksRequest;const tasks=await api("/api/tasks");if(seq!==tasksRequest)return;
   updateScanFromTasks(tasks);window.TorikRequests?.showDeliveries(tasks);
@@ -457,17 +467,24 @@ async function refresh(){try{await Promise.all([loadStatus(),loadChests(),loadIt
 // ---- Bots page ----
 const openLogin=new Set();
 const statusClass=st=>st==='online'?'online':['connecting','logged_in','awaiting_sign_in','authenticating'].includes(st)?'pending':'offline';
-function vpnLabel(b){const a=b.state?.vpnActive;return b.vpn==='auto'?`any VPN${a?` (using ${a})`:''}`:b.vpn;}
-function vpnOptions(selected){return ['<option value="">None (this server\'s IP)</option>',...(botsState.vpns.length?[`<option value="auto" ${selected==='auto'?'selected':''}>Any available VPN (auto)</option>`]:[]),...botsState.vpns.map(v=>`<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(v)}</option>`)].join('');}
+// Without VPNs (the Windows and Linux programs) the same field picks a SOCKS5 proxy (js/proxies.js).
+const viaWord=torikPlugins.proxies?'proxy':'VPN',proxyOf=v=>(botsState.proxies||[]).find(p=>p.value===v),isFreeProxy=v=>!!proxyOf(v)?.free;
+for(const el of document.querySelectorAll('.via-word'))el.textContent=viaWord.replace(/^p/,'P');
+function vpnLabel(b){if(torikPlugins.proxies){const a=b.state?.vpnActive;return ['proxy:auto','proxy:free'].includes(b.vpn)?`any${b.vpn==='proxy:free'?' free':''} proxy${a?` (using ${a})`:''}`:proxyOf(b.vpn)?.label||(b.vpn?'(removed)':'');}
+ const a=b.state?.vpnActive;return b.vpn==='auto'?`any VPN${a?` (using ${a})`:''}`:b.vpn;}
+function vpnOptions(selected){
+ if(torikPlugins.proxies){const l=botsState.proxies||[];return ['<option value="">None (your own address)</option>',...(selected&&!proxyOf(selected)?[`<option value="${esc(selected)}" selected>Not available</option>`]:[]),...l.map(p=>`<option value="${esc(p.value)}" ${p.value===selected?'selected':''}>${esc(p.label)}</option>`)].join('');}
+ return ['<option value="">None (this server\'s IP)</option>',...(botsState.vpns.length?[`<option value="auto" ${selected==='auto'?'selected':''}>Any available VPN (auto)</option>`]:[]),...botsState.vpns.map(v=>`<option value="${esc(v)}" ${v===selected?'selected':''}>${esc(v)}</option>`)].join('');}
 function renderBots(){
  // Don't redraw under an open VPN dropdown (states arrive every second).
  if($('bots-list').contains(document.activeElement)&&(document.activeElement.tagName==='SELECT'||(document.activeElement.tagName==='INPUT'&&document.activeElement.type!=='checkbox')))return;
  for(const d of document.querySelectorAll('#bots-list details[data-bot]'))(d.open?openLogin.add(+d.dataset.bot):openLogin.delete(+d.dataset.bot));
- const {bots,storageBotId}=botsState;
+ const {bots,storageBotId}=botsState;TorikStorages.update(botsState);TorikStorages.render(bots);
+ document.documentElement.classList.toggle('no-proxies',!!torikPlugins.proxies&&!botsState.proxies?.length&&!bots.some(b=>b.vpn));
  const ipOf=b=>b.vpn==='auto'?(b.state?.vpnActive||'auto:'+b.id):(b.vpn||'');const counts={};for(const b of bots)counts[ipOf(b)]=(counts[ipOf(b)]||0)+1;
- $('bots-list').innerHTML=bots.length?bots.map(b=>{const st=b.state||{};const shared=counts[ipOf(b)]>1&&!torikPlugins.localOnly;
-  return `<article class="bot-card"><div class="bot-main"><div class="bot-title"><b>${esc(b.name)}</b>${!pluginOn('storage')?'':b.id===storageBotId?'<span class="plugin-state running">Storage bot</span>':b.storageHelper?'<span class="plugin-state running">Storage helper</span>':''}<span class="pill ${statusClass(st.status)}">● ${esc(st.status||'offline')}</span></div>
-  <p class="muted">${esc(b.username)} · ${b.auth==='offline'?'offline login':'Microsoft login'}${shared?` · <span class="warn">shares its IP with ${counts[ipOf(b)]-1} other bot(s)</span>`:''}${b.vpn==='auto'?` · ${st.vpnActive?`using VPN ${esc(st.vpnActive)}`:'picks a VPN when it connects'}`:''}${b.needsRegister?' · <span class="plugin-state">Registers on first join</span>':''}</p>
+ $('bots-list').innerHTML=bots.length?bots.map(b=>{const st=b.state||{};const shared=counts[ipOf(b)]>1&&!torikPlugins.localOnly&&!torikPlugins.proxies;
+  return `<article class="bot-card"><div class="bot-main"><div class="bot-title"><b>${esc(b.name)}</b>${!pluginOn('storage')?'':b.id===storageBotId?'<span class="plugin-state running">Storage bot</span>':b.storageHelper?'<span class="plugin-state running">Storage helper</span>':TorikStorages.tag(b)}<span class="pill ${statusClass(st.status)}">● ${esc(st.status||'offline')}</span></div>
+  <p class="muted">${esc(b.username)} · ${b.auth==='offline'?'offline login':'Microsoft login'}${shared?` · <span class="warn">shares its IP with ${counts[ipOf(b)]-1} other bot(s)</span>`:''}${torikPlugins.proxies&&b.vpn?` · ${st.vpnActive?`using proxy ${esc(st.vpnActive)}`:'joins only through a proxy'}`:b.vpn==='auto'?` · ${st.vpnActive?`using VPN ${esc(st.vpnActive)}`:'picks a VPN when it connects'}`:''}${b.needsRegister?' · <span class="plugin-state">Registers on first join</span>':''}</p>
   ${st.authCode?`<p class="auth-code">Sign in this account: open <a href="${esc(st.authCode.url)}" target="_blank" rel="noopener">${esc(st.authCode.url)}</a> and enter <b>${esc(st.authCode.code)}</b></p>`:''}
   ${st.error&&!st.authCode?`<p class="plugin-error">${esc(st.error)}</p>`:''}
   <details class="login-box" data-bot="${b.id}" ${openLogin.has(b.id)?'open':''}><summary>Auto-login ${b.hasLoginPassword?'<span class="plugin-state running">On</span>':'<span class="plugin-state">Off</span>'}</summary>
@@ -477,15 +494,18 @@ function renderBots(){
    <label>Send as<input id="lc-${b.id}" maxlength="200" placeholder="/login {password}" value="${esc(b.loginCommand||'')}"></label></div>
    <div class="login-actions"><button class="button" onclick="saveLogin(${b.id})">Save</button>${b.hasLoginPassword?`<button class="action danger" onclick="saveLogin(${b.id},true)">Turn off</button>`:''}<small class="muted">"Send as" defaults to <code>/login {password}</code>. Change it only if your server uses another command.</small></div>
   </details></div>
-  <div class="bot-actions"><label class="vpn-label">VPN <select onchange="setBotVpn(${b.id},this.value,this)">${vpnOptions(b.vpn)}</select></label>
+  <div class="bot-actions"><label class="vpn-label via-label">${viaWord.replace(/^p/,'P')} <select onchange="setBotVpn(${b.id},this.value,this)">${vpnOptions(b.vpn)}</select></label>
   ${loginSwitch(b)}
-  ${b.id===storageBotId||!pluginOn('storage')?'':`<button class="action" onclick="makeStorageBot(${b.id})">Make storage bot</button>`}
-  ${b.id===storageBotId||!pluginOn('storage')?'':`<button class="action" title="Storage helpers share the storage work (Drop-Off sorting, trash and compacting, deliveries) with the storage bot. They use the storage bot's settings and never open the same chest at the same time." onclick="setStorageHelper(${b.id},${!b.storageHelper})">${b.storageHelper?'Stop helping storage':'Help with storage'}</button>`}
+  ${TorikStorages.controls(b,storageBotId)}
+  ${b.id===storageBotId||TorikStorages.ofBot(b.id)||!pluginOn('storage')?'':`<button class="action" onclick="makeStorageBot(${b.id})">Make storage bot</button>`}
+  ${b.id===storageBotId||TorikStorages.ofBot(b.id)||!pluginOn('storage')?'':`<button class="action" title="Storage helpers share the storage work (Drop-Off sorting, trash and compacting, deliveries) with the storage bot. They use the storage bot's settings and never open the same chest at the same time." onclick="setStorageHelper(${b.id},${!b.storageHelper})">${b.storageHelper?'Stop helping storage':'Help with storage'}</button>`}
   <button class="action" onclick="controlThisBot(${b.id})">Control</button>
   <button class="action danger" onclick="removeBot(${b.id},'${esc(b.name)}')">Remove</button></div></article>`;}).join(''):'<p class="muted">No bots yet. Add your first account below.</p>';
- for(const id of ['bot-add-vpn','gen-vpn']){const sel=$(id);const keep=sel.dataset.touched?sel.value:(botsState.vpns.length?'auto':'');sel.innerHTML=vpnOptions(keep);if(!sel.dataset.bound){sel.dataset.bound=1;sel.addEventListener('change',()=>sel.dataset.touched=1);}}
+ for(const id of ['bot-add-vpn','gen-vpn']){const sel=$(id);const keep=sel.dataset.touched?sel.value:(botsState.vpns.length?'auto':'');sel.innerHTML=vpnOptions(keep);if(!sel.dataset.bound){sel.dataset.bound=1;sel.addEventListener('change',()=>{sel.dataset.touched=1;ownPasswordBox();});}}
+ ownPasswordBox();
  const picker=$('bot-picker');picker.innerHTML=bots.map(b=>`<option value="${b.id}" ${b.id===selectedBotId?'selected':''}>${esc(b.name)}${b.id===storageBotId&&pluginOn('storage')?' (storage)':''}</option>`).join('');picker.hidden=bots.length<2;
 }
+function ownPasswordBox(){$('gen-own-password-label').hidden=!isFreeProxy($('gen-vpn').value);}
 // Generate new cracked account: random name (editable), password or the saved default.
 let genDefaults=null;
 function renderGenDefaults(){const d=genDefaults;if(!d)return;$('gen-default-state').textContent=d.hasPassword?'Default password saved':'No default password';$('gen-default-state').className='plugin-state'+(d.hasPassword?' running':'');$('gen-clear-password').hidden=!d.hasPassword;
@@ -494,7 +514,7 @@ function renderGenDefaults(){const d=genDefaults;if(!d)return;$('gen-default-sta
 async function loadGen(){const r=await api('/api/new-account');genDefaults=r;renderGenDefaults();if(!$('gen-username').value)$('gen-username').value=r.suggestedName;}
 $('gen-reroll').addEventListener('click',async()=>{try{const r=await api('/api/new-account');$('gen-username').value=r.suggestedName;}catch(e){toast(e.message);}});
 $('gen-account').addEventListener('submit',async e=>{e.preventDefault();const btn=e.submitter;if(btn)btn.disabled=true;
- try{const r=await api('/api/new-account',{method:'POST',body:JSON.stringify({username:$('gen-username').value.trim()||undefined,password:$('gen-password').value||undefined,vpn:$('gen-vpn').value||null,start:$('gen-start').checked})});
+ try{const r=await api('/api/new-account',{method:'POST',body:JSON.stringify({username:$('gen-username').value.trim()||undefined,password:$('gen-password').value||undefined,vpn:$('gen-vpn').value||null,ownPassword:isFreeProxy($('gen-vpn').value)&&$('gen-own-password').checked,start:$('gen-start').checked})});
   botsState=r;renderBots();loadVpns().catch(()=>{});$('gen-password').value='';$('gen-username').value='';loadGen().catch(()=>{});
   toast(`Created ${r.created.name}. ${$('gen-start').checked?'It registers when it joins, then logs back in.':'It registers on its first join.'}`);}
  catch(err){toast(err.message);}finally{if(btn)btn.disabled=false;}});
@@ -504,7 +524,7 @@ $('gen-clear-password').addEventListener('click',()=>{if(confirm('Clear the defa
 async function loadStagger(){const r=await api('/api/bots-stagger');$('stagger-min').value=r.min;$('stagger-max').value=r.max;}
 $('bot-stagger').addEventListener('submit',async e=>{e.preventDefault();try{const r=await api('/api/bots-stagger',{method:'PUT',body:JSON.stringify({min:Number($('stagger-min').value),max:Number($('stagger-max').value)})});$('stagger-min').value=r.min;$('stagger-max').value=r.max;toast(`Bots join and leave ${r.min}-${r.max}s apart`);}catch(err){toast(err.message);}});
 async function loadBots(){
- botsState=await api('/api/bots');botsLoaded=true;
+ botsState=await api('/api/bots');botsLoaded=true;TorikStorages.update(botsState);
  if(!selectedBot())selectedBotId=botsState.storageBotId;
  renderBots();const b=selectedBot();if(b)updateBotControls(b.state);
  if(currentPage==='home')renderHome();
@@ -516,13 +536,27 @@ async function selectBot(id){selectedBotId=Number(id);localStorage.setItem('tori
 $('bot-picker').addEventListener('change',e=>selectBot(e.target.value).catch(err=>toast(err.message)));
 window.controlThisBot=async id=>{go(`/bot/${id}/bot-control`);};
 window.botPower=async(id,action)=>{try{await api(`/api/bots/${id}/${action}`,{method:'POST'});await loadBots();}catch(e){toast(e.message);}};
-window.setBotVpn=async(id,vpn,select)=>{try{botsState=await api(`/api/bots/${id}`,{method:'PATCH',body:JSON.stringify({vpn:vpn||null})});renderBots();loadVpns().catch(()=>{});toast(vpn==='auto'?'Uses any available VPN from its next connection':vpn?`Uses VPN ${vpn} from its next connection`:'Uses this server\'s IP from its next connection');}catch(e){toast(e.message);loadBots();}};
+// Set to a free proxy with a password other bots have too: TorikBot asks first (core/src/bot/bots.js freeProxyQuestion).
+async function toFreeProxy(id,vpn,question){
+ const pick=await ask('This bot shares its login password',question+' Give this bot a random password of its own first? It changes the password on the server with /changepassword, so it has to be logged in.',[['own','Give it its own password'],['anyway','Use the shared password anyway'],['','Cancel']]);
+ if(!pick){document.activeElement?.blur();return loadBots();}
+ if(pick==='own'){toast('Changing the password on the server...');
+  const {password:r}=await api(`/api/bots/${id}/own-password`,{method:'POST',signal:AbortSignal.timeout(30000)});
+  if(r.result!=='changed'){document.activeElement?.blur();await loadBots();await ask('The password may not have changed',r.result==='refused'?`The server didn't change it: "${r.text}". The bot keeps its old password and stays on its present connection.`:"The server didn't confirm the change. The bot stays on its present connection; at its next login TorikBot tries the old password, then the new one. After that you can pick the free proxy again.",[['ok','OK']]);return;}}
+ return setBotVpn(id,vpn,null,true);
+}
+window.setBotVpn=async(id,vpn,select,sharedOk)=>{if(torikPlugins.proxies){
+ try{botsState=await api(`/api/bots/${id}`,{method:'PATCH',body:JSON.stringify({vpn:vpn||null,sharedOk})});document.activeElement?.blur();renderBots();toast(vpn?'Joins only through a proxy from now on':'Joins from your own address from now on');}
+ catch(e){if(e.data?.sharedPassword)return toFreeProxy(id,vpn,e.data.error).catch(x=>{toast(x.message);document.activeElement?.blur();loadBots();});toast(e.message);document.activeElement?.blur();loadBots();}return;}
+ try{botsState=await api(`/api/bots/${id}`,{method:'PATCH',body:JSON.stringify({vpn:vpn||null})});renderBots();loadVpns().catch(()=>{});toast(vpn==='auto'?'Uses any available VPN from its next connection':vpn?`Uses VPN ${vpn} from its next connection`:'Uses this server\'s IP from its next connection');}catch(e){toast(e.message);loadBots();}};
 window.saveLogin=async(id,clear=false)=>{const body=clear?{loginPassword:''}:{loginButton:$('lb-'+id).value,loginCommand:$('lc-'+id).value};const pw=$('lp-'+id)?.value;if(!clear&&pw)body.loginPassword=pw;
  try{document.activeElement?.blur();botsState=await api(`/api/bots/${id}`,{method:'PATCH',body:JSON.stringify(body)});renderBots();toast(clear?'Auto-login turned off':'Auto-login saved. It runs the next time this bot joins');}catch(e){toast(e.message);}};
 window.setStorageHelper=async(id,on)=>{try{botsState=await api(`/api/bots/${id}/storage-helper`,{method:'POST',body:JSON.stringify({on})});renderBots();toast(on?'This bot now helps with storage work':'This bot no longer helps with storage work');loadStatus();}catch(e){toast(e.message);}};
 window.makeStorageBot=async id=>{try{botsState=await api(`/api/bots/${id}/storage`,{method:'POST'});renderBots();toast('Storage bot changed');loadStatus();}catch(e){toast(e.message);}};
 window.removeBot=async(id,name)=>{if(!confirm(`Remove ${name}? It disconnects now. Its Microsoft sign-in stays cached on the server.`))return;try{botsState=await api(`/api/bots/${id}`,{method:'DELETE'});renderBots();loadVpns().catch(()=>{});}catch(e){toast(e.message);}};
-$('bot-add').addEventListener('submit',async e=>{e.preventDefault();try{botsState=await api('/api/bots',{method:'POST',body:JSON.stringify({name:$('bot-add-name').value,username:$('bot-add-username').value,auth:$('bot-add-auth').value,vpn:$('bot-add-vpn').value||null,start:$('bot-add-start').checked,loginPassword:$('bot-add-password').value||undefined})});renderBots();loadVpns().catch(()=>{});e.target.reset();$('bot-add-start').checked=true;toast('Bot added');}catch(err){toast(err.message);}});
+$('bot-add').addEventListener('submit',async e=>{e.preventDefault();const add=async sharedOk=>{botsState=await api('/api/bots',{method:'POST',body:JSON.stringify({sharedOk,name:$('bot-add-name').value,username:$('bot-add-username').value,auth:$('bot-add-auth').value,vpn:$('bot-add-vpn').value||null,start:$('bot-add-start').checked,loginPassword:$('bot-add-password').value||undefined})});renderBots();loadVpns().catch(()=>{});e.target.reset();$('bot-add-start').checked=true;toast('Bot added');};
+ try{await add();}catch(err){if(!err.data?.sharedPassword)return toast(err.message);
+  if(await ask('This bot shares its login password',err.message+' It is safer to give it a password you use nowhere else.',[['back','Change the password'],['anyway','Use it anyway']])==='anyway')add(true).catch(x=>toast(x.message));}});
 async function loadVpns(refresh=false){
  $('vpn-list').innerHTML='<p class="muted">Checking VPNs…</p>';
  const {vpns}=await api('/api/vpns'+(refresh?'?refresh=1':''));
@@ -535,33 +569,25 @@ function renderPlugins(){
  const {plugins,supervised,busy}=pluginState;
  $('plugins-list').innerHTML=plugins.length?plugins.map(p=>{
   const state=p.error&&p.enabled&&!p.restartNeeded?['failed','Failed to load']:p.removing?['pending','Removed after restart']:p.restartNeeded?['pending',p.enabled?'On after restart':'Off after restart']:p.loaded?['running','Running']:['off','Off'];
-  return `<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.title||p.name)}</b>${p.version?`<small>v${esc(p.version)}</small>`:''}<span class="plugin-state ${state[0]}">${state[1]}</span></div><p class="muted">${esc(p.description||'No description')}</p>${p.error?`<p class="plugin-error">${esc(p.error)}</p>`:''}</div><div class="bot-actions"><label class="login-switch" title="${p.enabled?'Turn off':'Turn on'}"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePlugin('${esc(p.name)}',this.checked,this)" aria-label="Enable ${esc(p.name)}"><span></span></label>${pluginState.library&&!p.removing?`<button type="button" class="action danger" onclick="removePlugin('${esc(p.name)}')">Remove</button>`:p.removing?`<button type="button" class="action" onclick="keepPlugin('${esc(p.name)}')">Keep</button>`:''}</div></article>`;
- }).join(''):'<p class="muted">'+(pluginState.library?'No plugins yet. Add the ones you want below.':'No plugins found. Put plugin folders in plugins/.')+'</p>';
+  return `<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.title||p.name)}</b>${p.version?`<small>v${esc(p.version)}</small>`:''}<span class="plugin-state ${state[0]}">${state[1]}</span></div><p class="muted">${esc(p.description||'No description')}</p>${p.error?`<p class="plugin-error">${esc(p.error)}</p>`:''}</div><div class="bot-actions"><label class="switch" title="${p.enabled?'Turn off':'Turn on'}"><input type="checkbox" ${p.enabled?'checked':''} onchange="togglePlugin('${esc(p.name)}',this.checked,this)" aria-label="Enable ${esc(p.name)}"><span></span></label>${pluginState.library&&!p.removing?`<button type="button" class="action danger" onclick="removePlugin('${esc(p.name)}')">Remove</button>`:p.removing?`<button type="button" class="action" onclick="keepPlugin('${esc(p.name)}')">Keep</button>`:''}</div></article>`;
+ }).join(''):'<p class="muted">'+(pluginState.library?'No plugins yet. Add the ones you want on the Get plugins page.':'No plugins found. Put plugin folders in plugins/.')+'</p>';
  const installed=[...new Set(pluginState.installed||[])];
  const pending=plugins.some(p=>p.restartNeeded)||installed.length>0;
  $('restart-app').hidden=!pending;$('restart-app').disabled=!supervised;
  $('plugins-note').textContent=pending?(supervised?(busy?'Restart needed. The running task stops at a safe point and carries on after the restart.':'Restart needed to apply your changes. The bot reconnects automatically.'):'Restart needed to apply your changes. Run "docker compose restart" (or restart the app) on the server.'):'Turning a plugin on or off takes effect after TorikBot restarts. Its data is kept while it is off.';
  if(installed.length)$('plugins-note').textContent=`Added since the last start: ${installed.map(n=>pluginState.library?.find(p=>p.name===n)?.title||n).join(', ')}. `+$('plugins-note').textContent;
- const up=pluginState.upload||{};$('plugin-zip').disabled=$('plugin-upload-btn').disabled=!up.enabled;
- if(!up.enabled)$('plugin-upload-note').innerHTML='<span class="warn">Uploads are off until the dashboard has a password. '+(torikPlugins.localOnly?'Set one in <a href="/general">Settings → General</a>.':'Add <code>DASHBOARD_PASSWORD=something-long</code> to <code>.env</code> on the server and restart.')+' Uploading a plugin runs its code on your '+(torikPlugins.localOnly?'computer':'server')+', so it needs a password.</span>';
- else if(up.mounted===false&&!$('plugin-upload-note').dataset.result)$('plugin-upload-note').innerHTML='<span class="warn">plugins/ is not shared with the server folder, so uploads are lost when the container is rebuilt. Add <code>./plugins:/app/plugins</code> under volumes in docker-compose.yml.</span>';
+ const up=pluginState.upload||{},may=up.enabled||up.own;$('plugin-zip').disabled=$('plugin-upload-btn').disabled=!may;
+ const how=torikPlugins.localOnly?'Set one in <a href="/general">Settings → General</a>.':'Add <code>DASHBOARD_PASSWORD=something-long</code> to <code>.env</code> on the server and restart.';
+ if(!up.enabled&&!$('plugin-upload-note').dataset.result)$('plugin-upload-note').innerHTML=may?`TorikBot's own plugins can be added right away. Plugins from anyone else need a dashboard password first. ${how}`:`<span class="warn">Uploads are off until the dashboard has a password. ${how} Uploading a plugin runs its code on your ${torikPlugins.localOnly?'computer':'server'}, so it needs a password.</span>`;
+ if(may&&up.mounted===false&&!$('plugin-upload-note').dataset.result)$('plugin-upload-note').innerHTML='<span class="warn">plugins/ is not shared with the server folder, so uploads are lost when the container is rebuilt. Add <code>./plugins:/app/plugins</code> under volumes in docker-compose.yml.</span>';
  $('sign-out').hidden=!pluginState.auth;
  renderLibrary();renderCore();
 }
-// ---- Plugin library: add or remove the plugins that come with TorikBot ----
+// ---- Adding plugins has its own page (js/get-plugins.js) ----
 function renderLibrary(){
- const all=pluginState.library,box=$('plugin-library');box.hidden=!all;if(!all)return;
- const missing=all.filter(p=>!p.installed),title=n=>all.find(p=>p.name===n)?.title||n,names=l=>l.map(n=>esc(title(n))).join(', ');
- $('plugin-library-note').textContent=missing.length?'These come with TorikBot, checked against the copies it was released with. Adding one needs no internet. Each works by itself unless it says otherwise.':'You have every plugin that comes with TorikBot.';
- $('plugin-library-list').innerHTML=missing.map(p=>`<article class="plugin-card"><div class="plugin-info"><div class="plugin-title"><b>${esc(p.title)}</b><small>v${esc(p.version)}</small></div><p class="muted">${esc(p.description)}</p>${p.needs.length?`<p class="muted"><b>Needs:</b> ${names(p.needs)} (added with it)</p>`:''}${p.worksWith.length?`<p class="muted"><b>Does more with:</b> ${names(p.worksWith)}</p>`:''}${Object.keys(p.without).length?`<details><summary class="muted">What it does without them</summary>${Object.entries(p.without).map(([k,t])=>`<p class="muted">Without ${names(k.split(','))}, it ${esc(t)}</p>`).join('')}</details>`:''}</div><button type="button" class="button" data-add-plugin="${esc(p.name)}">Add</button></article>`).join('');
- $('plugin-library-all').hidden=missing.length<2;
+ const n=pluginState.updates||0,all=pluginState.library;$('plugin-library').hidden=!all&&!pluginState.storeOn;
+ $('plugin-library-note').textContent=n?`${n===1?'One plugin has':n+' plugins have'} an update.`:'See every plugin, what it works best with, and add the ones you want.';
 }
-async function addPlugins(names){
- try{for(const n of names)pluginState=await api('/api/plugins/library/'+encodeURIComponent(n),{method:'POST'});renderPlugins();toast(names.length>1?'All plugins added. Restart to use them.':'Added. Restart to use it.');}
- catch(e){renderPlugins();toast(e.message);}
-}
-$('plugin-library').addEventListener('click',e=>{const b=e.target.closest('[data-add-plugin]');if(b){b.disabled=true;addPlugins([b.dataset.addPlugin]);}});
-$('plugin-library-all').onclick=()=>addPlugins(pluginState.library.filter(p=>!p.installed).map(p=>p.name));
 window.keepPlugin=async name=>{try{pluginState=await api('/api/plugins/library/'+encodeURIComponent(name)+'/keep',{method:'POST'});renderPlugins();}catch(e){toast(e.message);}};
 window.removePlugin=async name=>{
  const p=pluginState.plugins.find(x=>x.name===name),t=p?.title||name;
@@ -609,20 +635,23 @@ $('core-rollback').onclick=async()=>{
  try{const data=await api('/api/system/core/rollback',{method:'POST',body:JSON.stringify({})});pluginState=data;renderPlugins();toast('Previous core staged. Restart to apply.');}catch(e){toast(e.message);}
 };
 $('plugin-upload').onsubmit=async e=>{
- e.preventDefault();const file=$('plugin-zip').files[0];if(!file)return toast('Choose a .zip file first');
- const note=$('plugin-upload-note');note.textContent='Uploading…';$('plugin-upload-btn').disabled=true;
+ e.preventDefault();const files=[...$('plugin-zip').files];if(!files.length)return toast('Choose a .zip file first');
+ const note=$('plugin-upload-note'),told=[],names=[];note.textContent='Uploading…';$('plugin-upload-btn').disabled=true;
  try{
-  const send=trust=>fetch('/api/plugins/upload'+(trust?'?trust=1':''),{method:'POST',headers:{'Content-Type':'application/zip'},body:file});
-  let res=await send();
-  if(res.status===401){location.href='/login?next=/plugins';return;}
-  let data=await res.json();
-  if(data.unknown){if(!confirm(data.error+'\n\nAdd it?')){note.textContent='Not added.';return;}res=await send(true);data=await res.json();}
-  if(!res.ok)throw new Error(data.error||'Upload failed');
-  const r=data.result;pluginState=data;note.dataset.result='1';
-  note.innerHTML=`<b>${esc(r.name)}</b> ${r.replaced?`updated${r.previousVersion?` from v${esc(r.previousVersion)}`:''}`:'installed'}${r.version?` to v${esc(r.version)}`:''}. `+(r.missingPackages.length?`<span class="warn">It needs packages that aren't installed (${esc(r.missingPackages.join(', '))}), so it will fail to load until the image is rebuilt with them.</span>`:(pluginState.supervised?'Press <b>Restart to apply</b> to load it.':'Restart TorikBot to load it.'));
-  $('plugin-zip').value='';renderPlugins();
+  for(const file of files){
+   const send=trust=>fetch('/api/plugins/upload'+(trust?'?trust=1':''),{method:'POST',headers:{'Content-Type':'application/zip'},body:file}),many=files.length>1?`${file.name}: `:'';
+   let res=await send();
+   if(res.status===401){location.href='/login?next=/plugins';return;}
+   let data=await res.json();
+   if(data.unknown){if(!confirm(many+data.error+'\n\nAdd it?')){told.push(esc(many)+'Not added.');continue;}res=await send(true);data=await res.json();}
+   if(!res.ok){if(!many)throw new Error(data.error||'Upload failed');told.push(`<span class="warn">${esc(many+(data.error||'Upload failed'))}</span>`);continue;}
+   const r=data.result;pluginState=data;names.push(r.name);
+   told.push(`<b>${esc(r.name)}</b> ${r.replaced?`updated${r.previousVersion?` from v${esc(r.previousVersion)}`:''}`:'installed'}${r.version?` to v${esc(r.version)}`:''}.`+(r.missingPackages.length?` <span class="warn">It needs packages that aren't installed (${esc(r.missingPackages.join(', '))}), so it will fail to load until the image is rebuilt with them.</span>`:''));
+  }
+  note.dataset.result='1';note.innerHTML=told.join('<br>')+(names.length?' '+(pluginState.supervised?'Press <b>Restart to apply</b> to load it.':'Restart TorikBot to load it.'):'');
+  $('plugin-zip').value='';renderPlugins();if(names.length===1)window.TorikGetPlugins?.added(names[0]);
  }catch(err){note.textContent=err.message;toast(err.message);}
- finally{$('plugin-upload-btn').disabled=!(pluginState?.upload?.enabled);}
+ finally{$('plugin-upload-btn').disabled=!(pluginState?.upload?.enabled||pluginState?.upload?.own);}
 };
 $('sign-out').onclick=async()=>{try{await fetch('/api/logout',{method:'POST'});}catch{}location.href='/login';};
 $('sign-out').hidden=!torikPlugins.auth;
@@ -703,7 +732,7 @@ $("clear-chat").addEventListener("click", async () => {
     consoleLine("Chat history cleared. New server messages will appear here.", "system");
   } catch (e) { toast(e.message); }
 });
-socket.on("status",data=>{const b=data.bot;if(workspaceBot&&workspaceBot.id===b.id){$("connection").textContent=`● ${b.status}`;$("connection").className="pill "+(b.status==="online"?"online":"offline");}if(b.position)$("position").textContent=`${b.position.x.toFixed(1)}, ${b.position.y.toFixed(1)}, ${b.position.z.toFixed(1)}`;$("unique").textContent=(data.totals?.unique_items??0).toLocaleString();$("total").textContent=(data.totals?.total_items??0).toLocaleString();updateBotControls(b);});
+socket.on("status",data=>{if(!TorikStorages.mine(data))return;const b=data.bot;if(workspaceBot&&workspaceBot.id===b.id){$("connection").textContent=`● ${b.status}`;$("connection").className="pill "+(b.status==="online"?"online":"offline");}if(b.position)$("position").textContent=`${b.position.x.toFixed(1)}, ${b.position.y.toFixed(1)}, ${b.position.z.toFixed(1)}`;$("unique").textContent=(data.totals?.unique_items??0).toLocaleString();$("total").textContent=(data.totals?.total_items??0).toLocaleString();updateBotControls(b);});
 // rc.64: a burst of task updates (or 20 bots' states every second) redrew the page and asked
 // the server again for every single event. Now they are gathered and handled together.
 const torikLater=(fn,ms)=>{let t=null;return()=>{if(!t)t=setTimeout(()=>{t=null;fn();},ms);};};
@@ -713,6 +742,7 @@ let staleWhileHidden=false;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&staleWhileHidden){staleWhileHidden=false;finishedSoon();}});
 const botsSoon=torikLater(()=>{renderBots();if(currentPage==='home')renderHome();},500);
 socket.on("task", task=>{
+  if(!TorikStorages.mine(task))return;
   ++tasksRequest;
   if(scanTypes.has(task.type)&&(task.status==='running'||task.id===liveScan?.id)){liveScan={...task};renderScan(liveScan);}
   tasksSoon();

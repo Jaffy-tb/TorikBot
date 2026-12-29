@@ -24,7 +24,7 @@ test("words become blocks", () => {
 });
 
 const bag = list => { const slots = Array(46).fill(null); for (const [slot, name, count, more] of list) slots[slot] = { slot, name, count, stackSize: 64, type: registry.itemsByName[name].id, ...more }; return { registry, inventory: { slots } }; };
-const rules = (cfg, wanted, more = {}) => ({ cfg: complete(cfg), wanted: new Set(wanted), secured: new Set(), ...more });
+const rules = (cfg, wanted, more = {}) => ({ cfg: complete({ onlyWanted: false, ...cfg }), wanted: new Set(wanted), secured: new Set(), ...more });
 test("the inventory is sorted into keep, haul, key items and junk", () => {
   const bot = bag([[9, "cobblestone", 64], [10, "cobblestone", 64], [11, "cobblestone", 1], [12, "diamond", 5], [13, "iron_pickaxe", 1], [14, "granite", 20], [15, "bread", 10], [16, "rotten_flesh", 64], [17, "tripwire_hook", 1, { customName: "Vote Key" }], [18, "raw_copper", 3], [19, "raw_gold", 5], [20, "oak_sapling", 5], [21, "granite", 3, { customName: "Trophy" }]]);
   const c = pack.sortOut(bot, rules({}, ["diamond"], { secured: new Set(["raw_copper"]) }));
@@ -36,6 +36,20 @@ test("storage's limits decide over the junk list: short of it goes home, over it
   assert.deepEqual(kinds({ room }), ["filler", "filler", "junk", "junk", "junk", "junk"]);
   assert.deepEqual(kinds({ room, wanted: new Set(["cobblestone", "raw_gold"]) }), ["filler", "filler", "junk", "haul", "junk", "haul"]);
   assert.deepEqual(kinds(), ["junk", "junk", "junk", "find", "junk", "junk"]);
+});
+test("only what was asked for goes home, also with settings from before that rule", () => {
+  const bot = bag([[9, "cobblestone", 64], [10, "cobblestone", 9], [11, "coal", 30], [12, "diamond", 5], [13, "iron_pickaxe", 1], [14, "raw_gold", 20], [15, "bread", 10], [16, "beef", 3], [17, "tripwire_hook", 1, { customName: "Vote Key" }], [18, "raw_iron", 30], [19, "raw_iron", 5], [20, "bone", 5], [21, "granite", 3, { customName: "Trophy" }], [22, "totem_of_undying", 1]]);
+  const old = { cfg: complete({ resources: ["diamond"] }), wanted: new Set(["diamond"]), secured: new Set(), room: () => 5000 }, kinds = r => [...pack.sortOut(bot, r)].sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  assert.deepEqual(kinds(old), ["keep", "junk", "junk", "haul", "keep", "junk", "keep", "keep", "key", "junk", "junk", "junk", "find", "keep"]);
+  // A request for coal while 30 raw iron of the bot's own job were on board: those go home, more don't.
+  assert.deepEqual(kinds({ ...old, wanted: new Set(["coal"]), secured: new Set(["raw_iron"]), securedMost: () => 30 }).slice(2, 11), ["haul", "junk", "keep", "junk", "keep", "keep", "key", "secured", "junk"]);
+});
+test("of picked-up gear only the best ordinary piece stays, and nothing special goes", () => {
+  const worn = [{ type: "damage", data: 40 }], bot = bag([[9, "bow", 1, { components: worn }], [10, "bow", 1], [11, "bow", 1, { components: worn }], [12, "golden_sword", 1], [13, "diamond_sword", 1], [14, "iron_sword", 1, { customName: "Old Friend" }],
+    [15, "iron_helmet", 1], [16, "crossbow", 1], [17, "stone_pickaxe", 1], [18, "stone_pickaxe", 1], [19, "golden_boots", 1], [20, "iron_boots", 1], [21, "bow", 1, { components: [{ type: "enchantments", data: {} }] }], [22, "fishing_rod", 1]]);
+  bot.inventory.slots[5] = { name: "netherite_helmet", count: 1, slot: 5 };
+  const kinds = cfg => [...pack.sortOut(bot, { cfg: complete({ resources: ["diamond"], ...cfg }), wanted: new Set(["diamond"]), secured: new Set() })].filter(x => x[1] !== "keep").map(x => x[0]).sort((a, b) => a - b);
+  assert.deepEqual(kinds({}), [9, 10, 11, 12, 13, 15, 19]); assert.deepEqual(kinds({ keepItems: ["bow", "diamond_sword"] }), [12, 15, 19]); assert.deepEqual(kinds({ onlyWanted: false }), []);
 });
 test("junk list: text around a star, and an empty list means nothing is junk", () => {
   assert.ok(pack.onList(["*_sapling", "a.b"], "oak_sapling") && !pack.onList(["*_sapling", "a.b"], "sapling_x") && !pack.onList(["a.b"], "axb"));
@@ -68,7 +82,7 @@ test("the ghost check goes off for 10, then 20 minutes after six silent breaks, 
   // The library clears the block by itself after a dig; this server never says anything.
   const block = { name: "stone", position: new Vec3(0, 0, 0), hardness: 1.5, stateId: 1 };
   const bot = { _client: new EventEmitter(), entity: { position: new Vec3(0, 0, 0), onGround: true }, digTime: () => 1, dig: async () => { gone = true; }, world: { setBlockStateId() { gone = false; } } };
-  const terrain = { at: () => gone ? { name: "air" } : block, isWater: () => false, mayBreak: () => true };
+  const terrain = { at: () => gone ? { name: "air" } : block, isWater: () => false, bringsDown: () => false, mayBreak: () => true };
   const stats = { mined: 0, ghosts: 0 };
   const d = createDigger({ bot, run: createRun(), cfg: { noGhostBlocks: true }, speed: { delay: () => 5 }, tools: { forBlock: () => ({ ok: true, any: true }) }, handling: {}, terrain, stats, say: t => says.push(t), now: () => clock });
   // Silent for long: the check waits 1.5 s at least, so make its timer quick for this test.

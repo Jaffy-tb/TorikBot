@@ -97,6 +97,7 @@ const FIELDS = {
   foodToCarry: whole(32, 0, 640, { blank: 0 }),
   keepBlocks: whole(64, 0, 576, { blank: 0 }),
   keepItems: names(["totem_of_undying"]),
+  onlyWanted: flag(true),       // nothing but what the job is set to (or the request asks for) goes home
   junkItems: names(JUNK, 200),
   dropUnwanted: oneOf("full", "off", "full", "always"),
   whenFull: oneOf("home", "home", "keep"),
@@ -149,7 +150,7 @@ function apply(current, input) {
 
 // The three JSON rows in core's settings table. Values are kept parsed; they are read again
 // when core says settings changed, or after a second on a core that can't say.
-const KEYS = { jobs: "gathering_jobs", running: "gathering_running", landings: "gathering_home_landing" };
+const KEYS = { jobs: "gathering_jobs", running: "gathering_running", landings: "gathering_home_landing", fullBags: "gathering_full_bags" };
 function createStore(db, now = Date.now) {
   const cache = new Map();
   const version = () => { const v = db.settingsVersion; return typeof v === "function" ? v.call(db) : v; };
@@ -181,6 +182,15 @@ function createStore(db, now = Date.now) {
     },
     save(id, cfg) { change(KEYS.jobs, all => { all[id] = cfg; }); return store.config(id); },
     update(id, input) { cache.delete(KEYS.jobs); return store.save(id, apply(store.config(id), input)); },
+    // Up to 2.0.11 "go home after N items" could be set without showing on the page, and bots went
+    // home with a tenth of a bag. Cleared once; what is set from now on counts. Returns how many had it.
+    clearOldHomeAfter() {
+      if (read(KEYS.fullBags).done) return 0;
+      const had = Object.entries(read(KEYS.jobs)).filter(([, c]) => c?.homeAfter > 0).map(([id]) => id);
+      if (had.length) change(KEYS.jobs, all => { for (const id of had) all[id] = { ...all[id], homeAfter: 0 }; });
+      write(KEYS.fullBags, { done: true });
+      return had.length;
+    },
     // After a trip that left nothing behind there is no old haul to protect any more.
     clearSwitch(id) {
       const { protect, dumpBeforeSwitch, ...rest } = store.config(id);
@@ -210,9 +220,12 @@ function createStore(db, now = Date.now) {
 }
 
 // The storage plugin's chest list, by role. Read at most every 5 s; no table means no chests.
+// A bot of a storage of its own (core rc.121) only gets that one's.
 function createChestList(db, now = Date.now) {
   let at = 0, rows = [];
-  return role => {
+  return (role, id = null) => {
+    const S = globalThis.TorikBotShared?.storages;
+    if (id != null && S?.idOf(id) != null) { try { return S.db(id).prepare("SELECT x,y,z,role FROM chests WHERE enabled=1 AND role=?").all(role); } catch { return []; } }
     if (!at || now() - at > 5000) {
       at = now();
       try { rows = db.prepare("SELECT x,y,z,role FROM chests WHERE enabled=1 AND role IN ('dropoff','food')").all(); } catch { rows = []; }

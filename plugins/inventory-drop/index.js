@@ -43,6 +43,10 @@ module.exports = {
     const jobLabels = () => ({ storage: "Storage", fishing: "Fishing", gathering: "Gathering", ...Object.fromEntries(extraJobs().map(([n, j]) => [n, j.label || n])) });
     const nameOf = id => ctx.bots.list().find(b => b.id === id)?.name || `bot ${id}`;
 
+    // A bot of a storage of its own (core rc.121) puts things into that one's Drop-Off chests.
+    const storages = () => globalThis.TorikBotShared?.storages, inOwn = id => storages()?.idOf(id) != null, idOf = bot => storages()?.idOfBot(bot) ?? null;
+    const sorts = id => id === ctx.bots.storageBotId() || (inOwn(id) && !!ctx.bots.isStorageBot?.(id));
+
     const near = p => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => s.isStorageChest({ x: p.x + dx, y: p.y, z: p.z + dz }));
 
     // The shared walk: retries a path something else stopped, and its time limit stands still
@@ -50,7 +54,7 @@ module.exports = {
     const walkFree = (bot, goal, ms = 30000) => require("./src/core-lib")("hands").walker(bot)(goal, "", ms);
 
     async function run(id, bot, { mode, player, storage }) {
-      const cfg = s.config();
+      const cfg = s.configOf(id);
       const info = ctx.bots.list().find(b => b.id === id);
       const name = info?.name || `bot ${id}`;
       running.set(id, mode);
@@ -60,13 +64,13 @@ module.exports = {
           isTrusted: s.isTrusted, relaxedHand: !storage,
           // Not the storage bot: only the named dump chest (e.g. the storage bot's "dumpchest"),
           // walking to it if it's within 128 blocks.
-          dumpChest: !storage && (named(cfg) || yourChests()) ? async () => {
+          dumpChest: !storage && (named(cfg) || yourChests() || inOwn(id)) ? async () => {
             const keepFoodNames = bot.registry?.foodsByName || {}, kept = keepMatcher(cfg.keepItems);
-            const r = await dumpNear(bot, { cfg, search: 128, goals, dropoffs: s.dropoffs, namedChests: s.namedChests, remember: s.remember,
+            const r = await dumpNear(bot, { cfg, search: 128, goals, dropoffs: () => s.dropoffs(id), namedChests: s.namedChests, remember: s.remember,
               keep: i => (cfg.keepFood && !!keepFoodNames[i.name]) || kept(i.name) || TOOL.test(i.name),   // tools, weapons, armour always stay (the owner)
               walk: (goal, description, ms) => walkFree(bot, goal, ms),
               check: () => { if (live.get(id) !== bot) throw new Error("Bot disconnected"); } });
-            return { stored: r.stored, where: named(cfg) ? `"${named(cfg)}"` : "your chest" };
+            return { stored: r.stored, where: named(cfg) ? `"${named(cfg)}"` : inOwn(id) ? "the Drop-Off chest" : "your chest" };
           } : null,
           skipChest: p => storage && cfg.skipStorageChests && near(p),
           walk: (goal, description) => storage ? ctx.navigation.navigate(bot, goal, { attempts: 2, description }) : walkFree(bot, goal),
@@ -92,10 +96,11 @@ module.exports = {
         || (!!job && !!globalThis.TorikBotShared?.jobs?.[job]?.keep?.(i, id));
     }
     async function trip(id, bot, reason = "you asked it to", { travel = false, dump = null } = {}) {
-      const cfg = s.config();
+      const cfg = s.configOf(id);
       const name = ctx.bots.list().find(b => b.id === id)?.name || `bot ${id}`;
-      if (id === ctx.bots.storageBotId()) throw Object.assign(new Error("The storage bot is already home"), { status: 409 });
+      if (sorts(id)) throw Object.assign(new Error("The storage bot is already home"), { status: 409 });
       if (!bot?.entity) throw Object.assign(new Error("That bot is not in the world right now"), { status: 409 });
+      if (bot.torikAlone?.() && !bot.torikStorage?.()) throw Object.assign(new Error("That bot is on its own (Base building) and doesn't use the chests"), { status: 409 });
       if (running.has(id)) throw Object.assign(new Error("That bot is already busy dropping its inventory"), { status: 409 });
       running.set(id, "home");
       const say = (text, kind) => ctx.bots.notify(id, `Home trip: ${text}`, kind);
@@ -105,7 +110,7 @@ module.exports = {
         // plugin's crops are food, but they are the harvest). Tools still stay unless it says so.
         const base = keepFor(id, bot, cfg), keep = dump ? (i, slot) => !dump(i, slot) && base(i, slot) : base;
         const result = await homeDump(bot, { cfg, keep, goals, say, travel,
-          dropoffs: s.dropoffs, namedChests: s.namedChests, remember: s.remember,
+          dropoffs: () => s.dropoffs(id), namedChests: s.namedChests, remember: s.remember,
           walk: (goal, description, ms) => walkFree(bot, goal, ms),
           check: () => { if (live.get(id) !== bot) throw new Error("Bot disconnected"); } });
         say(result.message, result.left ? "alert" : "info");
@@ -127,19 +132,19 @@ module.exports = {
       namedChest: () => named(s.config()),
       // For a bot that is already home (gathering): put what dump(item, inventorySlot) says
       // into the named chest close by. Returns { stored, left, message }; throws if no chest took anything.
-      dumpHere: (bot, { dump, say = () => {}, check = () => {}, walk }) => dumpNear(bot, { cfg: s.config(), keep: (i, slot) => !dump(i, slot), goals, search: 64,
-        dropoffs: s.dropoffs, namedChests: s.namedChests, remember: s.remember, say,
+      dumpHere: (bot, { dump, say = () => {}, check = () => {}, walk }) => dumpNear(bot, { cfg: s.configOf(idOf(bot)), keep: (i, slot) => !dump(i, slot), goals, search: 64,
+        dropoffs: () => s.dropoffs(idOf(bot)), namedChests: s.namedChests, remember: s.remember, say,
         walk: walk || ((goal, description, ms) => walkFree(bot, goal, ms)), check }),
       // 1.6.7: ask a bot to bring what it carries to the dump chest, through its job when it has one
       // (the same as Send home on the page). Returns { message }; throws when it can't go.
       sendHome: id => sendHome(id),
       // Known dump chests (named, or Drop-Off) within r blocks of the bot.
-      chestsNear: (bot, r) => knownTargets(bot, { cfg: s.config(), dropoffs: s.dropoffs, namedChests: s.namedChests, search: r })
+      chestsNear: (bot, r) => knownTargets(bot, { cfg: s.configOf(idOf(bot)), dropoffs: () => s.dropoffs(idOf(bot)), namedChests: s.namedChests, search: r })
     };
     function sendHome(id) {
       const bot = live.get(id);
       if (!bot?.entity) throw Object.assign(new Error("That bot is not in the world right now"), { status: 409 });
-      if (id === ctx.bots.storageBotId()) throw Object.assign(new Error("The storage bot is already home"), { status: 409 });
+      if (sorts(id)) throw Object.assign(new Error("The storage bot is already home"), { status: 409 });
       if (controllerBusy(id)) return { message: "It's busy with a request (Controller page); it empties into the dumpchest when that's done" };
       const job = jobOf(id);
       if (job === "fishing" && shared.fishing?.requestTrip?.(id)) return { message: "It goes home to dump after this catch, then back to fishing" };
@@ -213,6 +218,7 @@ module.exports = {
       const bot = live.get(id);
       if (!bot?.entity) throw Object.assign(new Error("That bot is not in the world right now"), { status: 409 });
       if (running.has(id)) throw Object.assign(new Error("That bot is already dropping its inventory"), { status: 409 });
+      if (sorts(id) && inOwn(id)) throw Object.assign(new Error("That storage bot puts everything away by itself"), { status: 409 });
       if (id === ctx.bots.storageBotId()) {
         const task = ctx.tasks.enqueue("drop_inventory", { mode, player });
         return { queued: true, taskId: task.id, message: "Queued on the storage bot's task list" };

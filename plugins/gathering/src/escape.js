@@ -49,14 +49,63 @@ function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips
     return !inLiquid();
   }
 
+  // Its head is in a block, mostly sand or gravel that came down on it. Out to a side where a body
+  // fits, which goes quickest, else dig the head free for as long as more comes down.
+  async function digOut() {
+    const end = Date.now() + 20000, shut = () => terrain.buriedIn(), free = () => !shut().length;
+    const fits = p => [0, 1].every(y => { const b = terrain.at(p.offset(0, y, 0)); return terrain.isOpen(b) && !terrain.harmful(b); }) && !terrain.isLoose(terrain.at(p.offset(0, 2, 0))) && !terrain.falling(p) && terrain.fallFrom(p) <= 3;
+    for (let i = 0; Date.now() < end && !free(); i++) {
+      const me = bot.entity.position.floored(), side = i < 4 && [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => me.offset(x, y, z)).find(fits);
+      if (side && await legs.push(side, free, { ms: 900, jump: side.y > me.y })) break;
+      for (const b of shut()) if (terrain.mayBreak(b) && legs.mayEdit(b.position)) await digger.breakAt(b.position, { anyway: true });
+      await run.pause(50);
+    }
+    return free();
+  }
+  // Sand over a pocket under water: taking it away from below would bring it down on the bot. From
+  // beside it can be drained: the lowest block of the next column goes, and what lies on it follows,
+  // until there is a way up through the hole. The side with the least to dig comes first. Should the
+  // sand over the bot come down with it, it digs itself out: that costs less than staying under water.
+  async function drain(found) {
+    const me = bot.entity.position.floored(), sides = [];
+    for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const hole = me.offset(x, 1, z); let n = 0, y = 0;
+      for (; y < 12; y++) { const b = terrain.at(hole.offset(0, y, 0)); if (!b || terrain.isLava(b)) { n = 99; break; } if (terrain.isOpen(b)) { if (n) break; continue; } if (!terrain.isLoose(b)) { n = 99; break; } n++; }
+      if (n && n < 12) sides.push({ hole, n });
+    }
+    for (const { hole, n } of sides.sort((a, b) => a.n - b.n)) {
+      for (let i = 0; i < n * 2 && !found(); i++) {
+        const c = [0, 1, 2].map(y => hole.offset(0, y, 0)).find(p => !terrain.isOpen(terrain.at(p)));
+        if (!c) { if (terrain.falling(hole)) { await run.pause(100); continue; } break; }
+        if (!terrain.mayBreak(terrain.at(c)) || !legs.mayEdit(c) || !/^(mined|gone)$/.test(await digger.breakAt(c, { anyway: true }))) break;
+        await run.pause(150);
+      }
+      if (found()) return true;
+    }
+    return false;
+  }
+
   // Up for air: swim up where it is open, dig where it isn't.
   async function surface() {
     const gasping = () => terrain.isWater(terrain.at(bot.entity.position.offset(0, 1.6, 0)));
-    const air = nearestPlace(p => terrain.isOpen(terrain.at(p)) && !terrain.isWater(terrain.at(p)), { reach: 24, limit: 6000 });
-    if (air && await legs.push(air, () => !gasping(), { ms: 7000 })) return true;
+    const airy = () => nearestPlace(p => terrain.isOpen(terrain.at(p)) && !terrain.isWater(terrain.at(p)), { reach: 24, limit: 6000 });
+    // Along the way found: straight at the air it would only bump into what hangs over it.
+    const swim = async air => {
+      const end = Date.now() + 7000;
+      for (const [i, c] of air.way.entries()) {
+        const next = air.way[i + 1], me = () => bot.entity.position, ahead = () => !gasping() || (Math.hypot(c.x + 0.5 - me().x, c.z + 0.5 - me().z) < 0.3 && Math.abs(me().y - c.y) < 0.8);
+        if (next && next.x === c.x && next.z === c.z && next.y > c.y && Math.hypot(c.x + 0.5 - me().x, c.z + 0.5 - me().z) < 0.3) continue;   // straight up: on to where it turns
+        if (Date.now() > end || !(await legs.push(c, ahead, { ms: 2500, jump: c.y > me().y - 0.4 }))) break;
+        if (!gasping()) return true;
+      }
+      return !gasping() || await legs.push(air, () => !gasping(), { ms: 1500 });
+    };
+    const air = airy();
+    if (air && await swim(air)) return true;
     for (let i = 0; i < 6 && gasping(); i++) {
-      const above = new Vec3(Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y) + 2, Math.floor(bot.entity.position.z));
+      const me = bot.entity.position.floored(), above = [2, 3].map(y => me.offset(0, y, 0)).find(p => terrain.at(p)?.boundingBox === "block") || me.offset(0, 2, 0);
       const b = terrain.at(above);
+      if (b?.boundingBox === "block" && terrain.bringsDown(above)) { if (!(await drain(airy))) return false; const out = airy(); return !!out && await swim(out); }
       if (b && b.boundingBox === "block") { if (!terrain.mayBreak(b) || !legs.mayEdit(above)) return false; await digger.breakAt(above); }
       await legs.push(above, () => !gasping() || bot.entity.position.y > above.y - 1, { ms: 1500 });
     }
@@ -82,7 +131,7 @@ function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips
   }
 
   return {
-    toLand, inLiquid, touchesLava, lavaNear,
+    toLand, inLiquid, touchesLava, lavaNear, digOut,
     async from(danger) {
       let ok = true;
       if (danger === "lava") {
@@ -111,24 +160,31 @@ function createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips
       if ((failures[danger] >= (danger === "lava" ? 8 : 3) || boxedIn) && Date.now() - (memory.lastRtp || 0) > 60000) {
         failures[danger] = 0;
         say(`can't get out of the ${danger === "lava" ? "lava" : "water"} at ${showPos(bot.entity.position)}; using ${cfg.rtpCommand}`, "alert");
-        return await trips.random();   // true: it is somewhere else now
+        return await trips.random({ quick: true });   // true: it is somewhere else now
       }
       return false;
     },
 
-    // Down from a tree: one search in which leaves and logs may be broken and falls are as deep
-    // as health allows covers dropping, cutting through and going down the trunk alike.
+    // Down from a tree: one search in which leaves and logs may be broken covers climbing down,
+    // cutting through and going down the trunk alike. First without falls that hurt. If there is no
+    // such way, with one deeper fall, and only as deep as leaves the bot in good health: a route
+    // ends after it, because several of them add up.
     async offTree(since) {
-      const health = bot.health ?? 20;
-      let drop = Math.min(10, 3 + Math.max(0, Math.floor(health - 10)));
-      if (Date.now() - since > 45000 && health >= 16) drop = Math.max(drop, Math.floor(health) - 3);
-      const G = goals.Goal, startY = Math.floor(bot.entity.position.y);
-      const down = Object.assign(Object.create(G.prototype), {
-        heuristic: n => Math.max(0, n.y - (startY - 4)) * 0.5,
-        isEnd: n => { const under = terrain.at(new Vec3(n.x, n.y - 1, n.z)); return n.y < startY && !!under && terrain.isSolid(under) && !isTreeBlock(under.name); },
-        hasChanged: () => false, isValid: () => true
-      });
-      try { await legs.walk(down, { kind: "tree", maxDrop: drop, ms: 40000, think: 1500 }); } catch (e) { if (e instanceof Interrupt) throw e; }
+      const G = goals.Goal, health = () => bot.health ?? 20, patient = Date.now() - since < 45000;
+      const ground = n => { const under = terrain.at(new Vec3(n.x, n.y - 1, n.z)); return !!under && terrain.isSolid(under) && !isTreeBlock(under.name); };
+      const down = async (maxDrop, enough) => {
+        const startY = Math.floor(bot.entity.position.y);
+        const goal = Object.assign(Object.create(G.prototype), {
+          heuristic: n => Math.max(0, n.y - (startY - 4)) * 0.5,
+          isEnd: n => n.y < startY && (ground(n) || startY - n.y >= enough),
+          hasChanged: () => false, isValid: () => true
+        });
+        try { await legs.walk(goal, { kind: "tree", maxDrop, ms: 40000, think: 1500 }); } catch (e) { if (e instanceof Interrupt) throw e; }
+        return bot.entity.position.y < startY - 0.5;
+      };
+      if (await down(3, Infinity)) return !terrain.onTree();
+      const deepest = Math.min(11, 3 + Math.floor(health() - (patient ? 12 : 10)));
+      if (deepest > 3) await down(deepest, 4);
       return !terrain.onTree();
     }
   };

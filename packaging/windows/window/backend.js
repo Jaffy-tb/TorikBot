@@ -18,11 +18,14 @@ const files = home => ({ data: path.join(home, "data"), logs: path.join(home, "l
 
 // onState(state, detail): "starting", "ready", "restarting", "failed", "stop-asked".
 // web: settings for a dashboard on a port instead of the window's pipe.
-function create({ root, home, name, web = null, onState = () => {} }) {
+// edition: its pluginStore and updateKeys say where Get plugins looks and whose signature counts.
+function create({ root, home, name, edition = {}, web = null, onState = () => {} }) {
   const at = files(home), pipe = newPipe(name), node = WIN ? path.join(root, "runtime", "node.exe") : fs.existsSync(path.join(root, "runtime", "node")) ? path.join(root, "runtime", "node") : "node";
   let child = null, stopping = null, stopped = () => {}, quickFails = 0, retry = null;
   const env = { ...process.env, NODE_ENV: "production", TORIKBOT_EDITION: "windows", TORIKBOT_LOCAL_ONLY: "true", TORIKBOT_SUPERVISED: "true", TORIKBOT_PIPE: pipe,
     TORIKBOT_DATA_DIR: at.data, DB_PATH: path.join(at.data, "storage.db"), MC_AUTH_FOLDER: path.join(at.data, "minecraft-auth"), STOP_STAGGER_MAX_SECONDS: "4" };
+  for (const k of ["TORIKBOT_PLUGIN_STORE", "TORIKBOT_PLUGIN_STORE_KEYS"]) delete env[k];
+  if (edition.pluginStore) Object.assign(env, { TORIKBOT_PLUGIN_STORE: edition.pluginStore, TORIKBOT_PLUGIN_STORE_KEYS: (edition.updateKeys || []).join(",") });
   if (!WIN) env.TORIKBOT_EDITION = "linux";
   if (web) { delete env.TORIKBOT_PIPE; Object.assign(env, web); }
   for (const k of Object.keys(env)) if (/^(NODE_OPTIONS|ELECTRON_.*|CHROME_.*)$/i.test(k)) delete env[k];

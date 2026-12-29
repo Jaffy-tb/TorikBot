@@ -73,7 +73,9 @@ function create(db) {
     return !!db.prepare("SELECT 1 FROM chests WHERE x=? AND y=? AND z=?").get(pos.x, pos.y, pos.z);
   }
   // The storage network's Drop-Off chests (storage plugin), read-only.
-  function dropoffs() {
+  // id: the bot that asks; one of a storage of its own (core rc.121) gets that one's Drop-Off chests.
+  function dropoffs(id = null) {
+    const own = globalThis.TorikBotShared?.storages?.dumpOf?.(id); if (own) return own.putChests();
     const picked = globalThis.TorikBotShared?.storage?.putChests?.();   // no storage plugin: the owner's picked chests
     if (picked) return picked;
     if (!tableExists("chests")) return [];
@@ -102,6 +104,12 @@ function create(db) {
   // Jobs: storage (the storage bot), fishing, gathering, or none.
   const job = (id, storageBotId) => id === storageBotId ? "storage" : json("fishing_bots")?.[id] ? "fishing" : json("gathering_running")?.[id] ? "gathering" : null;
   const fishingJunk = () => (json("fishing_config")?.junkItems || []).map(s => String(s).toLowerCase().replace(/^minecraft:/, ""));
-  return { config, setConfig, isTrusted, isStorageChest, dropoffs, namedChests, remember, job, fishingJunk, hasTrustedPlugin: () => tableExists("trusted_players") };
+  // The settings as they are for one bot. In a storage of its own the Drop-Off chests are known, so they need
+  // no name, and home is there.
+  function configOf(id) {
+    const cfg = config(), S = globalThis.TorikBotShared?.storages; if (S?.idOf(id) == null) return cfg;
+    return { ...cfg, onlyNamedChest: false, homeSpot: S.homeOf(id) };
+  }
+  return { config, configOf, setConfig, isTrusted, isStorageChest, dropoffs, namedChests, remember, job, fishingJunk, hasTrustedPlugin: () => tableExists("trusted_players") };
 }
 module.exports = { create, DEFAULTS };

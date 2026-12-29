@@ -68,16 +68,18 @@ async function sortOwnInventory(bot,report=()=>{},{only:onlyItems=null}={}){
     for(const e of cargo)if(playerCount(w,e.fingerprint)!==e.baseline+e.count)throw Error(`Bot inventory changed: ${e.displayName}`);
     const actual=snapshot(dest,w,{allowRoleChange:true});if(actual.role!=='storage'||!actual.enabled)return;
     update('depositing',label(actual));
-    const wasEmpty=!w.containerItems().length;
+    const wasEmpty=!w.containerItems().length,areas=require('../storage/box-areas'),T=require('../storage/transfer');let boxRefused=false;
     for(const e of cargo){
      if(!e.count||!only.has(e.fingerprint)||cancel.requested())continue;
+     const isBox=areas.isBox(e.name);if(isBox&&boxRefused)continue;
      // Do not journal an attempted click until we know there is compatible space.
      const item=w.slots.slice(w.inventoryStart,w.inventoryEnd).find(i=>fp(i)===e.fingerprint);
      if(!item||!require('../storage/transfer').room(w,e.fingerprint,item))continue;
      wrote=true;journal.destination=actual.id;journal.affected=[...new Set([...journal.affected,...recentChests(bot),actual.id])];persist(journal,'pending',{operation:'deposit',destination:actual.id,fingerprint:e.fingerprint,amount:e.count});invalidate(actual);
-     const n=await depositCargo(bot,w,e.fingerprint,e.count,e.baseline,false,true,e);e.count-=n;moved+=n;journal.confirmedMoved=moved;if(n>0){placement.rememberHome(e.name,actual.id);if(wasEmpty)placement.labelChest(actual.id,e.name);}
+     const n=await depositCargo(bot,w,e.fingerprint,e.count,e.baseline,false,true,e);e.count-=n;moved+=n;journal.confirmedMoved=moved;const refusedBox=isBox&&e.count>0&&!cancel.requested()&&T.room(w,e.fingerprint,item)>0;if(n>0){placement.rememberHome(e.name,actual.id);if(wasEmpty)placement.labelChest(actual.id,e.name);}
      online(bot);assertWindow(bot,w);if(!w.selectedItem)require('../storage/transfer').absorbExtra(w,cargo);if(w.selectedItem||playerCount(w,e.fingerprint)!==e.baseline+e.count)throw Error('Bot inventory deposit verification failed');
      db.transaction(()=>{snapshot(actual,w);persist(journal,'verified');})();update('depositing',label(actual));
+     if(refusedBox){boxRefused=true;areas.refused(actual);}else if(isBox&&n>0)areas.accepted(actual);   // 1.28.4
     }
    }));}catch(e){if(e instanceof cancel.CancelledError)throw e;if(opened||bot.currentWindow||bot.inventory?.selectedItem||require('../host/connection').getBot()!==bot)throw e;log('warn',`Cannot reach ${label(dest)} to empty bot inventory`,{error:e.message});reached=false;}
    if(reached)route.done(step,want());else route.unreachable(dest.id,want());

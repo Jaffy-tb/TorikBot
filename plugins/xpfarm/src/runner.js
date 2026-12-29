@@ -370,8 +370,8 @@ function createRunner({ bot, id, config, db = null, online, notify, log = () => 
             continue;
           } }
         // 1.5.5: a chest window the server opened late (it answered a click after the bot
-        // had moved on) stays open, and Kill Aura waits while a window is open: the anvil bot
-        // stood at the grinder 40 min without a hit (2026-12-28). Nothing in this loop keeps a
+        // had moved on) stays open, and Kill Aura waits while a window is open, so the bot
+        // would stand at the grinder without a hit. Nothing in this loop keeps a
         // window open from one round to the next, so one still open after 20 s is left over.
         if (bot.currentWindow) {
           if (stale.window !== bot.currentWindow) stale = { window: bot.currentWindow, at: now() };

@@ -22,7 +22,7 @@ const SEND_EVERY_MS = 60000, REPEAT_MS = 3600000, BEAT_MS = 60000, TIMEOUT_MS = 
 const MAX_ENTRIES = 200, MAX_BATCH = 20, MAX_BYTES = 60000, MAX_PER_DAY = 300, MAX_PLAYERS = 5000;
 const FORGET_MS = 7 * 86400000;
 // The connection dropped or the server is away: nothing in TorikBot to fix.
-const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|\bBot disconnected\b/i;
+const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|\bBot disconnected\b|\bProxy \S+:\d+ /i;
 // The chat guard kept a console word out of the game chat: it worked, nothing to fix. Its other
 // refusals (coordinates) still go out, since something tried to send them.
 const EXPECTED = /Chat guard: refused plain chat that starts like the TorikBot console command/;

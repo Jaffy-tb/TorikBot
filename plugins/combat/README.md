@@ -3,16 +3,26 @@
 Utility → Combat & safety. What each bot does about mobs, players and danger. Every option is
 per bot and is saved under the settings key `combat_bots`.
 
+A bot that gathers (its own job or a request) starts with other values: NoFall, Kill Aura, Auto
+Armor and Auto Totem on, only hostile mobs and what attacks it, and all of that but NoFall paused near home
+(`GATHERING` in `src/fields.js`). What someone chose for the bot always wins: a saved entry lists
+the chosen options under `chosen`, and one from before 2.1.0 counts as chosen as a whole. The
+page then offers "Use the settings for gathering bots". When it stops gathering, the bot is back
+to its usual options.
+
+NoFall is a cheat to an anticheat plugin, which can kick or ban for it. The page says so, and it
+starts switched off for bots with other jobs.
+
 | Feature | In short | At first |
 |---|---|---|
 | Kill Aura | Hits mobs in reach as fast as the weapon recharges, with the best weapon it carries. Defend also walks up to hostile mobs. | off |
 | Player escape | Runs a command when a player who isn't trusted comes close. | off |
 | Auto Totem, Auto Armor | Keeps a totem in the off hand; wears the best armor it carries. | off |
 | NoFall, Flight | No fall damage (packet or water bucket); hover and fly in a straight line. | off |
-| Hide when traced | Waits at spawn after a chat text you set (such as a "someone is following you" warning), never using /home meanwhile. | on, once a chat text is set |
+| Hide when traced | Waits at spawn after a chat text you set (such as a "someone is following you" warning), never using /home meanwhile. | on, once a chat text is set (for one bot is enough) |
 | Run away at home | Near home a bot leaves when it is hurt or a listed mob comes for it, heals, and comes back. Bots share where they see listed mobs. | on |
 | After a death | Goes home, picks up its items, uses a finished kit (Kits plugin) or gear from storage. | on |
-| Safe at home | Pauses Kill Aura, Defend, Player escape, NoFall and Flight near home. | on |
+| Safe at home | Pauses Kill Aura, Defend, Player escape and Flight near home. NoFall stays on there, without the water bucket. | on |
 
 Kill Aura never hits villagers, golems, allays, happy ghasts, tamed or saddled animals, the
 program's own bots, trusted players, or a mob with a name on the "never hit" list. When one of
@@ -24,11 +34,12 @@ doesn't sweep.
 `globalThis.TorikBotShared.combat`:
 
 - `isFighting(id)`, `isEscaping(id)`, `isFlying(id)`, `isNearHome(id)`, `isHiding(id)`,
-  `isFleeing(id)`, `isRegearing(id)`, `regearOn(id)`: true or false.
+  `isResting(id)` (in the safe zone at home), `isFleeing(id)`, `isRegearing(id)`, `regearOn(id)`: true or false.
 - `setOverride(id, owner, options)` and `clearOverride(id, owner)`: force options for a while,
   also near home. With several owners, the one that came last decides. Besides Kill Aura's own
   options: `auraOnly` (only these mob ids, never players), `auraNoSweep`, `auraYRange` (blocks
   above or below the bot), `auraWeapon: "sword"`.
+- `gatheringNotes(id)`: sentences for the Gathering page about what the bot has while it gathers.
 - `stats(id)`, `forced(id)`, `hiding(id)`: what the page shows.
 - `nameOf(bot, entity)`: the plain text of a name tag.
 - `takeFinishedSword(id, { better, walk, say, check })`: one loose sword out of the finished
@@ -41,7 +52,7 @@ ongoing job (`TorikBotShared.jobs`, with `pause` and `resume`) is paused and get
 
 ## Routes (under /api)
 
-`GET /combat` · `PUT /combat/:id/config` · `POST /combat/:id/home-here` ·
+`GET /combat` · `PUT /combat/:id/config` · `POST /combat/:id/gathering-options` · `POST /combat/:id/home-here` ·
 `POST /combat/:id/gear-up` · `POST /combat/:id/fly` · `GET /combat/:id/armor`
 
 ## How it keeps the load low

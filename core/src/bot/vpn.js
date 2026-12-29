@@ -4,7 +4,7 @@
 // server sees the VPN's IP. Microsoft sign-in still goes out directly.
 const http = require("http");
 const tls = require("tls");
-const dns = require("dns").promises;
+const route = require("./route");
 
 const PROXY_PORT = 8888;
 const CONNECT_TIMEOUT_MS = 15000;
@@ -67,17 +67,6 @@ function tunnel(vpn, host, port, timeoutMs = CONNECT_TIMEOUT_MS, { mark = false 
   });
 }
 
-// Minecraft servers often publish their real address in an SRV record. When a
-// custom connect function is used, minecraft-protocol skips that lookup, so do it here.
-async function resolveServer(host, port) {
-  if (port !== 25565 || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host === "localhost") return { host, port };
-  try {
-    const [record] = await dns.resolveSrv(`_minecraft._tcp.${host}`);
-    if (record) return { host: record.name, port: record.port };
-  } catch {}
-  return { host, port };
-}
-
 // minecraft-protocol "connect" option: hands the client a socket that runs through the VPN.
 // rc.93: Node 22's default HTTP agent gives each socket it opens a 5 s idle timeout, and the
 // CONNECT tunnel kept it. After 5 s without traffic (a lagging VPN or server) the socket said
@@ -86,18 +75,9 @@ async function resolveServer(host, port) {
 // keep-alives, and the server refused the new one ("You are already connected to this proxy!":
 // an anvil bot was locked out for 10 minutes on 12-27). The tunnel now opens without the agent
 // and keeps no idle timeout (the 30 s keep-alive check still drops a dead connection), and a
-// client's socket is closed as soon as that client ends, whatever ended it.
-function connector(vpn, host, port) {
-  return client => {
-    resolveServer(host, port)
-      .then(target => tunnel(vpn, target.host, target.port, CONNECT_TIMEOUT_MS, { mark: true }))
-      .then(socket => {
-        client.once("end", () => { if (!socket.destroyed) socket.destroy(); });
-        client.setSocket(socket); client.emit("connect");
-      })
-      .catch(err => { client.emit("error", err); client.emit("end", err.message); });
-  };
-}
+// client's socket is closed as soon as that client ends (route.js).
+const open = vpn => (host, port) => tunnel(vpn, host, port);   // for downloads (session.js)
+const connector = (vpn, host, port) => route.connector((h, p) => tunnel(vpn, h, p, CONNECT_TIMEOUT_MS, { mark: true }), host, port);
 
 // Ask a public "what is my IP" service through the VPN. Cached briefly.
 const ipCache = new Map();
@@ -122,69 +102,16 @@ async function exitIp(vpn, { maxAgeMs = 60000 } = {}) {
   return result;
 }
 
-// "Any available VPN" (bots.vpn = "auto"). Bots are spread over the VPNs: a VPN
-// fewer bots are using is preferred, and one that recently failed for this bot (could
-// not connect, or left it stuck on "logged in") is skipped until its cooldown ends.
+// "Any available VPN" (bots.vpn = "auto"): the picker in route.js spreads the bots over the VPNs.
+// Bots per VPN (Settings → VPN) is its policy.
 const AUTO = "auto";
-const inUse = new Map();          // botId -> VPN name it is connected through
-const failures = new Map();       // `${botId}|${vpn}` -> retry-after time
-const COOLDOWN_MS = Math.max(60, Number(process.env.VPN_FAIL_COOLDOWN_SECONDS) || 600) * 1000;
-function markFailed(botId, name, ms = COOLDOWN_MS) { failures.set(`${botId}|${name}`, Date.now() + ms); }
-function cooling(botId, name) { const t = failures.get(`${botId}|${name}`); return t && t > Date.now() ? t : 0; }
-// rc.92 (2026-12-27): a VPN that is down for one bot is down for all of them. After a Docker
-// restart two VPNs sat on dead servers for half an hour, and since the picker prefers the VPN with
-// the fewest bots (a dead one has none), every bot that connected tried them first. A VPN whose
-// proxy fails a bot's connection is now skipped by every bot for 1 minute; if it fails again once
-// that is over, 2, then 4, up to 10 minutes. More bots failing in the same period don't make it
-// longer, a failure 30 minutes after the last period starts again at 1 minute, and the first
-// tunnel that opens through it clears it. When every VPN a bot may use is down, it picks among
-// them as before (fewest bots), so a server outage doesn't crowd the bots onto one VPN.
-const down = new Map();           // VPN name -> { until, strikes }
-const DOWN_MIN_MS = 60000, DOWN_MAX_MS = 600000, DOWN_FORGET_MS = 30 * 60000;
-function say(level, message) { try { require("../utils/logger").log(level, message); } catch {} }
-function markDown(name, now = Date.now(), reason = "") {
-  const d = down.get(name);
-  if (d && d.until > now) return d.until - now;
-  const strikes = d && now - d.until < DOWN_FORGET_MS ? d.strikes + 1 : 1;
-  const ms = Math.min(DOWN_MAX_MS, DOWN_MIN_MS * 2 ** (strikes - 1));
-  down.set(name, { until: now + ms, strikes });
-  say("warn", `VPN ${name} looks down${reason ? ` (${reason})` : ""}; every bot skips it for ${ms / 60000} min unless it works sooner`);
-  return ms;
-}
-function markUp(name) { const d = down.get(name); if (!d) return false; down.delete(name); if (d.until > Date.now()) say("info", `VPN ${name} works again`); return true; }
-function downUntil(name, now = Date.now()) { const d = down.get(name); return d && d.until > now ? d.until : 0; }
-function use(botId, name) { if (name) inUse.set(botId, name); else inUse.delete(botId); }
-function users(name, exceptId) { let n = 0; for (const [id, v] of inUse) if (v === name && id !== exceptId) n++; return n; }
-// Bots per VPN (Settings → VPN): perVpn = preferred most bots on one VPN (0 = no limit).
-// When every VPN has that many, overflow decides: true = still use the least busy one,
-// false = wait until a place frees up (pick returns null and full() is true).
-let policy = { perVpn: 0, overflow: true };
-function setPolicy(p = {}) { policy = { perVpn: Math.max(0, Math.floor(Number(p.perVpn) || 0)), overflow: p.overflow !== false }; return policy; }
-function getPolicy() { return { ...policy }; }
-function full(botId) {
-  const all = list();
-  return !!all.length && policy.perVpn > 0 && !policy.overflow && all.every(v => users(v.name, botId) >= policy.perVpn);
-}
-function pick(botId, { random = Math.random } = {}) {
-  const all = list();
-  if (!all.length) return null;
-  const limit = policy.perVpn;
-  // With overflow off, a VPN that already has its preferred number of bots is never used.
-  const open = limit > 0 && !policy.overflow ? all.filter(v => users(v.name, botId) < limit) : all;
-  if (!open.length) return null;
-  const ready = open.filter(v => !cooling(botId, v.name));
-  // Every VPN failed recently: retry the one whose cooldown ends first.
-  if (!ready.length) return open.slice().sort((a, b) => cooling(botId, a.name) - cooling(botId, b.name))[0];
-  // rc.92: skip VPNs that are down for every bot; when all of them are, pick among them as before.
-  const up = ready.filter(v => !downUntil(v.name));
-  const usable = up.length ? up : ready;
-  // Prefer VPNs under the preferred count; among those (or all, when overflowing), the least busy.
-  const under = limit > 0 ? usable.filter(v => users(v.name, botId) < limit) : usable;
-  const pool = under.length ? under : usable;
-  const fewest = Math.min(...pool.map(v => users(v.name, botId)));
-  const best = pool.filter(v => users(v.name, botId) === fewest);
-  return best[Math.floor(random() * best.length)];
-}
+const picker = route.createPicker({ kind: "VPN", list, cooldownMs: Math.max(60, Number(process.env.VPN_FAIL_COOLDOWN_SECONDS) || 600) * 1000 });
+const { markDown, markUp, getPolicy, full } = picker;
 function stuckSeconds() { return Math.max(15, Number(process.env.VPN_STUCK_SECONDS) || 45); }
+// Why a bot can't connect now: every VPN has its number of bots and overflow is off (it waits)...
+const waiting = botId => full(botId) ? { status: "waiting_for_vpn", error: `Every VPN already has ${getPolicy().perVpn} bot(s). Waiting for a free place (or allow overflow in Settings → VPN).` } : null;
+// ...or the VPN it is set to isn't there.
+const missing = name => name === AUTO ? "This bot is set to use any available VPN, but no VPN is set up. Add one in Settings → VPN, or pick None on the Bots page."
+  : `VPN "${name}" is not set up. Add it in Settings → VPN, or pick another VPN on the Bots page.`;
 
-module.exports = { VPN_DIR, setPolicy, getPolicy, full, list, find, tunnel, connector, resolveServer, exitIp, PROXY_PORT, AUTO, pick, markFailed, cooling, use, users, stuckSeconds, markDown, markUp, downUntil, _failures: failures, _inUse: inUse, _down: down };
+module.exports = { FEATURE: true, KIND: "VPN", VPN_DIR, list, find, tunnel, open, connector, resolveServer: route.resolveServer, exitIp, PROXY_PORT, AUTO, stuckSeconds, waiting, missing, ...picker };

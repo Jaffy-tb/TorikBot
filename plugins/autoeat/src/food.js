@@ -74,6 +74,8 @@ function wants(bot, cfg) {
   if (bot.game?.gameMode === "creative" || bot.game?.gameMode === "spectator") return false;
   return bot.food <= cfg.eatAt || (cfg.eatHealthAt > 0 && bot.health <= cfg.eatHealthAt);
 }
+// Hungry or hurt enough to eat where a bot would rather wait.
+const urgent = (bot, cfg) => bot.food <= Math.max(cfg.starveAt, 1) || (cfg.eatHealthAt > 0 && bot.health <= cfg.eatHealthAt);
 const lowHealth = (bot, cfg) => cfg.goldenAt > 0 && bot.health <= cfg.goldenAt;
 
 // Inventory slots of food the bot keeps when a job empties its inventory: the allowed food,
@@ -92,4 +94,4 @@ function keepSlots(bot, cfg) {
   return keep;
 }
 
-module.exports = { RISKY, GOLDEN, FALLBACK_FOODS, isFood, plain, allFoods, defaultSet, allowedSet, allowed, fetchable, pick, count, wants, lowHealth, keepSlots, value };
+module.exports = { RISKY, GOLDEN, FALLBACK_FOODS, isFood, plain, allFoods, defaultSet, allowedSet, allowed, fetchable, pick, count, wants, urgent, lowHealth, keepSlots, value };

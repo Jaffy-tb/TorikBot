@@ -1,0 +1,30 @@
+{
+  "name": "torikbot-tree-harvester",
+  "version": "1.0.4",
+  "private": true,
+  "description": "Cuts whole trees, forest after forest, and brings the wood home or sells it. Leaves buildings alone.",
+  "main": "index.js",
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Tree harvester",
+    "worksWith": [
+      "storage",
+      "inventory-drop",
+      "combat",
+      "autoeat",
+      "controller"
+    ],
+    "chests": [
+      "take",
+      "put"
+    ],
+    "without": {
+      "storage": "puts the wood into your chests and looks there for an axe.",
+      "inventory-drop": "goes home with the home command on the Your chests page.",
+      "autoeat": "eats what it carries, but doesn't fetch food."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
+}

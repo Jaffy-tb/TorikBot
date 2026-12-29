@@ -1,11 +1,13 @@
 // Bot accounts. Every account gets its own Minecraft session; one of them is the
 // "storage bot", the one the task queue and plugins act through (see connection.js).
 const { EventEmitter } = require("events");
+const crypto = require("crypto");
 const db = require("../database/database");
 const settings = require("../config/settings");
 const { log } = require("../utils/logger");
 const { createSession } = require("./session");
 const vpn = require("./vpn");
+const proxies = require("./proxies");
 const switches = require("../utils/core-switches");
 
 db.exec(`CREATE TABLE IF NOT EXISTS bots (
@@ -24,6 +26,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS bots (
   if (!cols.has("login_password")) db.exec("ALTER TABLE bots ADD COLUMN login_password TEXT");
   if (!cols.has("login_button")) db.exec("ALTER TABLE bots ADD COLUMN login_button TEXT");
   if (!cols.has("login_command")) db.exec("ALTER TABLE bots ADD COLUMN login_command TEXT");
+  // A new password the server hasn't confirmed yet (ownPassword below).
+  if (!cols.has("login_password_next")) db.exec("ALTER TABLE bots ADD COLUMN login_password_next TEXT");
   // Accounts made by "Generate new cracked account": register on first join, then log in.
   if (!cols.has("needs_register")) db.exec("ALTER TABLE bots ADD COLUMN needs_register INTEGER NOT NULL DEFAULT 0");
   if (!cols.has("register_command")) db.exec("ALTER TABLE bots ADD COLUMN register_command TEXT");
@@ -42,9 +46,9 @@ const AUTH = ["microsoft", "offline"];
 const row = id => db.prepare("SELECT * FROM bots WHERE id=?").get(id);
 const toAccount = r => ({ id: r.id, name: r.name, username: r.username, auth: r.auth, vpn: r.vpn || null, autoStart: !!r.auto_start,
   loginPassword: r.login_password || "", loginButton: r.login_button || "", loginCommand: r.login_command || "",
-  needsRegister: !!r.needs_register, registerCommand: r.register_command || "" });
+  loginPasswordNext: r.login_password_next || "", needsRegister: !!r.needs_register, registerCommand: r.register_command || "" });
 // What the dashboard may see of an account: never the password itself.
-const publicAccount = a => { const { loginPassword, registerCommand, ...rest } = a; return { ...rest, hasLoginPassword: !!loginPassword }; };
+const publicAccount = a => { const { loginPassword, loginPasswordNext, registerCommand, ...rest } = a; return { ...rest, hasLoginPassword: !!loginPassword }; };
 
 function attach(r) {
   const session = createSession(toAccount(r));
@@ -52,6 +56,12 @@ function attach(r) {
   session.events.on("chat", entry => events.emit("chat", r.id, entry));
   session.events.on("chat-cleared", () => events.emit("chat-cleared", r.id));
   session.events.on("registered", () => { db.prepare("UPDATE bots SET needs_register=0 WHERE id=?").run(r.id); log("info", `[${session.account.name}] Account registered; it logs in normally from now on`); events.emit("roles-changed"); });
+  // taken: the server took the new password (it is the one from now on); otherwise the old one still works.
+  session.events.on("password-changed", taken => {
+    db.prepare(`UPDATE bots SET ${taken ? "login_password=login_password_next, " : ""}login_password_next=NULL WHERE id=?`).run(r.id);
+    Object.assign(session.account, { ...(taken ? { loginPassword: session.account.loginPasswordNext } : {}), loginPasswordNext: "" });
+    log("info", `[${session.account.name}] ${taken ? "Its new password works; the old one is forgotten" : "The server kept the old password"}`);
+  });
   // Account limit: switch the bot off (it stays in the list, with the reason on its card).
   session.events.on("register-refused", () => { db.prepare("UPDATE bots SET auto_start=0 WHERE id=?").run(r.id); session.account.autoStart = false; events.emit("roles-changed"); });
   session.events.on("connected", bot => { for (const fn of connectHooks) { try { fn(bot, { id: session.id, name: session.account.name }); } catch (e) { log("warn", `Plugin connection hook failed: ${e.message}`); } } });
@@ -60,10 +70,13 @@ function attach(r) {
 }
 for (const r of db.prepare("SELECT * FROM bots ORDER BY id").all()) attach(r);
 
+// Bots of another storage (storages/index.js) never become the main storage's bot by default.
+let elsewhere = () => false;
+function setElsewhere(fn) { elsewhere = fn; }
 function storageBotId() {
   const saved = Number(db.prepare("SELECT value FROM settings WHERE key='storage_bot_id'").get()?.value);
   if (sessions.has(saved)) return saved;
-  const first = [...sessions.keys()][0] ?? null;
+  const first = [...sessions.keys()].find(id => !elsewhere(id)) ?? null;
   return first;
 }
 function get(id) { return sessions.get(Number(id)) || null; }
@@ -106,7 +119,8 @@ function validate(input, currentId) {
   const auth = String(input.auth || "microsoft");
   if (!AUTH.includes(auth)) throw new Error("Login type must be microsoft or offline.");
   const vpnName = input.vpn ? String(input.vpn) : null;
-  if (vpnName === vpn.AUTO) { if (!vpn.list().length) throw new Error("No VPNs are set up on this server yet, so there is nothing to pick from."); }
+  if (proxies.owns(vpnName)) { if (vpnName !== get(currentId)?.account.vpn) proxies.validate(vpnName); }
+  else if (vpnName === vpn.AUTO) { if (!vpn.list().length) throw new Error("No VPNs are set up on this server yet, so there is nothing to pick from."); }
   else if (vpnName && !vpn.find(vpnName)) throw new Error(`VPN "${vpnName}" is not set up on this server.`);
   const clash = db.prepare("SELECT id FROM bots WHERE name=? AND id IS NOT ?").get(name, currentId ?? null);
   if (clash) throw new Error(`A bot named ${name} already exists.`);
@@ -176,17 +190,17 @@ function add(input) {
   const v = validate(input);
   const id = db.prepare("INSERT INTO bots(name,username,auth,vpn,auto_start,login_password,login_button,login_command) VALUES(?,?,?,?,?,?,?,?)").run(v.name, v.username, v.auth, v.vpn, v.auto_start, v.login_password || null, v.login_button, v.login_command).lastInsertRowid;
   const session = attach(row(Number(id)));
-  log("info", `Bot added: ${v.name}${v.vpn ? ` (VPN ${v.vpn})` : ""}`);
+  log("info", `Bot added: ${v.name}${v.vpn && !proxies.owns(v.vpn) ? ` (VPN ${v.vpn})` : ""}`);
   if (sessions.size === 1) events.emit("storage-bot", session.id);
   session.events.emit("state", session.getState());
   return session;
 }
 function update(id, input) {
   const session = get(id); if (!session) throw new Error("No such bot");
-  const { loginPassword: _saved, ...known } = session.account;
+  const { loginPassword: _saved, loginPasswordNext: _next, ...known } = session.account;
   const v = validate({ ...known, ...input }, session.id);
   db.prepare("UPDATE bots SET name=?,username=?,auth=?,vpn=?,auto_start=?,login_button=?,login_command=? WHERE id=?").run(v.name, v.username, v.auth, v.vpn, v.auto_start, v.login_button, v.login_command, session.id);
-  if (v.login_password !== undefined) db.prepare("UPDATE bots SET login_password=? WHERE id=?").run(v.login_password || null, session.id);
+  if (v.login_password !== undefined) db.prepare("UPDATE bots SET login_password=?, login_password_next=NULL WHERE id=?").run(v.login_password || null, session.id);
   const reconnect = session.getState().enabled && (v.username !== session.account.username || v.auth !== session.account.auth || v.vpn !== session.account.vpn);
   session.update(toAccount(row(session.id)));
   if (reconnect) { session.stop(); session.start(); }
@@ -226,7 +240,7 @@ function addStorageBotVeto(fn) { vetoes.push(fn); }
 // Plugins: run fn for every new Minecraft connection of every bot.
 function onConnect(fn) { connectHooks.push(fn); }
 // Plugins: post a line to one bot's dashboard console.
-function notify(id, text, kind = "alert") { return get(id)?.notice(text, kind) || null; }
+function notify(id, text, kind = "alert") { return get(id)?.notice(require("../system/secret-places").hide(String(text)), kind) || null; }
 // Bots join and leave one at a time with a random gap, so the server doesn't see them
 // all appear or vanish at once. The range is set on the Manage bots page.
 const envNum = (v, d) => Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d;
@@ -249,24 +263,40 @@ function gaps(n, maxTotalMs = Infinity, random = Math.random) {
 }
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let starting = null;
-async function autoStart() {
-  const wanted = shuffle([...sessions.values()].filter(s => s.account.autoStart));
+// rc.125: bots a plugin wants left where they are (stash holder: a bot parked in a stash joins only for
+// a trip). fn(id) -> true or a reason. "Log in all", the login times and the start of the program pass
+// them by; the bot's own Log in switch still works.
+const stayOuts = [];
+function addStayOut(fn) { stayOuts.push(fn); }
+const staysOut = id => stayOuts.some(fn => { try { return !!fn(id); } catch { return false; } });
+const starting = new Set();   // the rounds of joins under way
+function autoStart() { return joinInTurn([...sessions.values()].filter(s => s.account.autoStart && !staysOut(s.id)), s => s.account.autoStart); }
+// A server address was set: the bots that were waiting for one join now, one at a time. Only what was
+// running joins again, whatever its "Log in" switch says, and not when somebody stops it while it waits its turn.
+function serverSet() {
+  const running = [...sessions.values()].filter(s => { const now = s.getState(); return now.enabled && now.status === "needs_configuration"; });
+  for (const s of running) s.stop();
+  const stops = new Map(running.map(s => [s, s.stops()]));
+  return joinInTurn(running, s => s.stops() === stops.get(s));
+}
+// still(session): may it join, asked when its turn comes?
+async function joinInTurn(chosen, still) {
+  const wanted = shuffle(chosen);
   const delays = gaps(wanted.length);
   const run = { cancelled: false };
-  starting = run;
+  starting.add(run);
   for (let i = 0; i < wanted.length && !run.cancelled; i++) {
     if (delays[i]) { log("info", `Next bot joins in ${Math.round(delays[i] / 1000)}s (${i + 1} of ${wanted.length})`); await sleep(delays[i]); }
     if (run.cancelled) break;
     const s = wanted[i];
-    if (sessions.get(s.id) === s && s.account.autoStart && s.getState().status === "offline") s.start();
+    if (sessions.get(s.id) === s && still(s) && s.getState().status === "offline") s.start();
   }
-  if (starting === run) starting = null;
+  starting.delete(run);
 }
 // Disconnect every bot. staggered: one at a time with random gaps, all within maxTotalMs.
 async function stopAll(options = {}) { return stopSessions([...sessions.values()], options); }
 async function stopSessions(all, { staggered = false, maxTotalMs = Infinity } = {}) {
-  if (starting) starting.cancelled = true;
+  for (const run of starting) run.cancelled = true;
   const connected = shuffle(all.filter(s => s.getBot()));
   for (const s of all) if (!s.getBot()) s.stop();   // not in game: just stop reconnecting
   if (!staggered) { for (const s of connected) s.stop(); return; }
@@ -286,9 +316,18 @@ function setLogin(id, on) {
   if (on) { if (!session.getState().enabled) session.start(); } else session.stop();
   return session;
 }
+// For a plugin's trip (rc.125): joins or leaves now and leaves the Log in switch as it is. forGood: also
+// switches it off, so the bot isn't back after a restart.
+function visit(id, on, { forGood = false } = {}) {
+  const session = get(id); if (!session) throw new Error("No such bot");
+  if (forGood && session.account.autoStart) update(session.id, { autoStart: false });
+  if (on) { if (!session.getState().enabled) session.start(); } else session.stop();
+  events.emit("roles-changed");
+  return session;
+}
 // Several bots at once (default: all), joining or leaving one at a time with the usual gaps.
 async function setLoginMany(ids, on) {
-  const chosen = ids ? ids.map(get).filter(Boolean) : [...sessions.values()];
+  const chosen = (ids ? ids.map(get).filter(Boolean) : [...sessions.values()]).filter(s => !on || !staysOut(s.id));
   for (const s of chosen) if (s.account.autoStart !== !!on) update(s.id, { autoStart: !!on });
   if (on) return autoStart();
   return stopSessions(chosen, { staggered: true });
@@ -325,13 +364,41 @@ function setNewAccountDefaults(input = {}) {
 const { randomUsername } = require("./names");
 const nameTaken = n => !!db.prepare("SELECT id FROM bots WHERE lower(name)=lower(?) OR lower(username)=lower(?)").get(n, n);
 function freshUsername() { for (let i = 0; i < 50; i++) { const n = randomUsername(); if (!nameTaken(n)) return n; } throw new Error("Could not find a free name; try again."); }
-// input: { username?, password?, vpn? }. Empty password = the saved default.
+const randomPassword = () => { const abc = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"; return Array.from({ length: 16 }, () => abc[crypto.randomInt(abc.length)]).join(""); };
+// ---- Passwords and free proxies ----
+// Whoever runs a free proxy can read the login password of a bot that uses it. When other bots (or the
+// default for new accounts) have the same one, that opens them too.
+function sharesPassword(id, password) {
+  return !!password && (newAccountDefaultsRaw().password === password || [...sessions.values()].some(s => s.id !== id && s.account.loginPassword === password));
+}
+// The question to ask first when this change would send a shared password through a free proxy, else null.
+function freeProxyQuestion(input, id = null) {
+  const now = id == null ? {} : get(id)?.account || {};
+  if (!proxies.isFree(input.vpn) || proxies.isFree(now.vpn) || (input.auth || now.auth) !== "offline") return null;
+  return sharesPassword(id, input.loginPassword || now.loginPassword) ? "Whoever runs a free proxy can read this bot's login password, and it is also the password of other bots or your default for new accounts." : null;
+}
+// Gives a bot a random password of its own. An account that is registered has to change it on the server,
+// so the bot must be in the game, and not through a free proxy.
+async function ownPassword(id) {
+  const s = get(id); if (!s) throw new Error("No such bot");
+  const a = s.account, next = randomPassword();
+  if (a.auth !== "offline" || !a.loginPassword) throw new Error("This bot has no login password.");
+  const store = v => { db.prepare("UPDATE bots SET login_password_next=? WHERE id=?").run(v || null, s.id); a.loginPasswordNext = v; };
+  if (a.needsRegister) { store(next); s.events.emit("password-changed", true); return { result: "changed" }; }
+  if (proxies.isFree(a.vpn)) throw new Error("This bot uses a free proxy, which could read the new password too. Set it to None or a proxy of your own first.");
+  if (s.getState().status !== "online") throw new Error("Log this bot in first: it has to change the password on the server.");
+  store(next);   // saved before it is sent: if TorikBot stops now, the next login tries both
+  const r = await require("./auto-login").changePassword(s.getBot(), a.loginPassword, next);
+  if (r.result !== "unsure") s.events.emit("password-changed", r.result === "changed");
+  return r;
+}
+// input: { username?, password?, vpn?, ownPassword? }. Empty password = the saved default, or a random one.
 function generateAccount(input = {}) {
   const d = newAccountDefaultsRaw();
   const username = String(input.username || "").trim() || freshUsername();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) throw new Error("Minecraft names are 3 to 16 letters, numbers or underscores.");
   if (nameTaken(username)) throw new Error(`A bot named ${username} already exists.`);
-  const password = String(input.password || "") || d.password || "";
+  const password = String(input.password || "") || (input.ownPassword ? randomPassword() : d.password || "");
   if (!password) throw new Error("Enter a password, or save a default password first.");
   checkPassword(password);
   const session = add({ name: username, username, auth: "offline", vpn: input.vpn === undefined ? (vpn.list().length ? vpn.AUTO : null) : input.vpn,
@@ -342,4 +409,4 @@ function generateAccount(input = {}) {
   return session;
 }
 
-module.exports = { randomUsername, freshUsername, generateAccount, newAccountDefaults, setNewAccountDefaults, setLogin, setLoginMany, events, addRoleProvider, rolesChanged, list, get, add, update, remove, storageBot, storageBotId, setStorageBot, storageHelperIds, storageBotIds, isStorageBot, setStorageHelper, addStorageHelperVeto, addStorageBotVeto, onConnect, notify, autoStart, stopAll, staggerRange, setStaggerRange, gaps, __stopAllFor: stopSessions };
+module.exports = { serverSet, addStayOut, visit, setElsewhere, freeProxyQuestion, ownPassword, randomUsername, freshUsername, generateAccount, newAccountDefaults, setNewAccountDefaults, setLogin, setLoginMany, events, addRoleProvider, rolesChanged, list, get, add, update, remove, storageBot, storageBotId, setStorageBot, storageHelperIds, storageBotIds, isStorageBot, setStorageHelper, addStorageHelperVeto, addStorageBotVeto, onConnect, notify, autoStart, stopAll, staggerRange, setStaggerRange, gaps, __stopAllFor: stopSessions };

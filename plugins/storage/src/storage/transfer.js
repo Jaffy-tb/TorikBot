@@ -43,9 +43,8 @@ function trackCursor(bot){
  if(require('../config/click-mode').classic())return;
  if(bot?.inventory)guardCursor(bot,bot.inventory);
  const c=bot?._client;if(!c?.on||trackedBots.has(bot))return;trackedBots.add(bot);
- if(typeof c.write==='function'){const write=c.write.bind(c),sq=statsQueue(c);c.write=(name,params,...rest)=>{if(name==='window_click'&&params){if(!require('../config/click-mode').classic())params=fixClickPacket(bot,params);for(const h of sentHooks)try{h({name,params,client:c});}catch{}}
-  else if(name==='client_command'&&isStatsRequest(params))sq.sent();   // every statistics request keeps its place in the answer queue, whoever sends it
-  return write(name,params,...rest);};sq.hooked=true;}
+ if(typeof c.write==='function'){answers().install(bot);const write=c.write.bind(c);c.write=(name,params,...rest)=>{if(name==='window_click'&&params){if(!require('../config/click-mode').classic())params=fixClickPacket(bot,params);for(const h of sentHooks)try{h({name,params,client:c});}catch{}}
+  return write(name,params,...rest);};}
  // How many players have each chest open (block event 1 of a chest or shulker box): 1.27.0.
  // Only chests the bot is opening are followed (markLid).
  c.on('block_action',p=>{const l=p?.location;if(!l||Number(p.byte1)!==1)return;const r=lidCounts.get(c)?.get(`${l.x},${l.y},${l.z}`);if(!r)return;
@@ -75,41 +74,19 @@ function settlePackets(bot,quiet=80,max=600){
 // wait, and when the server paused between two ticks for longer than the 80 ms quiet wait, the bot
 // counted items from before its last clicks. Now a statistics request goes out right after the
 // full-state request. The server answers it on its main thread in the order it got it, so once the
-// answer is here, everything the server sent for the bot's earlier packets is here and applied. (The
-// patched Mineflayer checks creative-mode slots the same way.) An answer belongs to the oldest
-// request; a request that timed out keeps its place, so a late answer can never be taken for a newer
-// request's. A server that never answers them switches the connection back to the old way.
-const statsQueues=new WeakMap(),lidCounts=new WeakMap(),STATS_LOST_MS=30000,FIRST_ANSWER_MS=2000;
-function isStatsRequest(p){return !!p&&(p.actionId==='request_stats'||p.actionId===1||p.payload===1);}
-function statsQueue(c){
- let s=statsQueues.get(c);if(s)return s;
- s={q:[],next:null,replies:0,dry:0,off:false,hooked:false,
-  sent(){const e=s.next||{resolve:null,at:Date.now()};s.next=null;
-   while(s.q.length&&!s.q[0].resolve&&Date.now()-s.q[0].at>STATS_LOST_MS)s.q.shift();   // answers that never came
-   s.q.push(e);}};
- statsQueues.set(c,s);
- // Any answer (also a late one after the switch-off) shows the server answers: the proof is used again.
- c.on('statistics',()=>{s.replies++;s.dry=0;s.off=false;const e=s.q.shift();if(e?.resolve)e.resolve(true);});
- return s;
-}
+// answer is here, everything the server sent for the bot's earlier packets is here and applied. A
+// server that never answers them switches the connection back to the old way.
+const lidCounts=new WeakMap(),FIRST_ANSWER_MS=2000;
+const answers=()=>require('../host/bridge').get().lib.answers;   // core/src/shared/answers.js
 function lids(c){let m=lidCounts.get(c);if(!m){m=new Map();lidCounts.set(c,m);}return m;}
 // Resolves true once the server has answered everything sent before it, false after ms (at most
 // FIRST_ANSWER_MS until the connection's first answer).
-function statsBarrier(bot,ms){
- const c=bot._client,s=statsQueue(c);
- return new Promise(res=>{
-  const e={resolve:null,at:Date.now()},before=s.replies;let t=null;
-  e.resolve=ok=>{e.resolve=null;clearTimeout(t);res(ok);};
-  s.next=e;
-  try{c.write('client_command',bot.supportFeature?.('respawnIsPayload')?{payload:1}:{actionId:'request_stats'});}
-  catch{if(s.next===e)s.next=null;else{const i=s.q.indexOf(e);if(i>=0)s.q.splice(i,1);}e.resolve=null;res(false);return;}
-  if(s.next===e){s.next=null;s.q.push(e);}
-  t=setTimeout(()=>{if(!e.resolve)return;e.resolve=null;   // stays queued: a late answer lands on it
-   if(s.replies===before&&++s.dry>=2&&!s.off){s.off=true;log('warn','The server does not answer statistics requests; storage clicks on this connection are checked the older, slower way');}
-   res(false);},Math.max(1,s.replies?ms:Math.min(ms,FIRST_ANSWER_MS)));
- });
+async function statsBarrier(bot,ms){
+ const s=answers().of(bot._client),was=s.off,ok=await answers().ask(bot,ms,{firstMs:FIRST_ANSWER_MS});
+ if(s.off&&!was)log('warn','The server does not answer statistics requests; storage clicks on this connection are checked the older, slower way');
+ return ok;
 }
-const barrierReady=bot=>{const c=bot?._client,s=c&&statsQueues.get(c);return !!(s&&s.hooked&&!s.off&&!require('../config/click-mode').classic()&&typeof bot._syncWindow==='function');};
+const barrierReady=bot=>answers().can(bot)&&!answers().of(bot._client).off&&!require('../config/click-mode').classic()&&typeof bot._syncWindow==='function';
 // The full-state request, then the statistics request. 'proved': the statistics answer came, with
 // a full state for this window before it. 'unproved': the full state came but the statistics answer
 // didn't (yet), so the caller waits for a quiet moment as before. Neither: the sync failed.
@@ -145,7 +122,7 @@ async function serverSync(bot,w,timeout,message,opts){
  if(require('../config/click-mode').classic())return;
  // Then a quiet moment, which also catches corrections a server plugin sends a tick later; longer
  // when the statistics answer didn't come.
- const slow=!proved&&(tried||!!statsQueues.get(bot?._client)?.off);
+ const slow=!proved&&(tried||(answers().can(bot)&&answers().of(bot._client).off));
  await settlePackets(bot,slow?300:80,slow?2000:600);
 }
 // Others using the chest of an open window (1.27.0): the most players the server said had it open
@@ -199,7 +176,7 @@ async function withWindow(bot,chest,fn){
   }catch(e){
    if(e.code!=='CURSOR_STUCK'||round>=3||bot.currentWindow!==w||require('../host/connection').getBot()!==bot)throw e;
    await clearCursorByClosing(bot,w);
-  }finally{if(canCloseWindow(bot,w))await closeWindow(bot,w);}
+  }finally{if(canCloseWindow(bot,w))await closeWindow(bot,w);require('./dropoff-watch').closedByUs(chest);}
  }
 }
 // Closing a container makes the server put the cursor item back into the bot's inventory.
@@ -725,4 +702,4 @@ async function settleRecoveryWindow(bot){
  snapshot(chest,w,{allowRoleChange:true});pendingMoves.delete(w);
  await closeWindow(bot,w);return id;
 }
-module.exports={othersUsing,statsBarrier,_statsQueue:c=>statsQueues.get(c),shiftMany,isGhost,fixClickPacket,trackCursor,totals,putAwayCursor,shiftPickup,shrinkMissing,canCloseWindow,absorbExtra,closeWindow,recentChests,syncWindow,settleRecoveryWindow,transfer,fp,moveSlots,playerSlots,playerCount,depositCargo,snapshot,invalidate,room,withWindow,capacity,compatibleTargets,assertWindow,canCloseWindow,confirmedClick};
+module.exports={othersUsing,statsBarrier,shiftMany,isGhost,fixClickPacket,trackCursor,totals,putAwayCursor,shiftPickup,shrinkMissing,canCloseWindow,absorbExtra,closeWindow,recentChests,syncWindow,settleRecoveryWindow,transfer,fp,moveSlots,playerSlots,playerCount,depositCargo,snapshot,invalidate,room,withWindow,capacity,compatibleTargets,assertWindow,canCloseWindow,confirmedClick};

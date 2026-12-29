@@ -2,7 +2,7 @@
 (function () {
   const inputStyle = "background:#101913;border:1px solid #35443a;color:#e8eee9;border-radius:7px;padding:7px 9px;font:inherit";
   const statusText = { queued: "Waiting", running: "Working", done: "Done", failed: "Failed", cancelled: "Cancelled" };
-  const kindText = { gather: "Gather", smelt: "Smelt" };
+  const kindText = { gather: "Gather", smelt: "Smelt", buy: "Buy" };
   let data = null, timer = null;
 
   function botRow(b) {
@@ -50,11 +50,11 @@
         <table class="table"><thead><tr><th>Bot</th><th>Mode</th><th>Gathering requests</th><th>Jobs</th><th>Right now</th></tr></thead><tbody id="ct-bots"></tbody></table>
 
         <h3>Requests</h3>
-        <p class="muted">Crafting asks for missing ingredients (a gathering bot mines blocks that drop them, or a smelting order makes them). Smelting asks a gathering bot for coal when it runs out of fuel; its own keep/all rules never send anyone for their input, but a smelting order that crafting asked for may (raw iron for iron ingots). The same item is never asked for twice in one chain, and an item that just failed isn't asked for again during the cooldown.</p>
+        <p class="muted">Crafting asks for missing ingredients (a gathering bot mines blocks that drop them, or a smelting order makes them; the crafting bot buys the rest from the server's shop if you switched that on on the Crafting page). Smelting asks a gathering bot for coal when it runs out of fuel; its own keep/all rules never send anyone for their input, but a smelting order that crafting asked for may (raw iron for iron ingots). The same item is never asked for twice in one chain, and an item that just failed isn't asked for again during the cooldown.</p>
         <form id="ct-new" class="bot-form" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
           <label>Item<input name="item" placeholder="cobblestone" style="${inputStyle}"></label>
           <label>How many<input name="count" type="number" min="1" max="100000" value="64" style="${inputStyle}"></label>
-          <label>How<select name="kind" style="${inputStyle}"><option value="">Pick for me</option><option value="gather">Gather</option><option value="smelt">Smelt</option></select></label>
+          <label>How<select name="kind" style="${inputStyle}"><option value="">Pick for me</option><option value="gather">Gather</option><option value="smelt">Smelt</option><option value="buy">Buy</option></select></label>
           <button class="button" type="submit">Request</button>
           <button class="button secondary" type="button" id="ct-clear">Clear finished</button>
         </form>

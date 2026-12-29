@@ -190,6 +190,7 @@ test("a dropped connection and a console word kept out of the chat are not repor
   const seen = m => make().preview([entry(m)]).length;
   assert.equal(seen("Task #5 failed: Sorting stopped after 0/1 Drop-Off chests; Bot disconnected (sort_dropoffs)"), 0);
   assert.equal(seen("Task #5 failed: Bot disconnected during batch (sort_dropoffs)"), 0);
+  assert.equal(seen("[Alt] Minecraft bot error: Proxy 203.0.113.7:1080 did not answer within 15s"), 0);
   assert.equal(seen('[Digger_99] Chat guard: refused plain chat that starts like the TorikBot console command "status" (meant for the console, not the game chat)'), 0);
   assert.equal(seen("[Digger_99] Chat guard: refused coordinates in public chat; not sent"), 1, "coordinates are still reported");
   assert.equal(seen("Task #5 failed: Sorting stopped after 0/1 Drop-Off chests; the bot lost 64 and the chest gained 0 (sort_dropoffs)"), 1);

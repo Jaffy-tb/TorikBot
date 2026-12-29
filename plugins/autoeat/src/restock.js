@@ -20,27 +20,31 @@ const GEAR = /_(pickaxe|axe|shovel|hoe|sword)$|^(shears|fishing_rod|bow|crossbow
 
 function createRestock({ db = null, shared = () => globalThis.TorikBotShared || {}, goals = null, log = () => {} } = {}) {
   // Chests the storage plugin knows (read-only; empty without the storage plugin).
-  function registered() {
-    if (!db) return [];
-    try { return db.prepare("SELECT id,x,y,z,role,name,detected_name FROM chests WHERE enabled=1").all(); } catch { return []; }
+  // A bot of a storage of its own (core rc.121) only gets that one's chests.
+  const ownStorages = bot => { const s = shared().storages, id = s?.idOfBot(bot); return id != null && s.idOf(id) != null ? { db: s.db(id), shared: s.shared(id) } : null; };
+  function registered(bot) {
+    const from = ownStorages(bot)?.db || db; if (!from) return [];
+    try { return from.prepare("SELECT id,x,y,z,role,name,detected_name FROM chests WHERE enabled=1").all(); } catch { return []; }
   }
-  const storageApi = () => { const s = shared().storage; return s && typeof s.sources === "function" ? s : null; };
+  // A bot of a crew on its own (Base building) whose storage isn't there yet takes from no chest at all.
+  const cutOff = bot => !!bot?.torikAlone?.(), closed = bot => cutOff(bot) && !ownStorages(bot);
+  const storageApi = bot => { const own = ownStorages(bot), s = own ? own.shared.storage : cutOff(bot) ? bot.torikStorage?.() : shared().storage; return s && typeof s.sources === "function" ? s : null; };
 
   // Where food may be, nearest first: [{ pos: Vec3, id?, label }].
   function candidates(bot, cfg) {
     const out = [], seen = new Set();
     const add = (p, id, label, kind = "food") => { const k = `${p.x},${p.y},${p.z}`; if (seen.has(k)) return; seen.add(k); out.push({ pos: new Vec3(p.x, p.y, p.z), id, label, kind, range: kind === "storage" ? Math.max(cfg.walkMax, cfg.storageRange || 128) : cfg.walkMax }); };
-    const rows = registered(), byPos = new Map(rows.map(r => [`${r.x},${r.y},${r.z}`, r]));
-    for (const p of cfg.foodChests || []) { const r = byPos.get(`${p.x},${p.y},${p.z}`); add(p, r?.id, `food chest at ${fmt(p)}`); }
+    const apart = cutOff(bot) || !!ownStorages(bot), rows = closed(bot) ? [] : registered(bot), byPos = new Map(rows.map(r => [`${r.x},${r.y},${r.z}`, r]));
+    for (const p of apart ? [] : cfg.foodChests || []) { const r = byPos.get(`${p.x},${p.y},${p.z}`); add(p, r?.id, `food chest at ${fmt(p)}`); }
     for (const r of rows.filter(r => r.role === "food")) add(r, r.id, r.detected_name || r.name || `Food chest at ${fmt(r)}`);
-    if (cfg.useStorage) for (const s of storageFood(bot, cfg)) add(s.chest, s.chest.id, s.chest.detected_name || s.chest.name || `storage chest at ${fmt(s.chest)}`, "storage");
+    if (apart || cfg.useStorage) for (const s of storageFood(bot, cfg)) add(s.chest, s.chest.id, s.chest.detected_name || s.chest.name || `storage chest at ${fmt(s.chest)}`, "storage");
     // Food chests first (nearest first), then storage chests (nearest first).
     const me = bot.entity.position;
     return out.sort((a, b) => Number(a.kind === "storage") - Number(b.kind === "storage") || a.pos.distanceTo(me) - b.pos.distanceTo(me));
   }
   // Storage index rows of allowed (fetchable) food: [{ chest, name, count }].
   function storageFood(bot, cfg) {
-    const api = storageApi(); if (!api) return [];
+    const api = storageApi(bot); if (!api) return [];
     const out = [];
     for (const name of food.allowedSet(cfg, bot)) {
       if (food.GOLDEN.has(name)) continue;
@@ -51,16 +55,17 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
   }
   // "At home": chests and barrels close to the bot that aren't Drop-Off / Bring-To / ignored.
   function homeContainers(bot, cfg) {
+    if (cutOff(bot) || ownStorages(bot)) return [];
     const ids = CONTAINERS.map(n => bot.registry?.blocksByName?.[n]?.id).filter(id => id !== undefined);
     if (!ids.length || typeof bot.findBlocks !== "function") return [];
-    const rows = new Map(registered().map(r => [`${r.x},${r.y},${r.z}`, r]));
+    const rows = new Map(registered(bot).map(r => [`${r.x},${r.y},${r.z}`, r]));
     let found = [];
     try { found = bot.findBlocks({ matching: ids, maxDistance: cfg.homeSearch, count: 48 }); } catch {}
     return found.map(p => ({ p, r: rows.get(`${p.x},${p.y},${p.z}`) })).filter(({ r }) => !r || !NOT_FROM.has(r.role))
       .map(({ p, r }) => ({ pos: p, id: r?.id, label: r ? (r.detected_name || r.name || `chest at ${fmt(p)}`) : `${bot.blockAt?.(p)?.name || "chest"} at ${fmt(p)}` }))
       .sort((a, b) => a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position));
   }
-  const nearHome = bot => { try { return !!shared().homeDump?.chestsNear?.(bot, 96)?.length; } catch { return false; } };
+  const nearHome = bot => { try { if (cutOff(bot)) { const h = bot.torikHome?.(); return !!h && bot.entity.position.distanceTo(new Vec3(h.x, h.y, h.z)) < 48; } return !!shared().homeDump?.chestsNear?.(bot, 96)?.length; } catch { return false; } };
 
   // Walking with retries and holding something harmless: shared helpers in core (rc.27).
   const hands = require("./core-lib")("hands");
@@ -102,7 +107,7 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       }
     } finally {
       // A registered chest: tell the storage plugin what it holds now (the window is the truth).
-      const api = shared().storage;
+      const api = storageApi(bot);
       if (src.id != null && api?.reportContents && bot.currentWindow === w) {
         try { api.reportContents(src.id, w.slots.slice(0, w.inventoryStart).filter(Boolean), { by: "auto eat", registry: bot.registry }); }
         catch (e) { log("warn", `couldn't update the storage counts for ${src.label}: ${e.message}`); }
@@ -129,7 +134,7 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       check();
     }
     // No storage plugin: look into the picked chests first, so it knows which hold food.
-    if (cfg.useStorage && storageApi()?.refresh) { await storageApi().refresh(bot, { goals, walk: walker(bot), say, check }); check(); }
+    if ((cutOff(bot) || cfg.useStorage) && storageApi(bot)?.refresh) { await storageApi(bot).refresh(bot, { goals, walk: walker(bot), say, check }); check(); }
     let list = near();
     if (cfg.source === "home") {
       // Food chests, then the chests and barrels around home, then storage chests.
@@ -137,10 +142,11 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       const firstStorage = list.findIndex(s => s.kind === "storage");
       list = firstStorage < 0 ? list.concat(extra) : [...list.slice(0, firstStorage), ...extra, ...list.slice(firstStorage)];
     }
+    if (!list.length && (cutOff(bot) || ownStorages(bot))) return { took: 0, have: have0, wanted, wentHome, message: "the bot's own storage has no food close by" };
     if (!list.length) {
       const why = cfg.source === "home" ? `no chest or barrel within ${cfg.homeSearch} blocks of home`
-        : cfg.useStorage ? (storageApi() ? `no Food chest within ${cfg.walkMax} blocks and no ${storageApi().basic ? "chest it takes from" : "storage chest"} within ${Math.max(cfg.walkMax, cfg.storageRange)} that ${storageApi().basic ? "" : "the storage index says "}holds allowed food` : "no Food chest within reach, and the storage plugin isn't running (needed for the storage network option)")
-        : `no Food chest within reach (${storageApi()?.basic ? "mark a chest as food for the bots on the Your chests page" : "give a chest the Food role in Chest Manager, name it Food"}, or list one on the Auto eat page)`;
+        : cfg.useStorage ? (storageApi(bot) ? `no Food chest within ${cfg.walkMax} blocks and no ${storageApi(bot).basic ? "chest it takes from" : "storage chest"} within ${Math.max(cfg.walkMax, cfg.storageRange)} that ${storageApi(bot).basic ? "" : "the storage index says "}holds allowed food` : "no Food chest within reach, and the storage plugin isn't running (needed for the storage network option)")
+        : `no Food chest within reach (${storageApi(bot)?.basic ? "mark a chest as food for the bots on the Your chests page" : "give a chest the Food role in Chest Manager, name it Food"}, or list one on the Auto eat page)`;
       return { took: 0, have: have0, wanted, wentHome, message: why };
     }
     let took = 0, tried = 0;

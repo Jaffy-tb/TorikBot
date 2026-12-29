@@ -11,6 +11,7 @@ const DEFAULTS = Object.freeze({
   carry: 32,              // food it keeps in its inventory after a refill
   foodChests: [],         // extra chest positions to take food from ([{x,y,z}])
   tripWhenOut: true,      // out of food and hungry: go and get some, then back to the job
+  restAtHome: true,       // a gathering bot doesn't eat by itself near home, unless it's at starveAt or eatHealthAt
   starveAt: 6,            // a busy job that can't pause: at or below this food, take food close by anyway
   homeCommand: "/home",
   rtpCommand: "/rtp",     // used when /home doesn't go through (warm-up cancelled), then /home again
@@ -68,6 +69,7 @@ function validate(input = {}, base = DEFAULTS) {
   if (has("useStorage")) c.useStorage = !!input.useStorage;
   if (has("foodChests")) c.foodChests = positions(input.foodChests);
   if (has("tripWhenOut")) c.tripWhenOut = !!input.tripWhenOut;
+  if (has("restAtHome")) c.restAtHome = !!input.restAtHome;
   if (has("homeCommand")) c.homeCommand = command(input.homeCommand, "Home command");
   if (has("rtpCommand")) c.rtpCommand = command(input.rtpCommand, "Random teleport command", true);
   return c;

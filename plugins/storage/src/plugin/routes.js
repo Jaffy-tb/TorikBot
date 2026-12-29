@@ -144,7 +144,7 @@ function mount(router){
    res.json({trash,compact:cfg,trashChest:tc?{id:tc.id,name:tc.detected_name||tc.name,x:tc.x,y:tc.y,z:tc.z}:null,chests,
     trashPlan:upkeepCache.trashPlan.map(p=>({id:p.rule.id,total:p.total,inBoxes:p.inBoxes,excess:p.excess})),
     compactPlan:pc.wanted.slice(0,40).map(g=>({key:g.key,label:g.label,stacks:Math.round(g.stacks*10)/10,boxes:g.boxes})),emptyBoxes:pc.emptyBoxes,
-    rule:{threshold:c.THRESHOLD,box:c.BOX,keep:c.KEEP},trashStats:c.trashStats(),boxes,task:tasks.active(['storage_upkeep'])[0]||null});
+    rule:{threshold:c.THRESHOLD,box:c.BOX,keep:c.KEEP},trashStats:c.trashStats(),sellStats:require('../automation/sell').stats(),boxes,task:tasks.active(['storage_upkeep'])[0]||null});
   }catch(e){res.status(500).json({error:e.message});}
  });
  router.put('/storage-upkeep/trash',(req,res)=>{try{const t=compact().setTrashConfig(req.body||{});res.json({trash:t,message:'Trash settings saved'});}catch(e){res.status(400).json({error:e.message});}});

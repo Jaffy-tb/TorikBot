@@ -55,7 +55,7 @@ function otherBoxesNear(bot,r=4){
  return othersPending().filter(p=>(!p.dimension||!dim||dimName(p.dimension)===dim)&&Math.hypot(p.x+.5-me.x,p.z+.5-me.z)<=r&&Math.abs(p.y-me.y)<=3);
 }
 // 1.26.12: timings of the pick-up after a break (the tests shorten them).
-const PICKUP={settleMs:600,pollMs:200,clearMs:500,clearWaitMs:60000};
+const PICKUP={searchMs:20000,settleMs:600,pollMs:200,clearMs:500,clearWaitMs:60000};
 const CLEAR_STILL=2.5,CLEAR_MOVING=7,MISSED='storage_missed_box_pickups';
 const who=e=>e.username||'a player';
 // Before breaking a packed box (1.26.12, 2026-12-26: 7 packed boxes in 40 hours weren't picked
@@ -101,7 +101,7 @@ function whoHas(bot,name,expect){
 }
 // Ask the bot that has the box to go home and dump, as its job allows (Drop inventory plugin).
 function askHome(holder,what){
- const home=globalThis.TorikBotShared?.homeDump;if(typeof home?.sendHome!=='function')return false;
+ const home=require('../host/bridge').shared().homeDump;if(typeof home?.sendHome!=='function')return false;
  try{const r=home.sendHome(holder.id);log('info',`${holder.name} picked up the packed ${what}; asked it to bring it to the dump chest${r?.message?`: ${r.message}`:''}`);return true;}
  catch(e){log('warn',`${holder.name} picked up the packed ${what} and could not be sent to the dump chest: ${e.message}`);return false;}
 }
@@ -198,6 +198,16 @@ async function breakAndCollect(bot,p,name,report=()=>{},{filled:wantFilled=false
   const at=drop?drop.position.floored():p;
   try{await navigate(bot,new goals.GoalBlock(at.x,at.y,at.z),{attempts:1,description:`pick up the ${what} ${name}`});}catch(e){if(e instanceof cancel.CancelledError)throw e;}
   for(let k=0;k<10&&!got();k++)await wait(PICKUP.pollMs);
+ }
+ // 1.28.4 (a full box was given up on 3 s after it was broken; items lie for 5 minutes): keep looking a while, for the box itself and further out. It may have rolled off an edge.
+ const isDrop=e=>{if(e?.name!=='item'||!e.position)return false;try{return isShulker(e.getDroppedItem?.());}catch{return false;}};
+ for(const until=Date.now()+PICKUP.searchMs;!got()&&!isShulker(bot.blockAt(p))&&Date.now()<until;){
+  cancel.check();online(bot);
+  const drop=Object.values(bot.entities||{}).filter(e=>isDrop(e)&&e.position.distanceTo(p.offset(.5,.5,.5))<16).sort((a,b)=>a.position.distanceTo(bot.entity.position)-b.position.distanceTo(bot.entity.position))[0];
+  report({stage:drop?`walking to the ${what} ${name} at ${key(drop.position.floored())}`:`looking for the ${what} ${name}`});
+  if(drop){const at=drop.position.floored();try{await navigate(bot,new goals.GoalNear(at.x,at.y,at.z,0),{attempts:1,description:`pick up the ${what} ${name}`});}catch(e){if(e instanceof cancel.CancelledError)throw e;}}
+  else if(whoHas(bot,name,expect).holder)break;
+  await wait(PICKUP.pollMs);
  }
  // 1.26.8 (the owner, 2026-12-26: a box of tuff sat on the floor by storage): the server didn't
  // confirm the break, the box stayed placed, and the note below was cleared, so nothing came

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-librarian",
-  "version": "1.4.32",
+  "version": "1.4.35",
   "private": true,
   "description": "Librarian trading: buys the chosen enchanted books from librarians with emeralds and books, on a timer, and stores them.",
   "main": "index.js",

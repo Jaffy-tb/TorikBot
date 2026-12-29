@@ -34,3 +34,18 @@ test('a bot stuck on "logged in" drops the connection and comes back through ano
  created[1].emit('login');created[1].entity=null;created[1].emit('spawn');t.mock.timers.tick(20000);await new Promise(r=>setImmediate(r));assert.equal(created.length,2);
  s.stop();
 });
+test('what the server offers for download goes through the VPN this connection uses, and directly only without one',async(t)=>{
+ vpn._inUse.clear();vpn._failures.clear();created.length=0;
+ const {createSession}=require('../src/bot/session'),asked=[];
+ const http=require('node:http'),proxies=[];
+ t.after(()=>proxies.forEach(p=>p.close()));
+ for(const name of ['nl','us','de']){const p=http.createServer().on('connect',(req,c)=>{asked.push(`${name} ${req.url}`);c.end('HTTP/1.1 503 no\r\n\r\n');});await new Promise(r=>p.listen(0,'127.0.0.1',r));proxies.push(p);process.env[`TORIKBOT_VPN_HOST_${name.toUpperCase()}`]='127.0.0.1';p.vpn=name;}
+ const real=http.request;t.mock.method(http,'request',o=>real({...o,port:proxies.find(p=>p.vpn===used).address().port}));let used;
+ t.mock.method(globalThis,'fetch',async()=>{throw new Error('direct');});
+ const a=createSession({id:8,name:'A',username:'A',auth:'offline',vpn:'auto'});a.start();used=a.getState().vpnActive;
+ await assert.rejects(created[0].torikFetch('http://packs.example/p.zip'),/refused the connection/);
+ assert.deepEqual(asked,[`${used} packs.example:80`]);
+ const b=createSession({id:9,name:'B',username:'B',auth:'offline',vpn:null});b.start();
+ await assert.rejects(created[1].torikFetch('http://packs.example/p.zip'),/direct/);
+ a.stop();b.stop();
+});

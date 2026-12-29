@@ -58,7 +58,7 @@
    $('delivery-destination').innerHTML=to.map(c=>`<option value="${c.id}">${esc(c.detected_name||c.name)} · ${c.x}, ${c.y}, ${c.z}</option>`).join('');
    const last=to.find(c=>String(c.id)===localStorage.getItem(DEST));
    $('delivery-destination').value=String((last||to.find(c=>c.role==='bringto')||to[0]).id);
-   const bot=botsState.bots.find(b=>b.id===botsState.storageBotId),off=bot&&bot.state?.status!=='online';
+   const bot=botsState.bots.find(b=>b.id===storageBotShown()),off=bot&&bot.state?.status!=='online';
    $('delivery-offline').hidden=!off;$('delivery-offline').textContent=off?`${bot.name} is offline. The delivery waits until it is back.`:'';
    if(!$('delivery-dialog').open)$('delivery-dialog').showModal();
    $('delivery-quantity').focus();$('delivery-quantity').select();
@@ -102,7 +102,7 @@
   const list=tasks.filter(t=>t.type==='deliver'&&['queued','running'].includes(t.status)).sort((a,b)=>a.id-b.id);
   const html=list.slice(0,6).map(t=>{const p=read(t.payload),g=read(t.progress),name=known.get(p.fingerprint)?.display_name||recents().find(r=>r.fingerprint===p.fingerprint)?.name||'Items',total=Number(p.quantity)||0,done=Number(g.done)||0;
    const chest=cachedChests.find(c=>c.id===Number(p.destinationChestId));
-   return `<div class="rq-delivery"><span><b>${num(total)} ${esc(name)}</b>${chest?` to ${esc(chest.detected_name||chest.name)}`:''}<small class="muted">${t.cancel_requested?'Cancelling':t.status==='queued'?'Waiting its turn':`Delivering, ${num(done)} of ${num(total)} there`}</small></span><progress max="${total||1}" value="${done}"></progress><button type="button" class="action" onclick="cancelTask(${t.id})" ${t.cancel_requested?'disabled':''}>Cancel</button></div>`;}).join('')+(list.length>6?`<a href="/bot/${botsState.storageBotId}/tasks">${list.length-6} more in the Task Queue</a>`:'');
+   return `<div class="rq-delivery"><span><b>${num(total)} ${esc(name)}</b>${chest?` to ${esc(chest.detected_name||chest.name)}`:''}<small class="muted">${t.cancel_requested?'Cancelling':t.status==='queued'?'Waiting its turn':`Delivering, ${num(done)} of ${num(total)} there`}</small></span><progress max="${total||1}" value="${done}"></progress><button type="button" class="action" onclick="cancelTask(${t.id})" ${t.cancel_requested?'disabled':''}>Cancel</button></div>`;}).join('')+(list.length>6?`<a href="/bot/${storageBotShown()}/tasks">${list.length-6} more in the Task Queue</a>`:'');
   if(html===liveMarkup)return;liveMarkup=html;
   for(const box of document.querySelectorAll('[data-deliveries]')){box.hidden=!html;box.innerHTML=html;}
  }
@@ -129,10 +129,10 @@
  // The storage pages as tabs, on each of them.
  const tabNames={storage:'Items',chests:'Chests',organize:'Organize','storage-upkeep':'Trash & compacting',tasks:'Task Queue',settings:'Food & Settings',overview:'Overview'};
  function drawTabs(page){
-  const id=botsState.storageBotId,pages=rolePages.storage.pages,nav=$('storage-tabs');
+  const id=storageBotShown(),pages=rolePages.storage.pages,nav=$('storage-tabs');
   nav.hidden=!pages.includes(page)||(workspaceBot&&workspaceBot.id!==id);if(nav.hidden)return;
   const order=Object.keys(tabNames);
-  nav.innerHTML=(id==null?['storage']:[...order.filter(k=>pages.includes(k)),...pages.filter(k=>!order.includes(k))]).map(k=>navLink(k==='storage'?'/storage':`/bot/${id}/${k}`,tabNames[k]||pageTitles[k],k===page)).join('');
+  nav.innerHTML=(id==null?['storage']:[...order.filter(k=>pages.includes(k)),...pages.filter(k=>!order.includes(k))]).map(k=>navLink(k==='storage'&&!TorikStorages.shown?'/storage':`/bot/${id}/${k}`,tabNames[k]||pageTitles[k],k===page)).join('');
   nav.querySelector('.active')?.scrollIntoView({block:'nearest',inline:'center'});
  }
  let shown=null;

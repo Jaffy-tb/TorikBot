@@ -14,6 +14,8 @@ const store = require("./src/store");
 const food = require("./src/food");
 const { createEater } = require("./src/eater");
 const { createRestock } = require("./src/restock");
+const lib = require("./src/core-lib");
+const HOME_BLOCKS = 250;
 let stopAll = () => {};
 
 module.exports = {
@@ -54,6 +56,7 @@ module.exports = {
         let ok = false; try { ok = !!j.foodTrip(id, reason); } catch {}
         if (ok) { tell(`${reason}: ${label} goes home for food, then back to work`); return { delegated: label, message: `${label} makes the home trip` }; }
       }
+      if (bot.torikAlone?.() && !bot.torikStorage?.()) return { deferred: true, message: "it's on its own, so no chest has food for it" };
       // A job that can't pause, in the middle of a run: it tops food up between steps itself
       // (shared.autoeat.safePoint). busy(id) says "mid-run"; without it, dumpTrip(id) answering
       // means busy. 1.3.0 (an anvil bot starved): Auto anvil's dumpTrip answered whenever the
@@ -116,11 +119,25 @@ module.exports = {
       }
       return false;
     }
+    // A bot that gathers, near home. Combat & safety knows where that is, and how near; without it,
+    // core's home spot and the same 250 blocks.
+    function restsHere(id, bot) {
+      const sh = shared();
+      try {
+        if (!sh.jobs?.gathering?.has?.(id) && !sh.gathering?.onRequest?.(id)) return false;
+        if (sh.combat?.isResting) return !!sh.combat.isResting(id);
+        const home = lib("home"), p = bot.entity?.position;
+        if (!p || home.ownHome(bot)) return false;   // a build out in the wild isn't a base with chests
+        const h = home.homeOf(bot);
+        return !!h && !/nether|end/.test(String(bot.game?.dimension)) && Math.hypot(p.x - h.x, p.z - h.z) <= HOME_BLOCKS;
+      } catch { return false; }
+    }
     function startEater(id, bot) {
       eaters.get(id)?.stop();
       const e = createEater({ bot, config: s.config, enabled: () => s.enabled(id),
         trip: reason => foodTrip(id, bot, reason),
         skip: () => storageBotHere(id) ? "the storage bot eats between its storage tasks (storage plugin, with these rules)" : null,
+        atRest: () => restsHere(id, bot),
         notify: (text, kind) => ctx.bots.notify(id, text, kind),
         log: (lvl, t) => ctx.log(lvl, `[${nameOf(id)}] ${t}`) });
       eaters.set(id, e);
@@ -140,6 +157,8 @@ module.exports = {
       version: 1,
       config: () => s.config(),
       enabled: id => s.enabled(id),
+      // For a bot sent somewhere on its own, where nobody would look after it: true when it was off.
+      switchOn: (id, why) => { if (s.enabled(id)) return false; s.setEnabled(id, true); ctx.log("info", `Auto eat switched on for bot ${id}${why ? `: ${why}` : ""}`); return true; },
       // Eat one item now (gathering's emergency and heal). null = nothing to eat or switched off.
       eatNow: async (bot, opts = {}) => { const e = eaterOf(bot); if (!e) return null; return e.eatNow(opts); },
       pickFood: (bot, opts = {}) => food.pick(bot, s.config(), opts),

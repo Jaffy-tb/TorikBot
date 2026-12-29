@@ -5,6 +5,8 @@ const { Vec3 } = require("vec3");
 const store = require("../src/store");
 const drops = require("../src/drops");
 const trash = require("../src/trash");
+const { stalling } = require("../../../core/test/support/stalling-server");
+const { STEADY } = require("../src/core-lib")("hands"); STEADY.ms = 60; STEADY.maxMs = 1000;
 const { createRunner } = require("../src/runner");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const reg = { enchantments: { 33: { name: "sharpness" }, 22: { name: "power" } } };
@@ -115,7 +117,7 @@ test("runner: /trash and /sell hand both fail: drops wait, then only the drops g
   slots[36] = used("netherite_sword"); slots[20] = it("iron_ingot", 30);
   let deposits = 0, homes = 0;
   chests.depositNamed = async (b, o) => { assert.strictEqual(o.name, "dumpchest"); deposits++; let n = 0; slots.forEach((x, i) => { if (i >= 9 && o.pick(x)) { n += x.count; slots[i] = null; } }); return { stored: n, left: 0, problems: [] }; };
-  const r = createRunner({ bot, id: 3, config: () => ({ ...C, targets: [], hostile: true, spot: { x: 0, y: 64, z: 0 }, fetchArmor: false }), online: () => true, napScale: 0.02, notify() {},
+  const r = createRunner({ bot, id: 3, config: () => ({ ...C, targets: [], hostile: true, spot: { x: 0, y: 64, z: 0 }, fetchArmor: false, storeFallback: true }), online: () => true, napScale: 0.02, notify() {},
     goals: { GoalBlock: class {}, GoalNear: class {} }, shared: () => ({ homeDump: { run: async () => { homes++; return {}; } }, combat: { setOverride() {}, clearOverride() {}, stats: () => null, regearOn: () => false } }) });
   r.start(); await wait(100);
   slots[21] = it("bone", 61); slots[22] = used("bow"); slots[23] = it("arrow", 5);
@@ -135,4 +137,46 @@ test("/trash without permission: fails at once and is remembered for this connec
   await assert.rejects(trash.trash(b, C, undefined), /isn't allowed/);
   assert.ok(Date.now() - t0 < 1000); assert.ok(trash.refused(b, C));
   assert.strictEqual(b.listenerCount("messagestr") + b.listenerCount("windowOpen"), 0);
+});
+
+// 1.5.7: Kill Aura can take the sword between the slot change and the command. Then the sale was skipped
+// and the drops went into storage.
+test("1.5.7: /sell hand turns back to the drop when only the selected slot changed", async () => {
+  const b = fake(), s = b.inventory.slots; s[36] = used("netherite_sword", { slot: 36 }); s[37] = it("bone", 40, { slot: 37 });
+  b.quickBarSlot = 0; const sent = [];
+  b.setQuickBarSlot = i => { b.quickBarSlot = i; if (!sent.length && i === 1 && !b.stolen) { b.stolen = true; setTimeout(() => { b.quickBarSlot = 0; }, 5); } };
+  b.chat = m => { sent.push([m, s[36 + b.quickBarSlot]?.name]); s[36 + b.quickBarSlot] = null; };
+  const r = await trash.sellHand(b, C, undefined);
+  assert.ok(b.stolen); assert.deepStrictEqual(sent, [["/sell hand", "bone"]]); assert.strictEqual(r.sold, 40);
+  assert.strictEqual(s[36].name, "netherite_sword");
+});
+test("1.5.9: /sell hand waits until the hand has been still", async () => {
+  const b = Object.assign(new EventEmitter(), fake()), s = b.inventory.slots; s[36] = used("netherite_sword", { slot: 36 }); s[37] = it("bone", 40, { slot: 37 });
+  b.quickBarSlot = 0; let at = Date.now(), turns = 0, still = 0; const set = n => { if (b.quickBarSlot !== n) at = Date.now(); b.quickBarSlot = n; b.emit("heldItemChanged"); };
+  b.setQuickBarSlot = n => { set(n); if (n === 1 && turns++ < 2) setTimeout(() => set(0), 30); };
+  b.chat = () => { still = Date.now() - at; s[36 + b.quickBarSlot] = null; };
+  const r = await trash.sellHand(b, C, undefined);
+  assert.strictEqual(r.sold, 40); assert.ok(still >= STEADY.ms - 5, `still for ${still} ms`);
+  assert.strictEqual(s[36].name, "netherite_sword"); assert.strictEqual(b.listenerCount("heldItemChanged"), 0);
+  s[37] = it("bone", 40, { slot: 37 }); b.quickBarSlot = 0; let sent = 0; b.chat = () => { sent++; };
+  b.setQuickBarSlot = n => { set(n); if (n === 1) setTimeout(() => set(0), 10); };
+  assert.strictEqual((await trash.sellHand(b, C, undefined)).sold, 0); assert.strictEqual(sent, 0, "a hand that never stays still sells nothing");
+});
+test("1.5.11: a server that stands still for 3 seconds sells the drop, not the sword; without an answer nothing is sold", async () => {
+  const start = o => {
+    const b = Object.assign(new EventEmitter(), fake()), s = b.inventory.slots; s[36] = used("netherite_sword", { slot: 36 }); s[37] = it("bone", 40, { slot: 37 });
+    b.quickBarSlot = 0; b.setQuickBarSlot = n => { b.quickBarSlot = n; }; b.chat = () => { s[36 + b.quickBarSlot] = null; };
+    return { b, s, server: stalling(b, o) };
+  };
+  let { b, s, server } = start(); server.stall(3000);
+  assert.strictEqual((await trash.sellHand(b, C, undefined)).sold, 40); assert.deepStrictEqual(server.sold, ["bone"]); assert.strictEqual(s[36].name, "netherite_sword");
+  ({ b, s, server } = start({ late: true })); server.stallAtCommand(4600);
+  assert.strictEqual((await trash.sellHand(b, C, undefined)).sold, 40); assert.deepStrictEqual(server.sold, ["bone"]);
+  ({ b, s, server } = start()); server.stall(3000); STEADY.answerMs = 200;
+  try { assert.strictEqual((await trash.sellHand(b, C, undefined)).sold, 0); } finally { STEADY.answerMs = 15000; }
+  assert.deepStrictEqual(server.sold, []);
+});
+test("1.5.7: mob drops don't go into storage unless asked for", () => {
+  assert.strictEqual(require("../src/store").DEFAULTS.storeFallback, false);
+  assert.strictEqual(require("../src/store").validate({ storeFallback: true }).storeFallback, true);
 });

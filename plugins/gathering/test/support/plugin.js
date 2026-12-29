@@ -6,12 +6,12 @@ const CORE = process.env.TORIKBOT_CORE || path.resolve(__dirname, "../../../../c
 const lib = require(path.join(CORE, "src/shared"));
 lib.speed.useMode("exact");
 
-function loadPlugin({ bots = [{ id: 1, name: "Tester" }], jobs = {}, running = {}, shared = {}, chests = null } = {}) {
+function loadPlugin({ bots = [{ id: 1, name: "Tester" }], jobs = {}, running = {}, shared = {}, chests = null, oldSettings = false } = {}) {
   for (const k of Object.keys(require.cache)) if (k.includes("/gathering/src/") || k.endsWith("/gathering/index.js")) delete require.cache[k];
   const db = new Database(":memory:");
   db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
   const put = (k, v) => db.prepare("INSERT OR REPLACE INTO settings VALUES(?,?)").run(k, JSON.stringify(v));
-  put("gathering_jobs", jobs); put("gathering_running", running);
+  put("gathering_jobs", jobs); put("gathering_running", running); if (!oldSettings) put("gathering_full_bags", { done: true });
   if (chests) { db.exec("CREATE TABLE chests(x,y,z,role,enabled)"); for (const c of chests) db.prepare("INSERT INTO chests VALUES(?,?,?,?,1)").run(c.x, c.y, c.z, c.role); }
   lib.speed.useDb(db);
   globalThis.TorikBotShared = shared; globalThis.TorikBotLib = lib;

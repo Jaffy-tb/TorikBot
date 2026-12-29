@@ -30,7 +30,7 @@ function offsets() {
 function createKits(guard, claims) {
   const { bot, id, hold, saved, hands } = guard;
   const say = text => guard.log("info", `Gear: ${text}`);
-  const chest = () => { const c = saved.table("kits_config"); return c.output === "chest" ? spotOf(c.outputChest) : null; };
+  const chest = () => { if (guard.shared().storages?.idOf(guard.id) != null) return null; const c = saved.table("kits_config"); return c.output === "chest" ? spotOf(c.outputChest) : null; };
   const seen = () => saved.peek("combat_kits_seen");
   const mayHave = () => !!chest() && seen()?.kits !== 0;
   const go = () => ({ goals: guard.goals, walk: guard.walk, say, check: guard.check });

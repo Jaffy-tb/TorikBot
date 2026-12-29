@@ -7,11 +7,15 @@ Open **Jobs → Gathering**, pick a bot, list resources (`diamond, iron, wood`),
 ## Good to know
 
 - **Near home** (96 blocks around the home spot, the place `/home` leads to, or a dump chest) the bot only walks. It doesn't dig its way, build, or throw anything away there.
-- **Junk** is thrown away at the mine and not taken home. The list is on the page (`junkItems`) and starts with the usual stone, dirt, sand, seeds and sticks. Shut in by rock, the bot digs a short gap to throw it into. Junk it can't get rid of stays on the bot until it is out again. Never junk: what the bot is told to gather, gear, food for the road, named items, keys and "Also keep these items".
-- With **Storage** and its trash rules switched on, a rule's limit counts for that item instead of the junk list. While stock is under the limit it rides along on a trip home, up to what is missing; over it, it is junk. Such stone never causes a trip.
-- Anything else the bot comes across, other ores for example, goes home.
+- **Only what you asked for goes home** (`onlyWanted`, on by default): the resources of the job, or just the item a request asks for. Everything else, other ores too, is thrown away at the mine. Shut in by rock, the bot digs a short gap to throw it into. What it can't get rid of stays on the bot until it is out again. The bot keeps its gear (of swords, bows, fishing rods and armour only the best ordinary one, or what it wears), its food, a few building blocks and "Also keep these items". Named items and keys can't be got again, so they do go home.
+- **Full bags**: as soon as it has enough of what it mines, the bot puts one in every free slot, so nothing else can fill the bag, and goes home when those stacks are full. It goes earlier when it runs out of food or tools, when "Go home after this many items" is set, and after a close call with 256 or more items on board.
+- With `onlyWanted` switched off, other finds go home as well, and only **junk** is thrown away. That list is on the page (`junkItems`) and starts with the usual stone, dirt, sand, seeds and sticks. With **Storage** and its trash rules switched on, a rule's limit then counts for that item instead of the list: under the limit it rides along up to what is missing, over it, it is junk.
 - **X-ray** digs straight to ore it can't see. **Legit** only takes blocks that touch air.
 - With **Auto eat**, **Drop inventory**, **Storage**, **Auto anvil**, **Controller**, **Combat & safety** or **Zones** installed it works together with them. None of them is required.
+- What Combat & safety switches on by itself while a bot gathers is shown on the Gathering page. Some of it can get a bot banned on servers with an anticheat; switch it off on the Combat & safety page there.
+- It doesn't dig away the block it stands on when the drop below would hurt, and gets down from trees in short drops.
+- Sand and gravel: it doesn't open a block when loose blocks would come down on its head, waits until what it loosened has landed before it goes there, and digs itself out at once when it gets buried.
+- A request for something the bot has no tool for ends at once and names the tool it needs. Its own job fetches one from home, or asks for one.
 - Teleport commands with coordinates in them are refused by core. Use a named home or warp.
 
 ## How it is built

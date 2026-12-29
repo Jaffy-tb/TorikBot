@@ -90,6 +90,35 @@ function proof(bp, facts, { blocks = true, light = true, minLight = 9, lamp = "t
   const c = check(bp, facts, { blocks, light, minLight }), left = light ? wants() : new Map();
   return { lights, capped: capped.length, unsafe: c.unsafe, thirsty: c.thirsty, dim: [...left.keys()].map(i => bp.xyz(i)) };
 }
+// Where an enderman could teleport to indoors: on top of anything solid with three free blocks above it
+// (it is 2.9 tall), whatever the light. Roofs don't count: from there it still can't get in.
+// -> [[x, y, z]], y the first free block
+function landings(bp, facts) {
+  const grid = gridOf(bp, facts), out = [], free = (x, y, z) => { const d = grid.d(x, y, z); return d && d.empty && !d.fluid; };
+  for (let z = 0; z < bp.sz; z++) for (let x = 0; x < bp.sx; x++) {
+    let roof = false;
+    for (let y = bp.sy - 1; y > 0; y--) {
+      if (roof && !isDark(bp, x, y, z) && free(x, y, z) && free(x, y + 1, z) && free(x, y + 2, z)) { const f = grid.d(x, y - 1, z); if (f && !f.empty && !f.fluid) out.push([x, y, z]); }
+      const d = grid.d(x, y, z); if (d && !d.empty) roof = true;
+    }
+  }
+  return out;
+}
+// Rooms that have to be higher get glass over the heads there: it lets the light through and nothing
+// spawns on it. Not where the design needs the air, nor beside a cactus (that would break it).
+function lower(bp, facts, glass) {
+  const at = bp.at.bind(bp), cactus = (x, y, z) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => [0, -1, -2].some(d => bp.inside(x + a, y + d, z + b) && bp.get(x + a, y + d, z + b)?.name === "cactus"));
+  let n = 0;
+  for (let k = 0; k < 12; k++) {
+    let more = 0;
+    for (const [x, y, z] of landings(bp, facts).sort((a, b) => a[1] - b[1])) {
+      const g = y + 2; if (!bp.isAir(x, g, z) || !bp.isAir(x, g - 1, z) && facts.of(bp.get(x, g - 1, z).name)?.empty === false || bp.reserved.has(at(x, g, z)) || cactus(x, g, z)) continue;
+      bp.set(x, g, z, glass); if (bp.group) bp.group[at(x, g, z)] = bp.group[at(x, y - 1, z)]; more++;
+    }
+    n += more; if (!more) break;
+  }
+  return n;
+}
 // Air cells with a floor (anything with a shape) under them, inside the build.
 function standing(bp, facts) {
   const grid = gridOf(bp, facts), out = [];
@@ -156,4 +185,4 @@ function place(bp, facts, want, kind) {
   }
   return n;
 }
-module.exports = { flood, openCells, check, proof, gridOf, standing };
+module.exports = { flood, openCells, check, proof, gridOf, standing, landings, lower };

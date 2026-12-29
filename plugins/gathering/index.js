@@ -13,6 +13,8 @@ module.exports = {
     const lib = ctx.lib || globalThis.TorikBotLib || {};
     const { Movements } = require("mineflayer-pathfinder");
     const store = createStore(ctx.db);
+    try { const n = store.clearOldHomeAfter(); if (n) ctx.log("info", `"go home after so many items" switched off for ${n} bot${n > 1 ? "s" : ""}: they fill their bags now. It can be set again on the Gathering page`); }
+    catch (e) { ctx.log("warn", `couldn't update the old "go home after" settings: ${e.message}`); }
     service = createService({ ctx, store, chestList: createChestList(ctx.db), lib, speed: ctx.speed || lib.speed, Movements });
     const mine = service;
 

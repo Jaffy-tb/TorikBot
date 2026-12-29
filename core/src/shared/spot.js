@@ -9,6 +9,7 @@
 //   .distance(c) -> { flat, dy, all }   .atSpot(c)   .walk(c, ms)   .goTo(c, why) (throws why not)
 const { Vec3 } = require("vec3");
 const { teleportStill } = require("./teleport");
+const { missing, worldOf } = require("./commands");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const fmt = p => `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
 
@@ -46,7 +47,10 @@ function keeper(bot, { goals, interrupted = () => false, status = () => {}, tell
       status("returning", `${why ? why + "; " : ""}${Math.round(d)} blocks from ${name}: ${c.returnCommand}`, "info");
       const moved = await teleportStill(bot, c.returnCommand, { waitMs: ((c.returnWaitSeconds ?? 10) + 15) * 1000, interrupted, say: tell });
       if (interrupted()) return;
-      if (!moved) throw new Error(`${c.returnCommand} didn't move the bot (cooldown, combat, or it moved during the warm-up)`);
+      if (!moved && missing(bot, c.returnCommand) && worldOf(bot) !== "the_end") {   // no such command on this server: on foot, if it isn't too far
+        const r = await require("./hike").hike(bot, c.spot, { interrupted }); if (interrupted()) return;
+        if (!r.ok) throw new Error(`this server doesn't let the bot use ${c.returnCommand}, and it couldn't walk back: ${r.why}`);
+      } else if (!moved) throw new Error(`${c.returnCommand} didn't move the bot (cooldown, combat, or it moved during the warm-up)`);
       try { await Promise.race([bot.waitForChunksToLoad?.(), nap(8000)]); } catch {}
       await nap(1000);
       d = distance(c).all;

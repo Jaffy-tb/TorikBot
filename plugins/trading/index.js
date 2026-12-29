@@ -103,6 +103,7 @@ module.exports = {
       const bot = live.get(id), x = st(id);
       if (!bot?.entity) throw fail(409, "That bot is not in the world right now");
       if (id === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't trade while it handles storage. Use another bot.");
+      ctx.bots.mainStorageOnly?.(id);
       if (x.running) throw fail(409, "That bot is already trading");
       const other = s.otherJob(id);
       if (other) throw fail(409, `That bot's job is ${other}. Stop it first.`);
@@ -214,6 +215,7 @@ module.exports = {
       if (!info(id)) throw fail(404, "No such bot");
       if (on) {
         if (id === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't trade while it handles storage. Use another bot, or make a different bot the storage bot.");
+        ctx.bots.mainStorageOnly?.(id);
         const other = s.otherJob(id);
         if (other) throw fail(409, `That bot's job is ${other}. Stop it first.`);
       }

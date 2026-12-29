@@ -15,9 +15,15 @@ const fmt = p => `${p.x}, ${p.y}, ${p.z}`;
 const many = (name, n = 2) => n === 1 || /s$/.test(name) ? name : `${name}s`;
 // Without the storage plugin (core/src/standalone), the chests the owner picked to put items into
 // on the Your chests page stand in for the dump chest, whatever their name is.
-const yourChests = () => { const s = globalThis.TorikBotShared?.storage; return s?.basic ? s : null; };
-const isDump = name => ["dumpchest", squash(yourChests()?.dumpName?.() || "")].includes(squash(name));
-const yourChest = (bot, pos, name) => !!yourChests() && isDump(name) && yourChests().accepts(bot, pos);
+// For a bot of a storage of its own (core/src/storages) its own Drop-Off chests do, never the main dump chest.
+const ofOwn = bot => { try { const s = globalThis.TorikBotShared?.storages; return s?.dumpOf?.(s.idOfBot(bot)) || null; } catch { return null; } };
+const yourChests = bot => { const own = bot && ofOwn(bot); if (own) return own; const s = globalThis.TorikBotShared?.storage; return s?.basic ? s : null; };
+// Such a bot only takes from and puts into its own storage, whatever a plugin asks for. null: go ahead.
+function foreign(bot, api) {
+  try { const s = globalThis.TorikBotShared?.storages, id = s?.idOfBot(bot); return id != null && s.idOf(id) != null && s.shared(id).storage !== api ? "this bot belongs to another storage" : null; } catch { return null; }
+}
+const isDump = name => ["dumpchest", squash(yourChests()?.dumpName?.() || ""), squash(globalThis.TorikBotShared?.homeDump?.namedChest?.() || "")].includes(squash(name));
+const yourChest = (bot, pos, name) => !!yourChests(bot) && isDump(name) && yourChests(bot).accepts(bot, pos);
 async function useChest(bot, p, { goals, walk, say = () => {}, name = null, label, alsoHold }, fn) {
   const pos = new Vec3(p.x, p.y, p.z);
   label = label || `${name ? `"${name}" ` : ""}chest at ${fmt(pos)}`;
@@ -70,9 +76,10 @@ async function withNamedChest(bot, { name, known = [], search = 256, probeRadius
       return !!r.value?.done;
     } catch (e) { if (!probing) problems.push(e.message); return false; }
   };
-  const list = targets(bot, yourChests() && isDump(name) ? [...yourChests().putChests(), ...known] : known, search);
+  const own = isDump(name) ? ofOwn(bot) : null, list = targets(bot, own ? own.putChests() : yourChests() && isDump(name) ? [...yourChests().putChests(), ...known] : known, search);
   for (const p of list) { opts.check?.(); if (await attempt(p, false)) return { found, results, problems }; }
-  if (!found) {
+  if (!found && own) problems.push(list.length ? "none of the Drop-Off chests could be used" : `no Drop-Off chest of this bot's storage within ${search} blocks`);
+  else if (!found) {
     const near = nearbyContainers(bot, probeRadius, tried).slice(0, probeMax);
     if (near.length) opts.say?.(`looking for the chest named "${name}" among ${near.length} chests nearby`, "info");
     for (const p of near) { opts.check?.(); await attempt(p, true); if (found) break; }
@@ -121,11 +128,12 @@ async function takeFromSupply(bot, { chests, item, keepFree = 3, max = Infinity,
 // item may be a custom key ("projecte:red_matter", storage 1.21.1+): the chests holding it are
 // looked up by key and stacks of its base item that match are taken. exact: never more than need.
 async function takeFromNetwork(bot, { api, item, need, pick = null, chests = null, goals, walk, say = () => {}, check = () => {}, by = "plugin", alsoHold, keepFree = 1, maxVisits = 20, exact = false }) {
+  if (bot.torikAlone?.() && api !== bot.torikStorage?.()) return { got: 0, problems: ["this bot is on its own and doesn't use storage"] };
   const ci = require("../custom-items");
   // Your chests: look into the ones nobody opened lately before counting on them.
-  if (!chests && api.refresh) await api.refresh(bot, { goals, walk, say, check });
+  if (!chests && api.refresh && !foreign(bot, api)) await api.refresh(bot, { goals, walk, say, check });
   if (ci.isKey(item)) { const p0 = pick; pick = it => ci.matches(it, item) && (!p0 || p0(it)); }
-  let got = 0; const seen = new Set(), problems = [];
+  let got = 0; const seen = new Set(), problems = [], why = foreign(bot, api); if (why) return { got, problems: [why] };
   const dist = (a, me) => Math.hypot(a.x - me.x, a.y - me.y, a.z - me.z);
   for (let visits = 0; got < need && visits < maxVisits; visits++) {
     check();
@@ -161,6 +169,7 @@ async function putIntoNetwork(bot, { api, item, pick, goals, walk, say = () => {
   const total = () => bot.inventory.items().filter(pick).reduce((n, i) => n + i.count, 0);
   const start = total(), problems = [], seen = new Set();
   if (!start || !api?.sources || typeof api.reportContents !== "function") return { stored: 0, left: start, problems: start ? ["the storage plugin can't take items straight into its chests"] : [] };
+  const why = foreign(bot, api); if (why) return { stored: 0, left: start, problems: [why] };
   const dist = (a, me) => Math.hypot(a.x - me.x, a.y - me.y, a.z - me.z);
   for (let visits = 0; total() > 0 && visits < maxVisits; visits++) {
     check();

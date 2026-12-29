@@ -1,0 +1,383 @@
+{
+  "kind": "torikbot-tips",
+  "general": [
+    {
+      "title": "What can get a bot banned",
+      "text": "Check your server's rules first: many don't allow bots. NoFall, Kill Aura, flying and X-ray mining are the riskiest where an anticheat runs. NoFall and Kill Aura start by themselves for bots that gather, so switch them off in \"Combat & safety\" if your server forbids them."
+    },
+    {
+      "title": "Let friends teleport to your bots",
+      "text": "Add their names under \"Utility → Trusted players\". Your bots accept their teleport requests by themselves and stay quiet when they come near. Anyone else who comes close shows up as an alert. Only add people you really trust: they can also make a bot hand over what it carries.",
+      "plugin": "trusted-players"
+    },
+    {
+      "title": "Collect the money from all your bots",
+      "text": "Enter your name in \"Pay to (Minecraft username)\" under \"Utility → Pay out\", press \"Check balances\", then \"Pay all\". You see the amounts before anything is paid. It can also pay you every few hours.",
+      "plugin": "payout"
+    },
+    {
+      "title": "Whisper a bot to empty its pockets",
+      "text": "Send a bot `/msg BotName !drop` in the game. If you are a trusted player, it walks over and drops its things at your feet.",
+      "plugin": "inventory-drop"
+    },
+    {
+      "title": "Ask for an item from any page",
+      "text": "Press Ctrl K, type the item, press Enter and say how many. The storage bot brings it to a chest with the \"Bring-To\" role.",
+      "plugin": "storage"
+    },
+    {
+      "title": "Name a chest and it knows its job",
+      "text": "Rename a chest in an anvil before you place it: Drop-Off, Bring-To, Food, Trash or Ignore. The storage bot reads the name when it scans. It never touches what is in an Ignore chest.",
+      "plugin": "storage"
+    },
+    {
+      "title": "You rarely have to type coordinates",
+      "text": "Walk a bot to the place and use the button beside the field, such as \"AFK spot is where the bot is now\" or \"Anvil is the block the bot looks at\"."
+    },
+    {
+      "title": "One bot, several jobs",
+      "text": "Set a bot to \"Auto\" under \"Utility → Controller\". It can then stop fishing to craft an order, and go back to fishing afterwards.",
+      "plugin": "controller"
+    },
+    {
+      "title": "Hide when someone tracks your bot",
+      "text": "Does your server say in chat when somebody is tracking you? Enter that text under \"Hide when traced (tracking protection)\" in Combat & safety. The bot then waits at spawn and stays away from home until it's over. It does nothing until you enter the text.",
+      "plugin": "combat"
+    },
+    {
+      "title": "Bots that log in and out by themselves",
+      "text": "Set the times under \"Log in / log out times\" in \"Settings → General\"."
+    },
+    {
+      "title": "Let bots fly out of trouble",
+      "text": "Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick \"Only with the server's permission\" under \"Flying\" in \"Settings → General\". Some servers ban for flying, so choose \"Also try it\" only if yours allows it."
+    },
+    {
+      "title": "Something isn't working?",
+      "text": "Open \"Errors\", pick the bot or plugin and press \"Copy shown\". That is just what is needed to help you. Check it for names and coordinates before you post it in public."
+    }
+  ],
+  "plugins": [
+    {
+      "name": "storage",
+      "use": [
+        "On \"Manage bots\", press \"Make storage bot\" on the bot that will do the sorting.",
+        "Stand it in the middle of your base. In its \"Chest Manager\", set the search radius and press \"Discover & Scan Base\".",
+        "Give one chest the \"Drop-Off\" role (what lands there gets sorted) and one the \"Bring-To\" role (what you ask for arrives there).",
+        "Press \"Sort storage chests\" on its \"Organize\" page. Ask for things on the \"Storage\" page or with \"Request items\"."
+      ],
+      "tips": [
+        "A big base? Tick \"Help with storage\" on other bots and they share the work.",
+        "On the storage bot's \"Trash & compacting\" page you say how much of an item to keep. The rest goes in the trash or is sold. \"Pack big piles into shulker boxes\" saves even more room."
+      ]
+    },
+    {
+      "name": "inventory-drop",
+      "use": [
+        "Open Utility → Drop inventory.",
+        "Name a chest `dumpchest` and place it near the spot `/home` leads to.",
+        "Check \"Home command\" on the page and press \"Save\".",
+        "Press \"Drop inventory\" on a bot, or \"Dump all bots\". With \"Auto dump\" on, fishing and gathering bots go home by themselves when they are full."
+      ],
+      "tips": [
+        "Do you use Storage too? Give your `dumpchest` the \"Drop-Off\" role in \"Chest Manager\", and everything the bots bring home gets sorted.",
+        "Without Storage, choose the chests on \"Your chests\" instead. The name doesn't matter then.",
+        "Is there something a bot should always keep? Add it to \"Never drop these items\". A star stands for anything: `*_pickaxe` keeps every pickaxe.",
+        "\"Dump all bots\" sends them home one after the other. Each one unloads, keeps the tools for its job and goes back to work."
+      ]
+    },
+    {
+      "name": "crafting",
+      "use": [
+        "Open Jobs → Crafting.",
+        "Choose a \"Crafting bot\" in the settings and make sure there is a crafting table near it. Press \"Save settings\".",
+        "Enter an item and \"How many\", and press \"Check what it needs\" to see if you have everything.",
+        "Press \"Add to queue\". Planks, sticks and other steps in between are made too."
+      ],
+      "tips": [
+        "You can order a whole list at once, one item on each line, like `chest 16`.",
+        "Under \"Auto-crafting rules\", choose an item and an amount and press \"Add keep-in-stock rule\". Smelting has the same with \"Add keep-stock rule\", and Auto brewing can keep a chest full of a potion."
+      ]
+    },
+    {
+      "name": "smelting",
+      "use": [
+        "Open Jobs → Smelting.",
+        "Pick the \"Smelting bot\" and bring it near your furnaces.",
+        "Press \"Find furnaces\".",
+        "Tick the fuels it may use and press \"Save settings\".",
+        "Add a rule: \"Add order\" for one time, \"Add keep-stock rule\" to always have some, or \"Add always-smelt rule\" for everything that comes in."
+      ],
+      "tips": [
+        "Blast furnaces and smokers count too. They are twice as fast, so the bot fills them first."
+      ]
+    },
+    {
+      "name": "brewing",
+      "use": [
+        "Open Jobs → Auto brewing.",
+        "Pick a bot, bring it to your brewing stands and press \"Find stands nearby\".",
+        "Stand it beside a still water source and press \"Water is next to the bot\". Press \"Save\".",
+        "Choose a potion, its strength and the bottle, and press \"Add order\".",
+        "Press \"Start\"."
+      ],
+      "tips": [
+        "\"Keep a chest stocked\" brews a potion again whenever that chest runs low."
+      ]
+    },
+    {
+      "name": "anvil",
+      "use": [
+        "Open Jobs → Auto anvil.",
+        "Pick a bot, let it look at your anvil and press \"Anvil is the block the bot looks at\". Press \"Save\".",
+        "Enter the enchantment, the level and \"How many\", and press \"Add order\".",
+        "Press \"Start\"."
+      ],
+      "tips": [
+        "Set up XP farm for the same bot. It then collects just the levels each step costs."
+      ]
+    },
+    {
+      "name": "kits",
+      "use": [
+        "Open Jobs → Kits.",
+        "Under \"Gear presets\", make a preset for each piece with the enchantments you want, and press \"Save preset\".",
+        "Make a kit out of your presets with \"Add gear\", add food or totems with \"Add extra\", and press \"Save kit\".",
+        "In the settings, choose the bot, its anvil and a free block as \"Packing spot\", and press \"Save settings\".",
+        "Pick the kit, press \"Order\" and then \"Start\". The kit comes packed in a shulker box."
+      ],
+      "tips": [
+        "Other bots can help with a big order. Tick them in the settings."
+      ]
+    },
+    {
+      "name": "building",
+      "use": [
+        "Open Jobs → Base building.",
+        "Press \"New base\" and add rooms, or press \"Add a schematic\" for a `.litematic`, `.schem` or `.nbt` file.",
+        "Stand a bot where the doorway should be and press \"Use where that bot stands\". Press \"Save\".",
+        "Look at the plan, tick one or more bots and press \"Start ticked bots\".",
+        "Read what the build will use, then press \"Start now\"."
+      ],
+      "tips": [
+        "You can tick more bots at any time. They share the work."
+      ]
+    },
+    {
+      "name": "gathering",
+      "use": [
+        "Open Jobs → Gathering.",
+        "Pick a bot and list what you want, like `diamond, iron, oak`.",
+        "Choose the \"Work place\": where the bot stands, a set location, or a random teleport.",
+        "Check how it gets home and set a \"Mining style\" your server allows.",
+        "Press \"Start gathering\"."
+      ],
+      "tips": [
+        "Careful: with Combat & safety installed, NoFall and Kill Aura are on for bots that gather. Switch them off there if your server has an anticheat.",
+        "Bots only bring home what you listed. Untick \"Bring home only what the job or a request asks for\" if you want their other finds too."
+      ]
+    },
+    {
+      "name": "tree-harvester",
+      "use": [
+        "Open Jobs → Tree harvester.",
+        "Tick the kinds of trees, or none for every kind.",
+        "Choose \"Bring it home\" or \"Sell it\" for a full inventory, and press \"Save settings\".",
+        "Bring a bot to a forest and press \"Start\"."
+      ],
+      "tips": [
+        "Only need a set amount of wood? Gathering is the better choice for that."
+      ]
+    },
+    {
+      "name": "farming",
+      "use": [
+        "Open Jobs → Farming.",
+        "Press \"New farm\". Stand a bot in one corner and press \"Set corner 1 where the bot stands\", then do the same for corner 2.",
+        "Tick the crops and choose where they go. Press \"Save farm\".",
+        "Press \"Start farming here\" on one or more bots."
+      ],
+      "tips": [
+        "Set a \"Stock target\" and the bot stops harvesting that crop once you have enough."
+      ]
+    },
+    {
+      "name": "ranch",
+      "use": [
+        "Open Jobs → Animal farming.",
+        "Put at least two of each animal in a fenced pen with a gate.",
+        "Press \"New pen\", set both corners inside the fence and press \"Use the gate next to the bot\".",
+        "Tick the animals and how many to keep, and press \"Save pen\".",
+        "Press \"Start here\" on a bot."
+      ],
+      "tips": [
+        "Give a pet a name tag and enter its name in \"Never touch animals named\"."
+      ]
+    },
+    {
+      "name": "fishing",
+      "use": [
+        "Open Jobs → Fishing.",
+        "Give the bot a fishing rod and bring it near water.",
+        "Press \"Auto fish\". If your server has an AFK fishing area, check \"AFK warp command\" and press \"AFK fish\" instead."
+      ],
+      "tips": [
+        "\"Add common fishing junk\" makes the bot throw rotten flesh and the like back into the water."
+      ]
+    },
+    {
+      "name": "mobfarm",
+      "use": [
+        "Open Jobs → Mob farm.",
+        "Stand the bot at your mob farm and press \"AFK spot is where the bot is now\".",
+        "Choose what happens when it is full: sell, throw away or take home. Press \"Save\".",
+        "Press \"Start mob farm\"."
+      ],
+      "tips": [
+        "Careful: it uses Kill Aura. Check that your server allows it.",
+        "Tools, weapons, armor and totems are never sold or thrown away."
+      ]
+    },
+    {
+      "name": "xpfarm",
+      "use": [
+        "Open Jobs → XP farm.",
+        "Choose the type: \"Mob grinder\" or \"Silverfish / Infestation farm\" (armadillos and a dispenser).",
+        "Stand the bot where the XP reaches it and press \"Stand spot is where the bot is now\".",
+        "For a silverfish farm, let it look at the button and press \"Button is the block the bot looks at\". Press \"Save\".",
+        "Press \"Start XP farm\"."
+      ],
+      "tips": [
+        "Careful: it uses Kill Aura. Check that your server allows it.",
+        "\"Stop at XP level\" ends the job once the bot has enough."
+      ]
+    },
+    {
+      "name": "trading",
+      "use": [
+        "Open Jobs → Emerald trading.",
+        "Choose the \"Villager type\" and the item to trade, such as wheat with farmers.",
+        "Stand a bot in your villager hall and press \"Look around this bot\". Choose the hall spot and your supply chests from what it finds.",
+        "Press \"Save settings\", then \"Start job\" on a bot."
+      ],
+      "tips": [
+        "\"Add a trade\" lets one bot do several trades, one after the other."
+      ]
+    },
+    {
+      "name": "librarian",
+      "use": [
+        "Open Jobs → Librarian books.",
+        "Press \"Add a book\" for each enchantment and set the most you want to pay.",
+        "Place a chest for each enchantment and name it after it, like Mending, or let the books go into storage.",
+        "Choose where emeralds and books come from, and press \"Save settings\".",
+        "Bring a bot into the hall, press \"Set hall spot here\" and then \"Start job\"."
+      ],
+      "tips": [
+        "\"Look at librarians\" shows what everyone sells without buying anything."
+      ]
+    },
+    {
+      "name": "librarian-reroll",
+      "use": [
+        "Open Jobs → Librarian reroll.",
+        "Give every villager its own closed cell with room for a lectern in front.",
+        "Bring a bot into the hall and press \"The hall is here\".",
+        "Untick the books you don't need and press \"Save settings\".",
+        "Press \"Start\"."
+      ],
+      "tips": [
+        "The bot needs lecterns, and paper or emeralds to lock the trades. Put them in a chest near the hall."
+      ]
+    },
+    {
+      "name": "shop",
+      "use": [
+        "There is nothing to set up. Other plugins use it by themselves."
+      ],
+      "tips": []
+    },
+    {
+      "name": "payout",
+      "use": [
+        "Open Utility → Pay out.",
+        "Enter your name in \"Pay to (Minecraft username)\" and press \"Save settings\".",
+        "Press \"Check balances\" to see what every bot has.",
+        "Press \"Pay all\", or \"Pay\" on one bot, and confirm the amounts."
+      ],
+      "tips": [
+        "\"Keep on each bot\" leaves them some money. Automatic payouts don't ask first, and one can start right after you save, so check the name and pay once by hand before you switch them on."
+      ]
+    },
+    {
+      "name": "combat",
+      "use": [
+        "Open Utility → Combat & safety.",
+        "Pick a bot at the top. Every bot has its own settings.",
+        "Tick what you want. \"Always wear the best armor it carries\" and \"Keep a totem of undying in the off hand\" are good ones to start with.",
+        "Bring the bot home, press \"Home is where the bot is now\" and then \"Save\"."
+      ],
+      "tips": [
+        "Careful: NoFall, Kill Aura and Flight can get a bot kicked or banned on a server with an anticheat.",
+        "Trusted players and your own bots are never hit.",
+        "After a death a bot goes home and gets equipped again, and if it died near home it picks up its things. That is on from the start, so make sure `/home` works for every bot."
+      ]
+    },
+    {
+      "name": "autoeat",
+      "use": [
+        "Open Utility → Auto eat.",
+        "Fill a chest with food. With Storage, name it Food and scan it. Without, mark it \"Food for the bots\" on \"Your chests\".",
+        "Tick the foods they may eat. \"Every safe food\" is a quick start.",
+        "Press \"Save auto eat settings\". It is on for every bot, and you can switch it off for single ones."
+      ],
+      "tips": [
+        "Golden apples are only eaten at low health and never fetched from chests.",
+        "With Storage, \"Keep the Food chests stocked\" on the storage bot's \"Organize\" page refills the food chest by itself."
+      ]
+    },
+    {
+      "name": "trusted-players",
+      "use": [
+        "Open Utility → Trusted players.",
+        "Enter a friend's \"Minecraft username\" and press \"Add\".",
+        "Have them send a bot a teleport request. It accepts by itself.",
+        "Nothing happens? Copy your server's message into \"TPA request messages\" with `{player}` where the name goes, and press \"Save settings\"."
+      ],
+      "tips": [
+        "Careful: on a server without Microsoft login, trust goes by name only. It is as safe as the server's own login.",
+        "Your own bots trust each other from the start."
+      ]
+    },
+    {
+      "name": "zones",
+      "use": [
+        "Set both corners of your farm under \"Jobs → Farming\".",
+        "That's all. Every other bot walks around it from then on."
+      ],
+      "tips": []
+    },
+    {
+      "name": "controller",
+      "use": [
+        "Open Utility → Controller.",
+        "Set a bot to \"Auto\". \"Strict\" bots do one job only.",
+        "Give it its jobs on their own pages, such as Fishing and Crafting.",
+        "Tick \"Gathering requests\" for the bots that may fetch what another job is missing."
+      ],
+      "tips": [
+        "Need something now? Enter it under \"Requests\" and press \"Request\"."
+      ]
+    },
+    {
+      "name": "ride",
+      "use": [
+        "Open Utility → Ride.",
+        "Bring the bot near a minecart or boat.",
+        "Press \"Sit now\", or \"Keep seated\" to have it get back in after a death or reconnect.",
+        "Press \"Stand up\" when you are done."
+      ],
+      "tips": []
+    }
+  ]
+}

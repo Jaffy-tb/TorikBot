@@ -4,12 +4,13 @@ const { sleep, between, across, showPos, ask } = require("./util");
 
 const RTP_GAP_MS = 10000, RTP_COOLDOWN_MS = 21000;
 const MOUNTAINS = ["meadow", "cherry_grove", "grove", "snowy_slopes", "jagged_peaks", "frozen_peaks", "stony_peaks", "windswept_hills", "windswept_gravelly_hills", "windswept_forest"];
+const AROUND = [[0, 0], ...[20, 40].flatMap(d => [[d, 0], [-d, 0], [0, d], [0, -d]])];
 const wantedBiomes = list => new Set(list.flatMap(b => b === "mountain" || b === "mountains" ? MOUNTAINS : [b]));
 
 // Core refuses commands that look like coordinates (nothing is sent, and it doesn't say so here).
 const looksLikePlace = cmd => /-?\d+(\.\d+)?[\s,]+-?\d+(\.\d+)?[\s,]+-?\d+/.test(cmd);
 
-function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNear = () => false }) {
+function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNear = () => false, prospect = async () => null }) {
   const interrupted = () => run.interrupted();
   const told = new Set();
   function refuse(cmd) {
@@ -25,7 +26,7 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
   }
   function biomesHere() {
     const me = bot.entity.position, found = new Set();
-    for (const [x, z] of [[0, 0], [20, 0], [-20, 0], [0, 20], [0, -20], [40, 0], [-40, 0], [0, 40], [0, -40]]) {
+    for (const [x, z] of AROUND) {
       const b = ask(() => bot.blockAt(new Vec3(Math.floor(me.x + x), Math.floor(me.y), Math.floor(me.z + z)))?.biome);
       const name = b?.name || bot.registry?.biomes?.[b?.id]?.name;
       if (name) found.add(String(name).replace(/^minecraft:/, ""));
@@ -40,7 +41,10 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
     if (gap > 0) await run.pause(gap);
     refuse(cfg.rtpCommand);
     const before = memory.lastRtp, asked = memory.lastRtp = Date.now();
-    const moved = await teleport.teleportStill(bot, cfg.rtpCommand, { waitMs: (cfg.teleportWaitSeconds + (quick ? 6 : 20)) * 1000, minDistance: 32, interrupted, say });
+    // Standing still for it must not outlast an interruption: under water every second counts.
+    let off = false, moved;
+    try { moved = await run.race(teleport.teleportStill(bot, cfg.rtpCommand, { waitMs: (cfg.teleportWaitSeconds + (quick ? 6 : 20)) * 1000, minDistance: 32, interrupted: () => off || interrupted(), say })); }
+    finally { off = true; }
     // Broken off before the command can have gone out: that one doesn't count as used.
     if (!moved && Date.now() - asked < 400) memory.lastRtp = before;
     run.check();
@@ -66,8 +70,15 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
           await cooledDown(); continue;
         }
         if (!wanted.size) return true;
-        const here = biomesHere();
-        if (!here.size || [...here].some(b => wanted.has(b))) return true;
+        // prospect() says whether there is ore to be seen: that counts for more than the name of
+        // the place. It knows nothing (null) for other jobs, or where the server hides ore.
+        // More of the world keeps coming in while the command cools down, so look again until then.
+        const good = async () => {
+          const ore = await prospect(); if (ore !== null) return ore;
+          const here = biomesHere(); return !here.size || [...here].some(b => wanted.has(b));
+        };
+        if (await good()) return true;
+        while (Date.now() - memory.lastRtp < RTP_COOLDOWN_MS) { await run.pause(5000); if (await good()) return true; }
         if (tries % 10 === 0) say(`${tries} teleports and none of the wanted biomes yet; still trying`, "info");
         await cooledDown();
       }

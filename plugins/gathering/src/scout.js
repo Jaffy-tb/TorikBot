@@ -7,6 +7,7 @@ const { SIDES } = require("./terrain");
 const MOVED = 14;            // blocks from where the last search was made before looking again
 const STALE_MS = 45000, EMPTY_MS = 10000;
 const NEARBY_S = 12;         // veins this many seconds of digging apart count as close together
+const FAR = 128;             // about as far as servers show the world
 const BATCH = 400;           // blocks checked for open sides in one go
 
 function createScout({ bot, cfg, target, finder, turnstile, terrain, log = () => {} }) {
@@ -99,6 +100,19 @@ function createScout({ bot, cfg, target, finder, turnstile, terrain, log = () =>
 
   return {
     givenUp, spots,
+    // Everything the server has sent so far, twice as far as the usual look or more: the middle of
+    // the richest corner for its distance, and how much there is in all. null when there is nothing.
+    async far() {
+      let list = [];
+      const point = bot.entity.position.clone();
+      await turnstile(() => { if (!bot.entity) return; const opts = { matching: [...target.ids], point, maxDistance: FAR, count: 200, budgetMs: 60 }; list = (finder ? finder.findBlocks(bot, opts) : bot.findBlocks(opts)).filter(p => inBand(p) && !givenUp.has(keyOf(p))); });
+      let best = null;
+      for (const p of list) {
+        const worth = list.reduce((n, o) => n + (between(o, p) < 24), 0) / (between(p, point) + 40);
+        if (!best || worth > best.worth) best = { p, worth };
+      }
+      return best && { p: best.p, count: list.length };
+    },
     async refresh(force = false) {
       if (!pending && (force || due())) pending = search().finally(() => { pending = null; });
       if (pending) await pending;

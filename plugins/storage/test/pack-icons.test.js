@@ -146,4 +146,14 @@ test('pack capture saves the server pack once and skips bad answers', async t =>
   // Hooks the raw packets of a connection.
   const handlers = {}; cap.watch({ _client: { on: (n, fn) => { handlers[n] = fn; } } }, {});
   assert.ok(handlers.add_resource_pack && handlers.resource_pack_send);
+  // A bot on a VPN or proxy: only ever through that.
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('from this computer itself'); });
+  const hooks = (bot, opts = {}) => { const on = {}; cap.watch({ ...bot, _client: { on: (n, fn) => { on[n] = fn; } } }, opts); return on; };
+  assert.deepEqual(hooks({}, { hidden: true }), {}, 'an older core: left out');
+  assert.deepEqual(hooks({ torikFetch: null }), {}, 'not over this connection');
+  const asked = [], warned = [];
+  hooks({ torikFetch: async url => { asked.push(url); throw new Error('the VPN is down'); } }, { hidden: true, log: (l, m) => warned.push(m) }).add_resource_pack({ url: 'https://packs.example/r.zip' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(asked, ['https://packs.example/r.zip']); assert.match(warned[0], /the VPN is down/);
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
 });

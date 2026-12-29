@@ -62,6 +62,15 @@ module.exports = {
     }
     // Red matter counts as makeable once the Matter Condenser's position is set.
     const canMake = (reg, name) => recipes.recipesFor(reg).has(name) || (name === condenser.KEY && !!store.config().condenser);
+    // Not to be made, but the shop may have it (1.8.0). An order for it is a purchase.
+    const toBuy = (reg, name) => worker.buying.itself(reg, name);
+    // Leather can also be made from rabbit hide: with that in storage it's crafted.
+    const addOrder = (reg, name, n, requester = null) => {
+      const api = worker.storageApi();
+      const buy = toBuy(reg, name) && !(canMake(reg, name) && api && !recipes.plan(reg, [{ name, count: n }], x => api.stock(x, { plain: true })).missing.size);
+      return store.add(name, n, buy ? { type: "buy" } : null, requester);
+    };
+    const canGet = (reg, name) => canMake(reg, name) || toBuy(reg, name);
     const noRecipe = (reg, name) => name === condenser.KEY ? "Red Matter is made in the Matter Condenser: set its position in Settings on the Crafting page first" : `${recipes.nameLabel(reg, name)} has no crafting recipe`;
     function parseItems(body) {
       const list = Array.isArray(body?.items) ? body.items : body?.item ? [{ name: body.item, count: body.count }] : [];
@@ -72,7 +81,7 @@ module.exports = {
         const name = itemName(x.name);
         const count = Math.floor(Number(x.count));
         if (!Number.isSafeInteger(count) || count < 1 || count > 100000) throw err(400, `How many ${name}? (1 to 100000)`);
-        if (!canMake(reg, name)) throw err(400, noRecipe(reg, name));
+        if (!canGet(reg, name)) { const why = worker.buying.whyNot(name); throw err(400, `${noRecipe(reg, name)}${why ? `, and ${why}` : ""}`); }
         return { name, count };
       });
     }
@@ -97,7 +106,8 @@ module.exports = {
         supplyChests,
         running: worker.status(),
         condenser: cfg.condenser ? { ...store.condenserState(), role: store.chestRoleAt(cfg.condenser) } : null,
-        orders: store.orders(100).map(o => ({ ...o, label: labelOf(o.item), fromRule: store.ruleOf(o)?.id || null })),
+        orders: store.orders(100).map(o => ({ ...o, label: labelOf(o.item), fromRule: store.ruleOf(o)?.id || null, buy: store.ruleOf(o)?.type === "buy" })),
+        buying: worker.buying.view(),
         rules: (() => { const notes = worker.ruleNotes(); return store.rules().map(r => {
           const ing = r.type === "all" ? Object.keys(require("./src/rules").reserveFor(reg, { ...r, keep: 1 })) : [];
           return { ...r, label: labelOf(r.output), ingredients: ing.map(labelOf).slice(0, 3).join(" / "), note: notes[r.id] || (r.enabled ? "Checked when nothing else is queued" : "Off") };
@@ -116,6 +126,7 @@ module.exports = {
         const id = Number(b.botId);
         if (!ctx.bots.list().some(x => x.id === id)) throw err(400, "Unknown bot");
         if (id === ctx.bots.storageBotId?.()) throw err(409, "The storage bot can't be the crafting bot: it has to fetch the ingredients. Pick another bot.");
+        ctx.bots.mainStorageOnly?.(id);
         if (worker.status() && store.config().botId !== id) throw err(409, "Wait for the current order to finish before changing the crafting bot");
         // Controller plugin on: the bot's Strict/Auto mode decides. Without it, one job per bot.
         const ctrl = globalThis.TorikBotShared?.controller;
@@ -136,7 +147,7 @@ module.exports = {
       const api = worker.storageApi(); if (!api) throw err(409, "Needs the storage plugin 1.17.0 or newer");
       const reg = registry();
       const red = items.filter(x => x.name === condenser.KEY).reduce((n, x) => n + x.count, 0), rest = items.filter(x => x.name !== condenser.KEY);
-      const p = recipes.plan(reg, rest, n => api.stock(n, { plain: true }));
+      const p = recipes.plan(reg, rest, n => api.stock(n, { plain: true }), worker.planOpts());
       if (red) {
         const need = Math.ceil(red / condenser.MAKES) * condenser.PER, spare = Math.max(0, api.stock(condenser.BLOCK, { plain: true }) - store.config().condenserKeepBlocks), have = Math.min(need, spare);
         if (have) p.take.set(condenser.BLOCK, (p.take.get(condenser.BLOCK) || 0) + have);
@@ -146,7 +157,7 @@ module.exports = {
     }));
     ctx.http.post("/crafting/orders", handle(req => {
       const items = parseItems(req.body);
-      const added = items.map(x => store.add(x.name, x.count));
+      const reg = registry(), added = items.map(x => addOrder(reg, x.name, x.count));
       setTimeout(() => worker.tick().catch(e => ctx.log("warn", `[crafting] ${e.message}`)), 50);
       return { orders: added, message: `Queued ${added.length} order${added.length === 1 ? "" : "s"}` };
     }));
@@ -156,6 +167,8 @@ module.exports = {
       if (o.status === "running") { worker.cancel(id); return { message: "Cancelling: the bot puts what it has back into the dumpchest" }; }
       if (o.status === "queued" || o.status === "waiting") {
         store.update(id, { status: "cancelled", message: o.status === "waiting" ? "Cancelled while waiting for ingredients" : "Cancelled before it started" });
+        // Nothing is bought any more for an order nobody wants.
+        try { globalThis.TorikBotShared?.controller?.dropBuys?.(`crafting:${id}`); } catch {}
         return { message: "Cancelled" };
       }
       throw err(409, "That order has already finished");
@@ -179,19 +192,20 @@ module.exports = {
     ctx.http.post("/crafting/rules", handle(req => {
       const b = req.body || {};
       const output = itemName(b.output);
-      if (!canMake(registry(), output)) throw err(400, noRecipe(registry(), output));
+      if (!(b.type === "keep" ? canGet : canMake)(registry(), output)) throw err(400, noRecipe(registry(), output));
       if (output === condenser.KEY && b.type !== "keep") throw err(400, "For Red Matter use a keep-in-stock rule: say how much to keep");
       const r = store.addRule({ type: b.type, output, keep: b.keep, target: b.target });
       worker.checkRulesNow(); consumesCache.at = 0;
       return { rule: r, message: "Rule added" };
     }));
-    ctx.http.put("/crafting/rules/:id", handle(req => { const r = store.updateRule(req.params.id, req.body || {}); worker.checkRulesNow(); consumesCache.at = 0; return { rule: r, message: "Saved" }; }));
-    ctx.http.delete("/crafting/rules/:id", handle(req => { if (!store.removeRule(req.params.id)) throw err(404, "No such rule"); consumesCache.at = 0; return { message: "Rule removed" }; }));
+    ctx.http.put("/crafting/rules/:id", handle(req => { const r = store.updateRule(req.params.id, req.body || {}); if (!r.enabled) worker.dropRuleBuys(r.id); worker.checkRulesNow(); consumesCache.at = 0; return { rule: r, message: "Saved" }; }));
+    ctx.http.delete("/crafting/rules/:id", handle(req => { if (!store.removeRule(req.params.id)) throw err(404, "No such rule"); worker.dropRuleBuys(req.params.id); consumesCache.at = 0; return { message: "Rule removed" }; }));
     ctx.http.post("/crafting/condenser/resume", handle(() => {
       store.setCondenserState({ ...store.condenserState(), stopped: null });
       worker.checkRulesNow();
       return { message: "The condenser may be used again" };
     }));
+    ctx.http.post("/crafting/buying/resume", handle(() => { worker.buying.resume(); worker.checkRulesNow(); return { message: "Buying may go on" }; }));
     ctx.http.post("/crafting/empty-supply", handle(() => worker.emptySupplyNow()));
 
     // Drop inventory's job registry (1.5.0+): show "Crafting" as the bot's job, and keep
@@ -214,11 +228,11 @@ module.exports = {
     function request(item, count, { requester = "plugin" } = {}) {
       const name = itemName(item), n = Math.floor(Number(count));
       if (!Number.isSafeInteger(n) || n < 1 || n > 100000) throw err(400, "count must be 1 to 100000");
-      if (!canMake(registry(), name)) throw err(400, noRecipe(registry(), name));
+      if (!canGet(registry(), name)) throw err(400, noRecipe(registry(), name));
       if (store.config().botId == null) throw err(409, "no crafting bot is set (Jobs → Crafting)");
       const open = store.active().find(o => o.item === name && o.requester === requester);
       if (open) return open;
-      const o = store.add(name, n, null, String(requester).slice(0, 40));
+      const o = addOrder(registry(), name, n, String(requester).slice(0, 40));
       ctx.log("info", `[crafting] ${requester} asked for ${n} ${name} (order #${o.id})`);
       setTimeout(() => worker.tick().catch(e => ctx.log("warn", `[crafting] ${e.message}`)), 50);
       return o;
@@ -251,8 +265,8 @@ module.exports = {
       const p = recipes.plan(reg, able, n => Math.max(0, (api?.stock?.(n, { plain: true }) || 0) - (held[n] || 0)), worker.planOpts());
       return { made: able.map(i => i.name), take: Object.fromEntries(p.take), missing: Object.fromEntries(p.missing) };
     }
-    sharedAll.crafting = { consumes, preview, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
-      request, orderStatus: id => { const o = store.order(Number(id)); return o ? { id: o.id, item: o.item, count: o.count, made: o.made, status: o.status, message: o.message } : null; } };
+    sharedAll.crafting = { ...require("./src/buy-api").create({ store, worker, registry, log: ctx.log }), consumes, preview, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
+      request };
 
     ctx.status.add?.(() => ({ crafting: worker.status() }));
     ctx.schedule.every(3000, () => { worker.tick().catch(e => ctx.log("warn", `[crafting] ${e.message}`)); });

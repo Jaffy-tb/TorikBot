@@ -1,6 +1,10 @@
 // Crafting settings (settings key crafting_config) and the order queue (crafting_orders).
 const DEFAULTS = { source: "network", botId: null, supplyChestId: null, table: null, paused: false, clickDelayMs: 250, tableRadius: 16, dumpChestName: "dumpchest",
   condenser: null, condenserKeepBlocks: 1728 };
+// Buying from the server's shop (buying.js): off until switched on. keep: of the item to sell, always left in
+// storage (below what the condenser leaves, so the condenser can't use up what purchases need).
+// daily: at most this many of them a day.
+const BUY = { enabled: false, sell: "diamond_block", keep: 1024, daily: 64, always: [], never: [] };
 
 function create(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS crafting_orders (
@@ -31,7 +35,7 @@ function create(db) {
   const get = key => { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value || "null"); } catch { return null; } };
   const put = (key, v) => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, JSON.stringify(v));
 
-  function config() { return { ...DEFAULTS, ...(get("crafting_config") || {}) }; }
+  function config() { const c = get("crafting_config") || {}; return { ...DEFAULTS, ...c, buy: { ...BUY, ...(c.buy || {}) } }; }
   function setConfig(input = {}) {
     const c = config();
     if ("botId" in input) c.botId = input.botId == null || input.botId === "" ? null : Number(input.botId);
@@ -47,18 +51,32 @@ function create(db) {
       if (JSON.stringify(c.condenser) !== was) put("crafting_condenser", {});
     }
     if ("condenserKeepBlocks" in input) { const k = num(input.condenserKeepBlocks, 0, 10000000); if (k == null) throw bad(400, "Diamond blocks to keep must be 0 or more"); c.condenserKeepBlocks = k; }
+    if (input.buy && typeof input.buy === "object") {
+      const b = input.buy, names = v => [...new Set((Array.isArray(v) ? v : String(v || "").split(/[,;\n]+/)).map(x => String(x).trim().toLowerCase().replace(/^minecraft:/, "").replace(/\s+/g, "_")).filter(x => /^[a-z0-9_]+$/.test(x)))].slice(0, 200);
+      if ("enabled" in b) c.buy.enabled = !!b.enabled;
+      if ("sell" in b) { const [n] = names(b.sell); if (!n) throw bad(400, "Which item should be sold for money?"); c.buy.sell = n; }
+      if ("keep" in b) { const k = num(b.keep, 0, 10000000); if (k == null) throw bad(400, "How many to always keep must be 0 or more"); c.buy.keep = k; }
+      if ("daily" in b) { const k = num(b.daily, 0, 10000000); if (k == null) throw bad(400, "The daily limit must be 0 or more"); c.buy.daily = k; }
+      if ("always" in b) c.buy.always = names(b.always);
+      if ("never" in b) c.buy.never = names(b.never);
+    }
     if ("source" in input) c.source = input.source === "supply" ? "supply" : "network";
     if ("paused" in input) c.paused = !!input.paused;
     if ("clickDelayMs" in input) c.clickDelayMs = Math.max(50, Math.min(1500, Math.round(Number(input.clickDelayMs) || DEFAULTS.clickDelayMs)));
     if ("tableRadius" in input) c.tableRadius = Math.max(4, Math.min(32, Math.round(Number(input.tableRadius) || DEFAULTS.tableRadius)));
     if ("dumpChestName" in input) c.dumpChestName = String(input.dumpChestName || "").trim().slice(0, 40) || DEFAULTS.dumpChestName;
     put("crafting_config", c);
+    // New limits: purchases that wait for tomorrow or for more to sell look again now.
+    if (input.buy) for (const o of waiting()) if (ruleOf(o)?.type === "buy") update(o.id, { status: "queued", message: "The buying settings changed; looking again", wait: { ...waitOf(o), until: null } });
     return c;
   }
 
   // The Matter Condenser: { pending: blocks put in and not collected yet, phase, proven, stopped }.
   const condenserState = () => get("crafting_condenser") || {};
   const setCondenserState = s => put("crafting_condenser", s);
+  // Buying: { day, sold: sold that day, worth: what one brought last time, stopped }.
+  const buyingState = () => get("crafting_buying") || {};
+  const setBuyingState = s => put("crafting_buying", s);
   // What the storage plugin has registered at a position ("storage", "ignore", ...), or null.
   function chestRoleAt(p) { try { return db.prepare("SELECT role FROM chests WHERE x=? AND y=? AND z=? AND enabled=1").get(p.x, p.y, p.z)?.role || null; } catch { return null; } }
 
@@ -105,7 +123,7 @@ function create(db) {
   }
   function removeRule(id) { const before = rules().length; saveRules(rules().filter(x => x.id !== id)); return rules().length < before; }
   function update(id, fields) {
-    const keys = Object.keys(fields).filter(k => ["made", "status", "message", "wait"].includes(k));
+    const keys = Object.keys(fields).filter(k => ["made", "count", "status", "message", "wait"].includes(k));
     if (!keys.length) return;
     const val = k => k === "wait" ? (fields.wait == null ? null : JSON.stringify(fields.wait)) : fields[k];
     db.prepare(`UPDATE crafting_orders SET ${keys.map(k => `${k}=?`).join(",")}, updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...keys.map(val), id);
@@ -114,8 +132,8 @@ function create(db) {
   const clearFinished = () => db.prepare("DELETE FROM crafting_orders WHERE status IN ('done','failed','cancelled')").run().changes;
   const retry = id => db.prepare("UPDATE crafting_orders SET status='queued', message=NULL, wait=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('failed','cancelled')").run(id).changes > 0;
 
-  return { config, setConfig, condenserState, setCondenserState, chestRoleAt, orders, order, next, waiting, waitOf, add, update, remove, clearFinished, retry,
+  return { config, setConfig, condenserState, setCondenserState, buyingState, setBuyingState, chestRoleAt, orders, order, next, waiting, waitOf, add, update, remove, clearFinished, retry,
     ruleOf, active, rules, addRule, updateRule, removeRule };
 }
 
-module.exports = { create, DEFAULTS };
+module.exports = { create, DEFAULTS, BUY };

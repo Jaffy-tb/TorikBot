@@ -1,7 +1,7 @@
 // A bot with another job can still build: its job is paused for as long as it builds, and goes on
 // afterwards. Which job waits is saved, so it also survives a restart.
 const { Vec3 } = require("vec3");
-function createLending({ store, shared = () => globalThis.TorikBotShared || {}, botOf, building, begin, notify = () => {}, log = () => {} }) {
+function createLending({ store, shared = () => globalThis.TorikBotShared || {}, botOf, building, begin, stays = () => false, notify = () => {}, log = () => {} }) {
   const waiting = new Set(), returning = new Set();   // waiting: a request drives the bot, it starts after that
   const ask = (fn, other = null) => { try { return fn() ?? other; } catch { return other; } };
   const jobs = () => shared().jobs || {}, ctl = () => shared().controller;
@@ -41,7 +41,9 @@ function createLending({ store, shared = () => globalThis.TorikBotShared || {}, 
   // started by a reconnect or by a plugin that looks after its own bots.
   async function tick() {
     for (const id of Object.keys(store.lent()).map(Number)) {
-      if (!building(id)) { waiting.delete(id); giveBack(id).catch(() => {}); }
+      // Its home is at a build now, so its own job can't go on: that waits until the user says otherwise.
+      if (!building(id) && stays(id)) await pause(id);
+      else if (!building(id)) { waiting.delete(id); giveBack(id).catch(() => {}); }
       else if (waiting.has(id)) { if (!driven(id)) begin(id); }
       else await pause(id);
     }

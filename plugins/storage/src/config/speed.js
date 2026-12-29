@@ -38,6 +38,9 @@ function profile() {
     openSettleMs: paced("wait", 150, 50),
     glance: !fast,
     batchWaitMs: fast ? paced("wait", Math.min(settings.dropBatchWaitMs ?? 5000, 1500), 1500) : (settings.dropBatchWaitMs ?? 5000),
+    // 1.28.4: how long to stay at a Drop-Off chest nobody else has open, with items picked up / with none.
+    batchQuickMs: fast ? paced("wait", Math.min(settings.dropBatchWaitMs ?? 5000, 500), 500) : (settings.dropBatchWaitMs ?? 5000),
+    batchEmptyMs: fast ? paced("wait", Math.min(settings.dropBatchWaitMs ?? 5000, 250), 250) : (settings.dropBatchWaitMs ?? 5000),
     scanDelayMs: fast ? paced("wait", Math.min(settings.scanDelayMs ?? 1200, 400), 400) : (settings.scanDelayMs ?? 1200),
     parkour: fast,
     // Fast: shift-click several stacks in a row (this many ms apart) and check them with the

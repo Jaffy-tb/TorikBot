@@ -170,6 +170,7 @@ module.exports = {
       if (!ctx.bots.list().some(b => b.id === id)) throw Object.assign(new Error("Unknown bot"), { status: 400 });
       if (running && running.botId !== id) throw Object.assign(new Error("Wait for the current smelting run to finish"), { status: 409 });
       if (id === ctx.bots.storageBotId()) return;
+      ctx.bots.mainStorageOnly?.(id);
       const ctrl = shared.controller;
       if (ctrl) { if (id === otherBot()) return; const why = ctrl.allows(id, "smelting"); if (why) throw Object.assign(new Error(why), { status: 409 }); return; }
       for (const [name, j] of Object.entries(shared.jobs || {})) {

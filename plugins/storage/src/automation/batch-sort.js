@@ -21,7 +21,7 @@ function verifiedSnapshot(chest,w,journal){db.transaction(()=>{snapshot(chest,w)
 // still have to take cargo back; waitMs is the idle window for new deposits;
 // consolidateFrom limits targets to chests holding at least as much of a type.
 async function runBatch(bot,source,report=()=>{},opts={}){
- const sourceRole=opts.sourceRole||'dropoff', waitMs=opts.waitMs??require('../config/speed').profile().batchWaitMs, pick=opts.pick||(()=>true);
+ const sourceRole=opts.sourceRole||'dropoff', speedNow=require('../config/speed').profile(), waitMs=opts.waitMs??speedNow.batchWaitMs, pick=opts.pick||(()=>true);
  cancel.check();await require('./food').checkpoint(bot);cancel.check();if(hold())throw Error('Transfer recovery required');
  return cancel.critical(async()=>{
   const journal={kind:'sort_batch',source:source.id,affected:[source.id,...recentChests(bot)],cargo:[],confirmedMoved:0,confirmedReturned:0,startedAt:Date.now()};let picked=0,moved=0,returned=0,lastSourceCount=0,collectionReason='idle timer';
@@ -38,7 +38,10 @@ async function runBatch(bot,source,report=()=>{},opts={}){
   // Several storage bots (1.24.0): stop waiting for more items as soon as another bot wants this chest.
   const leases=require('../storage/leases'),sourceKey=require('../bot/chest-access').leaseKey(bot,source);
   await withWindow(bot,source,async w=>{
-   creditPending(w);snapshot(source,w);let sig=signature(w),deadline=Date.now()+waitMs,replans=0,ignoredClicks=0;
+   creditPending(w);snapshot(source,w);let sig=signature(w),lastPick=Date.now(),replans=0,ignoredClicks=0;
+   // 1.28.4: in fast mode the full wait only counts while somebody else has this chest open. The chest is
+   // looked into again after every trip, and closing it tells the storage bots (dropoff-watch.js).
+   const idleFor=()=>opts.waitMs!=null||require('../storage/transfer').othersUsing(w)>0?waitMs:picked?speedNow.batchQuickMs:speedNow.batchEmptyMs;
    let lastReplan='';const pace=require('../config/speed').profile().clickDelayMs;
    while(true){
     if(!classic&&(picked||replans))await wait(pace);
@@ -59,7 +62,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     if(classic&&!free){collectionReason='inventory full';break;}
     const i=items.find(i=>i.count>0&&pick(i)&&(free?capacity(w,slots,fp(i),i)>0:capacity(w,slots,fp(i),i)>=i.count));
     if(!i&&!free){collectionReason='inventory full';break;}
-    if(!i){if(Date.now()>=deadline||leases.wanted(bot,sourceKey)){if(Date.now()<deadline)collectionReason='another storage bot is waiting for this chest';break;}report({stage:'waiting for deposits',carried:cargoCount(),picked,moved,sourceRemaining:lastSourceCount,freeSlots:free});await wait(Math.min(250,Math.max(1,deadline-Date.now())));continue;}
+    if(!i){const deadline=lastPick+idleFor();if(Date.now()>=deadline||leases.wanted(bot,sourceKey)){if(Date.now()<deadline)collectionReason='another storage bot is waiting for this chest';break;}report({stage:'waiting for deposits',carried:cargoCount(),picked,moved,sourceRemaining:lastSourceCount,freeSlots:free});await wait(Math.min(250,Math.max(1,deadline-Date.now())));continue;}
     if(require('../config/speed').profile().shiftBatch){
      // Fast: shift-click every dump stack that fits completely, then check once with the server.
      const freeSlots=slots.filter(s=>!w.slots[s]);let freeLeft=freeSlots.length;const partial=new Map();
@@ -84,7 +87,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
       for(const n of names){const b=beforeN.get(n),gain=byN(n)-b.bot,loss=b.dump-inDump(n);
        if(loss>gain){const err=Error(`${loss-gain} ${n} left the Drop-Off chest but did not reach the bot's inventory. Stopped so nothing else is lost.`);err.code='PICKUP_VANISHED';throw err;}}
       if(!got){replans++;ignoredClicks++;require('../config/speed').report('click-ignored','shift-click batch');lastReplan='server did not apply the shift-clicks';verifiedSnapshot(source,w,journal);sig=signature(w);if(replans>=5){collectionReason='server is ignoring clicks in this chest';break;}await wait(ignoredPause());continue;}
-      replans=0;picked+=got;verify(bot,w,journal);verifiedSnapshot(source,w,journal);sig=signature(w);deadline=Date.now()+waitMs;
+      replans=0;picked+=got;verify(bot,w,journal);verifiedSnapshot(source,w,journal);sig=signature(w);lastPick=Date.now();
       report({stage:'collecting',carried:cargoCount(),picked,moved,sourceRemaining:w.containerItems().reduce((a,b)=>a+b.count,0)});
       continue;
      }
@@ -106,7 +109,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     replans=0;
     if(w.selectedItem||took<=0)throw Error('Pickup verification failed; inspect source and bot inventory');
     e.count+=took;picked+=took;verify(bot,w,journal);verifiedSnapshot(source,w,journal);sig=signature(w);
-    deadline=Date.now()+waitMs;
+    lastPick=Date.now();
     report({stage:'collecting',carried:cargoCount(),picked,moved,sourceRemaining:w.containerItems().reduce((a,b)=>a+b.count,0)});
    }
    // Final live source observation includes items deposited while the bot was collecting.
@@ -204,17 +207,21 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     if(updated.role!==wanted||updated.enabled===0){log('warn',`Skipping ${label(updated)}: no longer an eligible ${returning?'Drop-Off':'Storage'} chest`);return;}
     dest=updated;
     report({stage:returning?'returning':'depositing',carried:cargoCount(),picked,moved,target:label(dest)});
-    const beforeUnload=cargoCount();const wasEmpty=!w.containerItems().length;
+    const beforeUnload=cargoCount();const wasEmpty=!w.containerItems().length;const areas=require('../storage/box-areas');let boxRefused=false;
     const depositHere=async()=>{for(const e of journal.cargo){
      if(cancel.requested())break;
      if(!e.count||(only&&!only.has(e.fingerprint)))continue;
+     const isBox=areas.isBox(e.name);if(isBox&&boxRefused)continue;
      const item=playerSlots(w).map(s=>w.slots[s]).find(i=>fp(i)===e.fingerprint);
      if(!item||!capacity(w,Array.from({length:w.inventoryStart},(_,i)=>i),e.fingerprint,item))continue;
      journal.affected=[...new Set([...journal.affected,...recentChests(bot),dest.id])];persist(journal,'pending',{operation:returning?'return':'deposit',destination:dest.id,fingerprint:e.fingerprint,amount:e.count});invalidate(dest);
      const n=await depositCargo(bot,w,e.fingerprint,e.count,e.baseline,returning,true,e);
      e.count-=n;verify(bot,w,journal);
+     // 1.28.4: the server kept a shulker box out of a chest with room: too many of them in this area.
+     const refusedBox=isBox&&!returning&&e.count>0&&!cancel.requested()&&capacity(w,Array.from({length:w.inventoryStart},(_,i)=>i),e.fingerprint,item)>0;
      if(returning){returned+=n;if(n>0&&!returnedItems.some(x=>x.fingerprint===e.fingerprint))returnedItems.push({fingerprint:e.fingerprint,name:e.displayName||e.name});}else{moved+=n;if(n>0){placement.rememberHome(e.name,dest.id);if(wasEmpty&&placement.labelChest(dest.id,e.name))log('info',`Labeled ${label(dest)} for ${require('../storage/categories').category(e.name)}`);}}
      journal.confirmedMoved=moved;journal.confirmedReturned=returned;verifiedSnapshot(dest,w,journal);
+     if(refusedBox){boxRefused=true;areas.refused(dest);}else if(isBox&&!returning&&n>0)areas.accepted(dest);
      report({stage:returning?'returning':'depositing',carried:cargoCount(),picked,moved,target:label(dest),item:e.displayName});
     }};
     await depositHere();
@@ -223,7 +230,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     if(!returning&&opts.swap&&!cancel.requested()&&(only?[...only]:[]).some(f=>journal.cargo.find(e=>e.fingerprint===f)?.count>0)){
      if(await swapOut(w,dest))await depositHere();
     }
-    if(cargoCount()===beforeUnload)log('info',`No compatible space in ${label(dest)}; trying another chest`);
+    if(cargoCount()===beforeUnload&&!boxRefused)log('info',`No compatible space in ${label(dest)}; trying another chest`);
    });}catch(e){if(e instanceof cancel.CancelledError)throw e;if(opened||bot.currentWindow||!bot.entity||require('../host/connection').getBot()!==bot)throw e;
     // The same at every chest: end the batch (recovery takes over) instead of walking to all of them.
     if(e.code==='NO_SAFE_HAND'&&++noHand>=3)throw e;

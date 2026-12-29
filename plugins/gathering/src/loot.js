@@ -79,7 +79,7 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
     // Worth going now: nothing else in reach, or one has been lying there for a while. A vein is
     // finished first: most of its drops are then picked up in one go.
     due(idle, room = () => true) { const w = waiting().filter(x => room(itemOf(bot, x.entity)?.name)); return w.length > 0 && (idle || w.some(x => Date.now() - x.since > 15000)); },
-    async collect({ room, mayDig }) {
+    async collect({ room, mayDig, fallFrom = () => 0 }) {
       for (let i = 0; i < 24; i++) {
         run.check();
         const me = bot.entity.position;
@@ -90,7 +90,8 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
         const goal = new goals.GoalNear(p.x, p.y, p.z, 1), there = () => next.entity.position, lying = () => pickups === before && seen.has(next.entity.id);
         const close = () => { const e = there(), at = bot.entity.position, up = e.y - at.y; return Math.abs(e.x - at.x) < 1.2 && Math.abs(e.z - at.z) < 1.2 && up > -0.4 && up < 1.9; };
         if (!close() && mayDig() && between(p, me) < 8) {
-          await tunnel({ left: c => { const e = there().floored(); return Math.abs(c.x - e.x) + Math.abs(c.y - e.y) + Math.abs(c.z - e.z); }, done: () => !lying() || close() }, { maxSteps: 10 });
+          try { await tunnel({ left: c => { const e = there().floored(); return Math.abs(c.x - e.x) + Math.abs(c.y - e.y) + Math.abs(c.z - e.z); }, done: () => !lying() || close() }, { maxSteps: 10 }); }
+          catch (e) { if (!e.needsTool) throw e; }   // there may be a way to walk
         }
         // It can be picked up half a second after it dropped.
         for (let w = 0; w < 12 && close() && lying(); w++) await run.pause(50);
@@ -100,9 +101,10 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
           if (e instanceof Interrupt) throw e;
           if (mayDig() && between(p, bot.entity.position) < 24) { try { await legs.walk(goal, { kind: "work", ms: 15000, think: 1000 }); } catch (e2) { if (e2 instanceof Interrupt) throw e2; } }
         }
-        // Close by now: step right onto it if it hasn't come along yet.
+        // Close by now: step right onto it if it hasn't come along yet. Not over an edge.
+        const edge = () => { const at = bot.entity.position, e = there(); return [0.4, 0.7, 1].some(f => fallFrom(at.offset((e.x - at.x) * f, 0.2, (e.z - at.z) * f)) > 3); };
         for (let w = 0; w < 4 && pickups === before && seen.has(next.entity.id); w++) {
-          if (between(next.entity.position, bot.entity.position) < 2.5) await legs.push(next.entity.position.offset(-0.5, 0, -0.5), () => pickups > before, { ms: 300, jump: false });
+          if (between(next.entity.position, bot.entity.position) < 2.5 && !edge()) await legs.push(next.entity.position.offset(-0.5, 0, -0.5), () => pickups > before, { ms: 300, jump: false });
           else break;
         }
       }

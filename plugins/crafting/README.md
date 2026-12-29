@@ -39,3 +39,18 @@ Items may be named by a ProjectE key ("projecte:red_matter_sword", or "Red Matte
   for things the order no longer needs (for example after core rc.52 dropped ProjectE's fuel
   recipes, an old red matter order kept waiting for popped chorus fruit) are cancelled, and the
   order plans again.
+
+## 1.8.0: buying from the server's shop
+Off until you tick it in Settings on the Crafting page. Needs the Shop plugin (with `TorikBotShared.shop`, version 1) and Controller 1.1.0.
+
+What no bot can gather, smelt or craft (leather, for example) is then bought for orders and keep-in-stock rules. The crafting bot takes just enough of one item (diamond blocks unless you choose another) out of storage, sells it, buys what is missing, and puts it in the Drop-Off chest; the order goes on once it's sorted in. Craft-all rules never buy. You can also order such an item itself, or keep it in stock.
+
+- **Always keep** (1,024): never sells below this many in storage. It's lower than what the Matter Condenser leaves (1,728), so the condenser can't use up everything purchases need.
+- **A day** (64): sells at most this many a day, and spends at most what they are worth, also when the bot has money already. What's left waits until tomorrow, or until you raise the limit.
+- **Even if a bot could get them** and **Never**: lists of item names.
+- Storage comes first: loose items, shulker boxes and what waits in a Drop-Off chest are all counted before anything is bought.
+- If it can't tell whether something was paid for, buying stops until you press Resume on the page. It never tries again by itself.
+
+A purchase is an order in the queue ("from the shop"), so it can be cancelled and survives a restart. `src/buying.js` decides and buys, `src/buy-api.js` is what the controller calls.
+
+1.8.1: a server that shows the balance in whole coins can make it look like just enough when it isn't; the bot then sells one more instead of giving up.

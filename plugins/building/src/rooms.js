@@ -5,10 +5,13 @@
 const { Blueprint } = require("./blueprint");
 const FL = 1;                                    // the floor layer
 const clampOdd = (n, lo, hi) => { n = Math.max(lo, Math.min(hi, Math.round(Number(n) || lo))); return n % 2 ? n : n + 1; };
+const words = n => String(n).replace(/_/g, " ");
 const num = (n, lo, hi, d) => { n = Math.round(Number(n)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
 
 // style: { wall, slab, glass, fence, blocks: bool (slab floors and roofs) }
-function shell(style, w, h, d, { floor = true } = {}) {
+// low: rooms for the End, two blocks high inside. An enderman needs three free ones to teleport in.
+function shell(style, w, h, d, { floor = true, low = 4 } = {}) {
+  if (style.low && h <= 6) h = low;
   const bp = new Blueprint(w, FL + h, d), top = FL + h - 1;
   bp.fill(0, FL, 0, w - 1, top, d - 1, "air");
   if (floor) style.blocks ? bp.fill(1, FL, 1, w - 2, FL, d - 2, style.slab, { type: "bottom" }) : bp.fill(1, FL, 1, w - 2, FL, d - 2, style.wall);
@@ -33,16 +36,17 @@ function chestPairX(bp, x, y, z, facing) {
 
 // ---- Storage: walls of double chests on both sides of each aisle.
 function storage(style, o) {
-  const pairs = num(o.length, 1, 12, 4), tiers = num(o.tiers, 1, 4, 3), aisles = num(o.aisles, 1, 5, 1), barrel = o.container === "barrel";
-  const inner = aisles * 5, w = clampOdd(inner + 2, 7, 27), depth = pairs * 2 + (aisles > 1 ? 2 : 1), h = Math.max(tiers + 1, 3) + 2;
+  const pairs = num(o.length, 1, 12, 4), tiers = Math.min(num(o.tiers, 1, 4, 3), style.low ? 2 : 4), aisles = num(o.aisles, 1, 5, 1), barrel = o.container === "barrel";
+  const inner = aisles * 5, w = clampOdd(inner + 2, 7, 27), gaps = style.low ? Math.floor((pairs - 1) / 4) : 0, depth = pairs * 2 + gaps + (aisles > 1 ? 2 : 1), h = Math.max(tiers + 1, 3) + 2;   // gaps: a piece of wall every four chests, for a torch
   const bp = shell(style, w, h, depth + 2), z0 = aisles > 1 ? 2 : 1;
   for (let a = 0; a < aisles; a++) for (const [x, facing] of [[1 + a * 5, "east"], [5 + a * 5, "west"]]) for (let k = 0; k < pairs; k++) for (let t = 1; t <= tiers; t++) {
-    const z = z0 + k * 2;
+    const z = z0 + k * 2 + (gaps && Math.floor(k / 4));
+    if (gaps && k && k % 4 === 0) bp.on(x, FL + t, z - 1, style.wall);
     if (barrel) { bp.on(x, FL + t, z, "barrel", { facing }); bp.on(x, FL + t, z + 1, "barrel", { facing }); } else chestPair(bp, x, FL + t, z, facing);
   }
   if (aisles > 1) for (let x = 1; x < w - 1; x++) bp.reserve(x, FL + 1, 1).reserve(x, FL + 2, 1);
   bp.label = "Storage room"; const doubles = pairs * tiers * aisles * 2;
-  bp.notes = [barrel ? `${doubles * 2} barrels` : `${doubles} double chests`, "Register the chests on the storage pages (or let the storage bot find them)."];
+  bp.notes = [barrel ? `${doubles * 2} barrels` : `${doubles} double chests`, "Register the chests on the storage pages (or let the storage bot find them).", ...(style.low ? ["In the End chests stand two high at most: a higher room would let endermen teleport in."] : [])];
   return bp;
 }
 // ---- Furnaces along both walls, and self-feeding smelters at the far end if asked for.
@@ -61,27 +65,53 @@ function furnaces(style, o) {
     bp.on(x, FL + 1, z + 1, style.wall); bp.set(x, FL + 2, z + 1, style.wall); bp.set(x, FL + 3, z + 1, "hopper", { facing: "north" }); bp.set(x, FL + 4, z + 1, "chest", { facing, type: "single" });
   }
   chestPairX(bp, 2, FL + 1, depth, "north"); bp.on(4, FL + 1, depth, "crafting_table");
+  if (auto) for (let x = 2; x <= 4; x++) for (let z = 1; z <= depth; z++) bp.reserve(x, FL + 3, z);   // nothing between you and the chests on top
   bp.label = "Furnace room"; bp.notes = [`${list.length} furnaces${auto ? `, ${auto} self-feeding smelters (top chest: what to smelt, chest beside it: fuel, bottom chest: result)` : ""}`];
   return bp;
 }
 // ---- Villager trading hall: a cell for each villager, its job block in front, trade over the top of it.
 const STATIONS = { librarian: "lectern", farmer: "composter", fletcher: "fletching_table", cleric: "brewing_stand", toolsmith: "smithing_table", weaponsmith: "grindstone", armorer: "blast_furnace", mason: "stonecutter", cartographer: "cartography_table", shepherd: "loom", leatherworker: "cauldron", butcher: "smoker", fisherman: "barrel" };
-function trading(style, o) {
-  const jobs = Array.isArray(o.jobs) ? o.jobs.filter(j => STATIONS[j]) : [], n = Math.max(2, Math.min(60, num(o.villagers, 2, 60, Math.max(8, jobs.length)))), per = Math.ceil(n / 2);
-  const bp = shell(style, 9, 5, per * 2 + 1), list = Array.from({ length: n }, (_, i) => jobs.length ? jobs[i % jobs.length] : "librarian");
-  for (const [cell, front, facing] of [[1, 2, "east"], [7, 6, "west"]]) {
-    for (let z = 2; z < per * 2; z += 2) for (const x of [cell, front]) { bp.pad(x, z); bp.fill(x, FL + 1, z, x, FL + 3, z, style.wall); }
-    for (let k = 0; k < per; k++) {
-      const z = 1 + k * 2, job = list[k * 2 + (cell === 1 ? 0 : 1)];
-      bp.set(front, FL + 3, z, style.wall);
-      if (!job) { bp.pad(front, z); bp.fill(front, FL + 1, z, front, FL + 2, z, style.wall); bp.pad(cell, z); bp.fill(cell, FL + 1, z, cell, FL + 3, z, style.wall); continue; }
-      const block = STATIONS[job], props = block === "grindstone" ? { face: "floor", facing } : /^(lectern|blast_furnace|stonecutter|loom|smoker|barrel)$/.test(block) ? { facing } : {};
-      bp.on(front, FL + 1, z, block, props);
-      for (const [x, y] of [[front, FL + 2], [cell, FL + 1], [cell, FL + 2]]) bp.reserve(x, y, z);
-    }
+// perChunk: servers allow only so many villagers in a chunk. The spots repeat every 16 blocks, so no
+// 16 x 16 area, wherever the chunk borders are, holds more than that.
+function trading(style, o, { stations = true, supplies = false } = {}) {
+  const jobs = Array.isArray(o.jobs) ? o.jobs.filter(j => STATIONS[j]) : [], n = Math.max(2, Math.min(200, num(o.villagers, 2, 200, Math.max(8, jobs.length)))), per = Math.ceil(n / 2);
+  const side = Math.max(1, Math.min(8, Math.floor(num(o.perChunk, 2, 16, 16) / 2))), spots = new Map(Array.from({ length: per }, (_, k) => [1 + Math.floor(k * 16 / side), k])), last = Math.max(...spots.keys());
+  const bp = shell(style, 9, 5, last + 2 + (supplies ? 1 : 0)), list = Array.from({ length: n }, (_, i) => jobs.length ? jobs[i % jobs.length] : "librarian");
+  for (const [cell, front, facing] of [[1, 2, "east"], [7, 6, "west"]]) for (let z = 1; z <= last + (supplies ? 1 : 0); z++) {
+    const k = spots.get(z), job = k === undefined ? null : list[k * 2 + (cell === 1 ? 0 : 1)];
+    if (!job) { for (const x of [cell, front]) { bp.pad(x, z); bp.fill(x, FL + 1, z, x, style.low ? FL + 2 : FL + 3, z, style.wall); } continue; }
+    if (!style.low) bp.set(front, FL + 3, z, style.wall); if (stations) bp.pad(front, z);
+    if (!stations) style.blocks ? bp.set(cell, FL, z, style.glass) : bp.pad(cell, z);   // nothing appears on glass or a slab while the cell is empty
+    // A trapdoor closes the upper half: with the job block taken out no grown villager fits through what is left.
+    bp.set(front, FL + 2, z, `${style.wood || "oak"}_trapdoor`, { facing: "south", half: "top", open: "false" });
+    const block = STATIONS[job], props = block === "grindstone" ? { face: "floor", facing } : /^(lectern|blast_furnace|stonecutter|loom|smoker|barrel)$/.test(block) ? { facing } : {};
+    if (stations) bp.on(front, FL + 1, z, block, props); else bp.reserve(front, FL + 1, z);
+    for (const y of [FL + 1, FL + 2]) bp.reserve(cell, y, z);
   }
-  bp.label = "Villager trading hall";
-  bp.notes = [`${n} villager cells`, "To put a villager in: take out the job block in front, push the villager into the cell, put the block back. Trade over the top of it."];
+  if (supplies) chestPairX(bp, 3, FL + 1, last + 1, "north");
+  bp.villagers = [...spots.keys()].flatMap(z => [[1, z], [7, z]]).slice(0, n);
+  bp.label = supplies ? "Librarian hall" : "Villager trading hall";
+  bp.notes = [`${n} villager cells, at most ${side * 2} in any chunk`, stations ? "To put a villager in: take out the job block in front, open the trapdoor over it, push the villager into the cell, close both again. Trade through the gap." : "To put a villager in: open the trapdoor and push it into the cell, then close it. There are no lecterns yet: a free one would be taken by the wrong villager. Put them in when a villager is in its cell, or let the plugin that rerolls librarians do it. Its supplies go in the chest at the end."];
+  return bp;
+}
+// ---- Villagers that breed by themselves: beds, a field, and a farmer who shares what it grows.
+// Each bed is room for one villager. When one is moved out, another is born.
+const FIELD = { wheat: "wheat", carrots: "carrots", potatoes: "potatoes", beetroots: "beetroots" };
+function breeder(style, o) {
+  const beds = num(o.beds, 3, 9, 9), crop = FIELD[o.crop] || "wheat", bp = shell(style, 11, 6, 18, { low: 5 }), first = 4;
+  for (let x = 1; x <= 9; x++) { bp.pad(x, 3); bp.set(x, FL + 1, 3, x >= 4 && x <= 6 ? style.gate : style.fence, x >= 4 && x <= 6 ? { facing: "south", open: "false" } : {}); }
+  for (let x = 1; x <= 9; x++) for (let j = 0; j < 9; j++) {
+    const z = first + j; bp.reserve(x, FL + 1, z);
+    if (x === 5 && j === 4) { bp.fill(4, 0, z, 6, 0, z, style.wall); bp.set(5, 0, z - 1, style.wall).set(5, 0, z + 1, style.wall); bp.set(x, FL, z, "water", { level: "0" }); continue; }
+    bp.set(x, FL, z, "farmland", { moisture: "0" }); bp.set(x, FL + 1, z, crop, SEED_BLOCK[crop]?.[1]); bp.bright.set(bp.at(x, FL + 1, z), 9);
+  }
+  // A walk between field and beds, with the farmer's composter at both ends.
+  for (const x of [1, 9]) bp.on(x, FL + 1, 13, "composter"); for (let x = 2; x <= 8; x++) for (const y of [FL + 1, FL + 2]) bp.reserve(x, y, 13);
+  for (let x = 1; x <= 9; x++) { if (x > beds) { bp.pad(x, 14); bp.pad(x, 15); continue; } bp.on(x, FL + 1, 14, "white_bed", { facing: "south", part: "foot" }); bp.on(x, FL + 1, 15, "white_bed", { facing: "south", part: "head" }); for (const z of [14, 15]) for (const y of [FL + 2, FL + 3]) bp.reserve(x, y, z); }
+  for (let x = 1; x <= 9; x++) bp.set(x, FL + 1, 16, style.wall);   // nobody falls behind the beds
+  bp.villagers = Array.from({ length: beds }, (_, i) => [1 + i, 14]);
+  bp.label = "Villager breeding room";
+  bp.notes = [`${beds} beds, so up to ${beds} villagers, and a field of ${words(crop)} that feeds them`, "Bring the first two villagers in through the gates. They farm, share the food and breed by themselves. Move the young ones out when they have grown up and new ones are born.", "In the End and the Nether a bed blows up when a player clicks it, also to wake a villager. The villagers themselves can sleep there."];
   return bp;
 }
 // ---- Brewing: stands along the walls, water that never runs out at the far end.
@@ -120,8 +150,8 @@ function workshop(style) {
 }
 function bedroom(style, o) {
   const n = num(o.beds, 1, 16, 4), rows = Math.ceil(n / 2), depth = rows * 2 + 1, bp = shell(style, 9, 5, depth + 2); let i = 0;
-  for (let r = 0; r < rows; r++) for (const [head, foot, facing] of [[1, 2, "west"], [7, 6, "east"]]) if (i++ < n) { const z = 1 + r * 2; bp.on(foot, FL + 1, z, "red_bed", { facing, part: "foot" }); bp.on(head, FL + 1, z, "red_bed", { facing, part: "head" }); }
-  bp.on(4, FL + 1, depth, "ender_chest", { facing: "north" }); bp.label = "Bedroom"; bp.notes = [`${n} beds, an ender chest`];
+  for (let r = 0; r < rows; r++) for (const [head, foot, facing] of [[1, 2, "west"], [7, 6, "east"]]) if (i++ < n) { const z = 1 + r * 2; bp.on(foot, FL + 1, z, "white_bed", { facing, part: "foot" }); bp.on(head, FL + 1, z, "white_bed", { facing, part: "head" }); }
+  bp.on(4, FL + 1, depth, "ender_chest", { facing: "north" }); bp.label = "Bedroom"; bp.notes = [`${n} beds, an ender chest`, "In the End and the Nether beds blow up when somebody clicks them."];
   return bp;
 }
 // ---- A pen for animals: a fence and a gate across the front. The owner brings the animals.
@@ -247,12 +277,60 @@ function mobTower(style) {
   return bp;
 }
 
+// ---- Enderman grinder, for the End only. Endermen spawn on an open pad high above, walk about, step on
+// open trapdoors in the middle (mobs take those for floor) and drop down a shaft. The player stands under a
+// ceiling of 2 1/2 blocks, which an enderman (2.9 tall) can't get under, and hits their legs from there.
+// Heights: nothing spawns within 24 blocks of a player, and mobs over 32 blocks away stand still. Without a
+// lure the whole pad has to lie between the two. With an endermite in the middle of the hole they come from
+// far, and the pad goes up to 42, where the fall leaves them almost dead.
+function enderGrinder(style, o) {
+  const lure = o.lure === "endermite", W = 19, C = 9, pad = FL + (lure ? 42 : 27), front = 8, back = 10, bp = new Blueprint(W, pad + 4, W);   // hole and shaft: x 8..10, z 8..10
+  // The way to the stand: a normal doorway, then the low ceiling.
+  bp.fill(7, FL, 0, 11, FL + 4, front - 1, "air");
+  for (let y = FL; y < FL + 4; y++) { bp.fill(7, y, 0, 7, y, front - 1, style.wall).fill(11, y, 0, 11, y, front - 1, style.wall).fill(8, y, 0, 10, y, 0, style.wall); }
+  style.blocks ? bp.fill(8, FL, 1, 10, FL, front - 1, style.slab, { type: "bottom" }) : bp.fill(8, FL, 1, 10, FL, front - 1, style.wall);
+  roof(bp, style, 7, FL + 4, 0, 11, front - 1); bp.fill(8, FL + 3, style.low ? 1 : 2, 10, FL + 3, front - 1, style.wall);
+  // The shaft. Its corners stay out: nothing gets through there.
+  for (let y = FL; y < pad; y++) {
+    bp.fill(7, y, front, 7, y, back, style.wall).fill(11, y, front, 11, y, back, style.wall).fill(8, y, back + 1, 10, y, back + 1, style.wall);
+    if (y > FL + 2) bp.fill(8, y, front - 1, 10, y, front - 1, style.wall);
+    if (y > FL) bp.fill(8, y, front, 10, y, back, "air");
+  }
+  // Where they land: hoppers under slabs, into a double chest in the floor in front of it.
+  if (o.collect !== false) {
+    for (const x of [8, 9]) for (let z = front; z <= back; z++) bp.set(x, FL, z, "hopper", { facing: "north" });
+    for (let z = front; z <= back; z++) bp.set(10, FL, z, "hopper", { facing: "west" });
+    bp.set(8, FL, front - 1, "chest", { facing: "north", type: "left" }).set(9, FL, front - 1, "chest", { facing: "north", type: "right" });
+    for (const x of [8, 9]) bp.reserve(x, FL + 1, front - 1).reserve(x, FL + 2, front - 1);
+    bp.lateFill(8, FL, front - 1, 10, FL, back, 1);   // before the shaft closes over it
+  } else bp.fill(8, FL, front, 10, FL, back, style.wall);
+  bp.fill(8, FL + 1, front, 10, FL + 1, back, style.slab, { type: "bottom" }); bp.lateFill(8, FL + 1, front, 10, FL + 1, back, 1);
+  for (let z = 1; z < front; z++) for (const y of [FL + 1, FL + 2]) bp.reserve(C, y, z);
+  // The pad, with a rim they can't step over and nothing spawns on.
+  bp.fill(0, pad, 0, W - 1, pad, W - 1, style.wall).fill(0, pad + 1, 0, W - 1, pad + 3, W - 1, "air");
+  for (let i = 0; i < W; i++) bp.set(i, pad + 1, 0, style.rim).set(i, pad + 1, W - 1, style.rim).set(0, pad + 1, i, style.rim).set(W - 1, pad + 1, i, style.rim);
+  for (let x = 8; x <= 10; x++) for (let z = front; z <= back; z++) {
+    if (x === C && z === C) { lure ? bp.set(x, pad, z, style.wall) : bp.set(x, pad, z, "air"); continue; }
+    const facing = z === front ? "south" : z === back ? "north" : x === 8 ? "east" : "west";
+    bp.set(x, pad, z, `${style.wood}_trapdoor`, { facing, half: "top", open: "true" });
+  }
+  bp.dark.push({ x1: 0, x2: W - 1, y1: pad + 1, y2: pad + 3, z1: 0, z2: W - 1 }, { x1: 8, x2: 10, y1: FL + 1, y2: pad, z1: front, z2: back });
+  bp.door = { x: C, y: FL, z: 0 }; bp.top = pad + 3; bp.label = "Enderman grinder (XP)";
+  bp.notes = ["Stand two blocks back from the shaft, under the low ceiling, and hit their legs. Don't look at their heads.",
+    lure ? "Put a named endermite in a minecart or boat on the block in the middle of the hole. Endermen come to it and arrive almost dead. Without one hardly any fall." : "It needs no endermite. Stay at the stand: endermen only walk about while a player is within 32 blocks. They arrive with a bit less than half their health.",
+    "The pad on top is dark on purpose. End islands within 128 blocks slow it down, because endermen also spawn there."];
+  return bp;
+}
+
 // name -> { label, about, make(style, options), options for the page }
 const N = (key, label, def, min, max) => ({ key, label, type: "number", def, min, max });
 const ROOMS = {
   storage: { label: "Storage room", make: storage, options: [N("length", "Double chests along each wall", 4, 1, 12), N("tiers", "Chests stacked", 3, 1, 4), N("aisles", "Aisles", 1, 1, 5), { key: "container", label: "Made of", type: "select", def: "chest", choices: ["chest", "barrel"] }] },
-  trading: { label: "Villager trading hall", make: trading, options: [N("villagers", "Villagers", 10, 2, 60), { key: "jobs", label: "Jobs, repeated in this order", type: "multi", def: ["librarian"], choices: Object.keys(STATIONS) }] },
-  mobtower: { label: "Mob tower (XP farm)", make: mobTower, options: [] },
+  trading: { label: "Villager trading hall", make: trading, options: [N("villagers", "Villagers", 10, 2, 200), N("perChunk", "At most in one chunk", 16, 2, 16), { key: "jobs", label: "Jobs, repeated in this order", type: "multi", def: ["librarian"], choices: Object.keys(STATIONS) }] },
+  librarians: { label: "Librarian hall", make: (s, o) => trading(s, { ...o, jobs: ["librarian"] }, { stations: false, supplies: true }), options: [N("villagers", "Librarians", 46, 2, 200), N("perChunk", "At most in one chunk", 12, 2, 16)] },
+  breeder: { label: "Villager breeding room", make: breeder, options: [N("beds", "Beds (one for each villager)", 9, 3, 9), { key: "crop", label: "Field", type: "select", def: "wheat", choices: Object.keys(FIELD) }] },
+  mobtower: { label: "Mob tower (XP farm)", make: mobTower, not: "end", why: "only endermen spawn in the End, and they don't fit in it. Add the Enderman grinder instead", options: [] },
+  endgrinder: { label: "Enderman grinder (XP farm)", make: enderGrinder, only: "end", apart: 40, options: [{ key: "lure", label: "Made for", type: "select", def: "no endermite", choices: ["no endermite", "endermite"] }, { key: "collect", label: "Collect what they drop", type: "check", def: true }] },
   crops: { label: "Crop farm", make: crops, options: [N("plots", "Plots of 9 x 9", 1, 1, 6), { key: "crops", label: "Crops, one per row", type: "multi", def: ["wheat", "carrots", "potatoes"], choices: Object.keys(SEED_BLOCK) }, { key: "plant", label: "Plant it too", type: "check", def: true }] },
   cactus: { label: "Cactus farm (automatic)", make: cactus, options: [N("columns", "Columns", 4, 2, 12)] },
   pumpkin: { label: "Pumpkin farm (automatic)", make: (s, o) => pistonFarm(s, "pumpkin", o), options: [N("rows", "Double rows", 1, 1, 3)] },

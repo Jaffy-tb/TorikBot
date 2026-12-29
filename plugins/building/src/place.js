@@ -87,14 +87,14 @@ function hit(b, c, a, d) {
 // 2, 3: the same, but the face can't be seen from here (the server still takes it).
 function plan(at, feet, t, want, wantFacts, { maxTier = 0, partner = null, avoid = null, reach = REACH } = {}) {
   const r = rules(want); let best = null;
-  const body = wantFacts.boxes.length > 0 && overlaps(feet, t); if (body) return null;
+  const body = wantFacts.boxes.length > 0 && overlaps(feet, t, Math.min(1, Math.max(...wantFacts.boxes.map(b => b[4])))); if (body) return null;
   for (const o of r.options || [r]) {
     const look = o.look ?? null, six = r.look6, half = o.half ?? null;
     for (const [face, [nx, ny, nz]] of FACES) {
       if (o.faces && !o.faces.includes(face)) continue;
       if (half && !r.options && ny && (half === "top") !== (ny < 0)) continue;     // a slab or stair clicked from above is a bottom one
       const ref = [t[0] - nx, t[1] - ny, t[2] - nz], d = at(...ref);
-      if (!d || d.air || d.fluid || d.replaceable || d.unknown || avoid?.(ref)) continue;
+      if (!d || d.air || d.fluid || d.replaceable || d.unknown || /_bed$/.test(d.name) || avoid?.(ref)) continue;   // never against a bed: it blows up in the End
       if (!d.boxes.length) continue;
       if (/_slab$/.test(want.name) && d.name === want.name && ((d.props.type === "bottom" && face === "up") || (d.props.type === "top" && face === "down"))) continue;  // would turn it into a double slab
       if (r.attach && !(d.sturdy[face] || ((face === "up" || face === "down") && d.post))) continue;
@@ -115,7 +115,7 @@ function plan(at, feet, t, want, wantFacts, { maxTier = 0, partner = null, avoid
   }
   return best;
 }
-const overlaps = (feet, t) => feet[0] - 0.3 < t[0] + 1 && feet[0] + 0.3 > t[0] && feet[2] - 0.3 < t[2] + 1 && feet[2] + 0.3 > t[2] && feet[1] < t[1] + 1 && feet[1] + 1.8 > t[1];
+const overlaps = (feet, t, top = 1) => feet[0] - 0.3 < t[0] + 1 && feet[0] + 0.3 > t[0] && feet[2] - 0.3 < t[2] + 1 && feet[2] + 0.3 > t[2] && feet[1] < t[1] + top - 1e-4 && feet[1] + 1.8 > t[1];
 // Can the bot see (and reach) any side of the block at t, to dig it or use something on it?
 function sight(at, feet, t, { faces = null, reach = REACH } = {}) {
   const d = at(...t); if (!d) return null; const eye = [feet[0], feet[1] + EYE, feet[2]]; let best = null;

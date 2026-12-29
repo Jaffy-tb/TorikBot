@@ -14,8 +14,8 @@ test("puts the haul into the listed chest and keeps tools, food and building blo
     items: [[36, "iron_pickaxe"], [10, "diamond", 7], [11, "bread", 9], [12, "cobblestone", 64], [13, "cobblestone", 30], [14, "tuff", 5]] });
   const p = loadPlugin({ jobs: { 1: { resources: ["diamond"], homeAfter: 1, homePosition: HOME, dumpChests: [{ x: -38, y: 65, z: -40 }], explore: false } }, running: { 1: true } });
   p.join(w.bot); await until(() => chest.some(i => i?.name === "diamond"), 40000, "the diamonds"); await new Promise(r => setTimeout(r, 1500));
-  const inside = chest.filter(Boolean).map(i => `${i.name} ${i.count}`).sort(); assert.deepEqual(inside, ["cobblestone 30", "diamond 7", "tuff 5"]);
-  assert.deepEqual(w.slots.filter(Boolean).map(i => i.name).sort(), ["bread", "cobblestone", "iron_pickaxe"]);
+  const inside = chest.filter(Boolean).map(i => `${i.name} ${i.count}`).sort(); assert.deepEqual(inside, ["diamond 7"]);
+  assert.deepEqual(w.slots.filter(Boolean).map(i => i.name).sort(), ["bread", "cobblestone", "cobblestone", "iron_pickaxe", "tuff"]);
   assert.deepEqual(p.stored("gathering_home_landing")[1], { x: -39, y: 65, z: -39 });
   await p.close(); w.close();
 });

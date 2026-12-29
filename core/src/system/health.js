@@ -117,13 +117,15 @@ function status(db, dbPath) {
   };
 }
 
-function start({ db, dbPath, log }) {
+// others(fn): the databases of other storages, kept short the same way.
+function start({ db, dbPath, log, others = async () => {} }) {
   watchDatabase(db);
   const s = dbStats(db, dbPath);
   log("info", `Database: ${s.tasks?.toLocaleString() ?? "?"} tasks, about ${s.logRows?.toLocaleString() ?? "?"} log lines, ${s.fileMb} MB (+${s.walMb} MB WAL)`);
   setInterval(() => checkLoop(log), 30000).unref();
-  setTimeout(() => prune(db, log), 2 * 60000).unref();
-  setInterval(() => prune(db, log), 60 * 60000).unref();
+  const all = async () => { await prune(db, log); await others(prune); };
+  setTimeout(all, 2 * 60000).unref();
+  setInterval(all, 60 * 60000).unref();
 }
 
 module.exports = { start, status, prune, watchDatabase, checkLoop, _slow: slow };

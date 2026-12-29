@@ -215,6 +215,7 @@ module.exports = {
       if (on) {
         const why = store.missing(c); if (why) throw fail(400, why);
         if (c.botId === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't run the anvil while it handles storage. Pick another bot.");
+        ctx.bots.mainStorageOnly?.(c.botId);
         const other = otherJob(c.botId); if (other) throw fail(409, /[.]$/.test(other) ? other : `That bot is busy with ${other}. Stop it first.`);
         const xpWhy = shared.xpfarm?.ready ? shared.xpfarm.ready(c.botId) : "the XP farm plugin (1.0.7 or newer) isn't running";
         if (xpWhy) ctx.bots.notify(c.botId, `Auto anvil: the XP farm isn't ready for this bot (${xpWhy}); combines stop when it needs levels`, "alert");

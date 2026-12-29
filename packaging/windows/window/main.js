@@ -173,7 +173,7 @@ function main() {
     s.setPermissionRequestHandler((_wc, what, done) => done(allowed.has(what)));
     s.setPermissionCheckHandler((_wc, what) => allowed.has(what));
     bridge = createBridge({ session: s });
-    bots = backend.create({ root: ROOT, home: HOME, name: dataFolder.toLowerCase(), onState(now, why = "") {
+    bots = backend.create({ root: ROOT, home: HOME, name: dataFolder.toLowerCase(), edition, onState(now, why = "") {
       if (now === "stop-asked") return quit();
       const first = state !== "ready" && now === "ready"; state = now; detail = why;
       // An open page waits for a restart by itself; only the page about starting has to change.

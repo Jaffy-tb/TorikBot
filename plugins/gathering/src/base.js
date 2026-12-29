@@ -45,12 +45,13 @@ function createBase(o) {
 
   // ---- Unloading ----
   // Junk that couldn't be thrown away at the mine doesn't go into the chest: it stays on the bot
-  // and is thrown away as soon as it is out again. Unless it leaves too little room for the road.
+  // and is thrown away as soon as it is out again. When only the job's items may go home, that is
+  // always so; else not when it leaves too little room for the road.
   function plan() {
-    const classes = sortOut(bot, o.rules()); if (!o.holdBack()) return classes;
+    const classes = sortOut(bot, o.rules()); const hold = o.holdBack(); if (!hold) return classes;
     let free = freeSlots(bot); const junk = [];
     for (const [slot, c] of classes) if (c === "junk") junk.push(slot); else if (c !== "keep") free++;
-    if (free >= 12) for (const slot of junk) classes.set(slot, "keep");
+    if (free >= 12 || hold === "always") for (const slot of junk) classes.set(slot, "keep");
     return classes;
   }
   const leaves = classes => new Set([...classes].filter(([, c]) => c !== "keep").map(([slot]) => slot));

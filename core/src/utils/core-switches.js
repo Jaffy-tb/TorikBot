@@ -21,6 +21,9 @@
 //   core_lazy_light          rc.107 a chunk column's light unpacked when first used (lazy-light.js)
 //   core_tick_check          rc.108 the physics tick asks for the column under the bot, not a whole
 //                                  block (tick-check.js)
+//   core_walking             rc.128 the walking fixes for every bot (walking.js); "off" gives the old walking back
+//   core_walking_ways        rc.131 steps the pathfinder doesn't know: ladders down, doors, water, small drops and gaps (ways.js);
+//                                  off until the setting says "on"
 //
 // The route planner's switches (core_path_budget, core_path_block_memo in path-budget.js) work the
 // other way round: they start off and are switched on.
@@ -38,12 +41,17 @@ const KEYS = Object.freeze({
   physicsLite: "core_physics_lite_blocks",
   lightBuffers: "core_light_buffers",
   lazyLight: "core_lazy_light",
-  tickCheck: "core_tick_check"
+  tickCheck: "core_tick_check",
+  walking: "core_walking",
+  ways: "core_walking_ways"
 });
 const REFRESH_MS = 2000;
+// Off until the setting says on.
+const START_OFF = new Set(["ways"]);
 const on = {};
-for (const name of Object.keys(KEYS)) on[name] = true;
+for (const name of Object.keys(KEYS)) on[name] = !START_OFF.has(name);
 const isOff = v => v != null && /^(off|false|0|no)$/i.test(String(v).replace(/"/g, "").trim());
+const isOn = v => v != null && /^(on|true|1|yes)$/i.test(String(v).replace(/"/g, "").trim());
 let reader = null, timer = null, logFn = null;
 
 function say(message) {
@@ -63,7 +71,7 @@ function refresh() {
   try { rows = reader(); } catch { return false; }
   const get = k => rows instanceof Map ? rows.get(k) : rows ? rows[k] : undefined;
   for (const [name, key] of Object.entries(KEYS)) {
-    const now = !isOff(get(key));
+    const now = START_OFF.has(name) ? isOn(get(key)) : !isOff(get(key));
     if (now !== on[name]) { on[name] = now; say(`Core speed-up ${key.slice(5)} switched ${now ? "on" : "off"} by the setting ${key}`); }
   }
   return true;
@@ -78,7 +86,7 @@ function start({ read, log, everyMs = REFRESH_MS } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 // Tests: every switch back on, no reader, no timer.
-function reset() { stop(); reader = null; logFn = null; for (const name of Object.keys(KEYS)) on[name] = true; }
+function reset() { stop(); reader = null; logFn = null; for (const name of Object.keys(KEYS)) on[name] = !START_OFF.has(name); }
 const states = () => Object.fromEntries(Object.entries(KEYS).map(([name, key]) => [key, on[name] ? "on" : "off"]));
 
 module.exports = { on, KEYS, isOff, readerFor, refresh, start, stop, reset, states, REFRESH_MS };

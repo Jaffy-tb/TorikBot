@@ -25,7 +25,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   const startedAt = now();
   const cleared = new Map();   // "kind:item" -> time the cooldown was cleared
   const failedAt = r => Date.parse(String(r.updated_at).replace(" ", "T") + (/Z|[+-]\d\d:?\d\d$/.test(r.updated_at) ? "" : "Z"));
-  function clearCooldown(kind, item) { for (const k of kind ? [kind] : ["gather", "smelt"]) cleared.set(`${k}:${item}`, now()); }
+  function clearCooldown(kind, item) { for (const k of kind ? [kind] : ["gather", "smelt", "buy"]) cleared.set(`${k}:${item}`, now()); }
   // Every item that requests with this ref asked for (a crafting order's resend).
   function clearCooldownsFor(ref) { for (const r of store.requests(500)) if (r.refs.includes(ref)) clearCooldown(r.kind, r.item); }
   const nameOf = id => bots().find(b => b.id === id)?.name || `bot ${id}`;
@@ -136,7 +136,12 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   // Crafted building blocks drop themselves, but mining them means breaking someone's build:
   // never send a gathering bot for them.
   const BUILT = /(_planks|_wool|_bricks?|_concrete|_terracotta|_glass|_carpet|_slab|_stairs|_wall|_fence|_door)$|^(glass|bookshelf|crafting_table|furnace|chest|redstone_wire|torch)$/;
-  const routeFor = item => gatherable(item) && !BUILT.test(item) ? "gather" : smeltable(item) ? "smelt" : null;
+  const gets = item => gatherable(item) && !BUILT.test(item) ? "gather" : smeltable(item) ? "smelt" : null;
+  // 1.1.0: what bots can't get themselves is bought by the crafting bot, when the Crafting plugin
+  // (1.8.0) says it may be: it keeps the limits and does the buying.
+  const buys = (item, base) => { try { return !!shared().crafting?.wants?.(item, base); } catch { return false; } };
+  const routeFor = item => { const base = gets(item); return buys(item, base) ? "buy" : base; };
+  const whyNotBuy = item => { try { return shared().crafting?.whyNotBuy?.(item) || ""; } catch { return ""; } };
 
   const roundUp = n => store.config().roundToStack ? Math.ceil(n / 64) * 64 : n;
 
@@ -145,20 +150,23 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     count = Math.max(1, Math.floor(Number(count) || 0));
     const cfg = store.config();
     const key = `${kind}:${item}`;
-    if (!["gather", "smelt"].includes(kind)) return { ok: false, reason: `unknown request kind ${kind}` };
+    if (!["gather", "smelt", "buy"].includes(kind)) return { ok: false, reason: `unknown request kind ${kind}` };
     if (chain.includes(key)) return { ok: false, reason: `${item} is already being asked for further up this chain (${chain.join(" → ")}); not asking again` };
     if (chain.length >= cfg.maxDepth) return { ok: false, reason: `the request chain is already ${chain.length} long (${chain.join(" → ")}); the limit is ${cfg.maxDepth}` };
     if (kind === "gather" && !shared().gathering?.collect) return { ok: false, reason: "gathering requests need the Gathering plugin 1.6.0 or newer" };
     if (kind === "gather" && !gatherable(item)) return { ok: false, reason: `no block drops ${item}, so a gathering bot can't get it` };
     if (kind === "smelt" && !shared().smelting?.order) return { ok: false, reason: "smelting requests need the Smelting plugin 1.3.0 or newer" };
     if (kind === "smelt" && !smeltable(item)) return { ok: false, reason: `nothing smelts into ${item}` };
+    if (kind === "buy" && !buys(item, gets(item))) return { ok: false, reason: `${item} isn't bought${whyNotBuy(item) ? `: ${whyNotBuy(item)}` : ""}` };
     const open = store.openFor(kind, item);
-    if (open) {
+    // A purchase that is under way can't grow: one more request for the rest.
+    if (open && !(kind === "buy" && open.ext?.orderId && !shared().crafting.growBuy?.(open.ext.orderId, 0))) {
       const refs = open.refs.includes(ref) || !ref ? open.refs : [...open.refs, ref];
       let n = !ref || open.refs.includes(ref) ? Math.max(open.count, count) : open.count + count;
       if (kind === "gather") n = roundUp(n);
       // A bigger smelting request: the smelting order behind it grows too.
       if (kind === "smelt" && n > open.count && open.ext?.ruleId) { try { shared().smelting?.setOrderAmount?.(open.ext.ruleId, n); } catch {} }
+      if (kind === "buy" && n > open.count && open.ext?.orderId) shared().crafting.growBuy(open.ext.orderId, n - open.count);
       return { ok: true, request: store.update(open.id, { count: n, refs }), shared: true };
     }
     // Already delivered for this same ref a little while ago: those items are on their way into
@@ -192,7 +200,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     const out = { requests: [], refused: [] }, made = [];
     for (const [item, count] of items) {
       const kind = routeFor(item);
-      if (!kind) { out.refused.push({ item, count, reason: `nothing can gather or smelt ${item}` }); continue; }
+      if (!kind) { out.refused.push({ item, count, reason: `nothing can gather or smelt ${item}${whyNotBuy(item) ? `, and ${whyNotBuy(item)}` : ""}` }); continue; }
       const r = request({ kind, item, count, from, ref, chain, credit: !fresh });
       if (r.ok) { out.requests.push(r.request); if (!r.shared && !r.already) made.push(r.request.id); }
       else out.refused.push({ item, count, reason: r.reason, cooldown: !!r.cooldown, retryInMs: r.retryInMs || 0 });
@@ -216,7 +224,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     const m = /^controller:(\d+)$/.exec(String(ref || ""));
     const parent = m && store.request(Number(m[1]));
     if (!parent || !store.OPEN.includes(parent.status)) return { ok: false, reason: "only smelting orders that a request started may ask for their input" };
-    return request({ kind: "gather", item, count, from, ref: `controller:${parent.id}`, chain: [...parent.chain, `smelt:${parent.item}`], credit: !fresh });
+    return request({ kind: routeFor(item) === "buy" ? "buy" : "gather", item, count, from, ref: `controller:${parent.id}`, chain: [...parent.chain, `smelt:${parent.item}`], credit: !fresh });
   }
   // A smelting order of ours that isn't moving: the controller looks after its input itself
   // instead of relying on the smelting plugin to ask (the owner: "Waiting for Iron Ingot 0/51" with
@@ -239,7 +247,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
       if (now() - (ext.kickedAt || 0) > 120000) { try { sm.kick?.(`request #${r.id}`); } catch {} store.update(r.id, { ext: { ...ext, kickedAt: now() } }); }
       return `${input} is in storage; waiting for the smelting bot to load it`;
     }
-    const child = store.openFor("gather", input);
+    const child = store.openFor("gather", input) || store.openFor("buy", input);
     if (child) return `waiting for ${input} (request #${child.id}: ${child.got}/${child.count})`;
     if (inDropoff >= left - inStock) return `${input} is in the dumpchest; waiting for the storage bot to sort it`;
     const res = need({ kind: "input", item: input, count: left - inStock - inDropoff, ref: `controller:${r.id}`, fresh: !inDropoff });
@@ -248,13 +256,15 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     return `short of ${input}: ${res.reason}`;
   }
 
-  const status = ids => ids.map(id => store.request(id)).filter(Boolean).map(r => ({ id: r.id, kind: r.kind, item: r.item, count: r.count, got: r.got, status: r.status, message: r.message, bot: r.bot_id != null ? nameOf(r.bot_id) : null }));
+  const status = ids => ids.map(id => store.request(id)).filter(Boolean).map(r => ({ id: r.id, kind: r.kind, item: r.item, count: r.count, got: r.got, status: r.status, message: r.message, bot: r.bot_id != null ? nameOf(r.bot_id) : null, resting: !!r.ext?.resting }));
 
   // Bots that may take a gathering request: Auto, online, not the storage bot, and either
   // gathering is their job or "Gathering requests" is ticked. Free ones first.
+  // Requests are for the main storage, so bots of another one (core rc.121) never get them.
+  const elsewhere = id => shared().storages?.idOf(id) != null;
   function gatherer() {
     const g = jobs().gathering;
-    const list = bots().filter(b => b.id !== storageBotId() && mode(b.id) === "auto" && online(b.id)
+    const list = bots().filter(b => b.id !== storageBotId() && !elsewhere(b.id) && mode(b.id) === "auto" && online(b.id)
       && (store.bot(b.id).gatherRequests || (() => { try { return !!g?.has?.(b.id); } catch { return false; } })())
       && !running.has(`bot:${b.id}`));
     return list.find(b => !busy(b.id)) || list[0] || null;
@@ -264,7 +274,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   // bots of a base build that wait for materials get what was asked for, Strict or not.
   function helper() {
     for (const [job, j] of Object.entries(jobs())) if (typeof j?.gatherHelper === "function" && canPause(j))
-      for (const b of bots()) { let ok = false; if (b.id !== storageBotId() && online(b.id) && !busy(b.id) && !running.has(`bot:${b.id}`)) try { ok = !!j.gatherHelper(b.id); } catch {} if (ok) return { id: b.id, job }; }
+      for (const b of bots()) { let ok = false; if (b.id !== storageBotId() && !elsewhere(b.id) && online(b.id) && !busy(b.id) && !running.has(`bot:${b.id}`)) try { ok = !!j.gatherHelper(b.id); } catch {} if (ok) return { id: b.id, job }; }
     return null;
   }
 
@@ -341,12 +351,33 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     if (msg !== r.message || got !== r.got) store.update(r.id, { got, message: msg });
   }
 
+  // Purchases are orders in the crafting bot's own queue; this follows them.
+  function startBuy(r) {
+    try {
+      const o = shared().crafting.buy(r.item, r.count, { requester: r.origin || `request #${r.id}` });
+      store.update(r.id, { status: "running", ext: { orderId: o.id }, message: `Order #${o.id} on the Crafting page buys them` });
+    } catch (e) { store.update(r.id, { status: "failed", message: `couldn't buy them: ${e.message}` }); }
+  }
+  function watchBuy(r) {
+    const st = shared().crafting?.orderStatus?.(r.ext.orderId);
+    if (!st) return store.update(r.id, { status: "failed", message: "the order to buy them is gone" });
+    if (["failed", "cancelled"].includes(st.status)) return store.update(r.id, { status: st.status, got: st.made, message: st.message || st.status });
+    // Fewer were bought when some already waited in a Drop-Off chest: the request is still met.
+    if (st.status === "done") return store.update(r.id, { status: "done", got: r.count, message: st.message });
+    if (st.made !== r.got || st.message !== r.message || !!st.resting !== !!r.ext.resting) store.update(r.id, { got: st.made, message: st.message, ext: { ...r.ext, resting: !!st.resting } });
+  }
+  // The order this was bought for is cancelled: stop what isn't bought yet, unless others need it too.
+  function dropBuys(ref) {
+    for (const r of store.open()) if (r.kind === "buy" && r.refs.includes(ref)) { const refs = r.refs.filter(x => x !== ref); store.update(r.id, { refs }); if (!refs.length) cancel(r.id); }
+  }
+
   let ticking = false;
   async function tick() {
     if (ticking) return; ticking = true;
     try {
       for (const r of store.open()) {
         if (r.kind === "smelt") { if (r.status === "queued" || !r.ext?.ruleId) startSmelt(r); else watchSmelt(r); continue; }
+        if (r.kind === "buy") { if (r.status === "queued" || !r.ext?.orderId) startBuy(r); else watchBuy(r); continue; }
         if (r.status === "queued" && !running.has(`req:${r.id}`)) runGather(r).catch(e => log("warn", `[controller] request #${r.id}: ${e.message}`));
       }
     } finally { ticking = false; }
@@ -368,6 +399,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     if (!r || !store.OPEN.includes(r.status)) return false;
     store.update(id, { status: "cancelled", message: "Cancelled" });
     running.get(`req:${id}`)?.cancel();
+    if (r.kind === "buy" && r.ext?.orderId) { try { shared().crafting?.cancelBuy?.(r.ext.orderId); } catch {} }
     if (r.kind === "smelt" && r.ext?.ruleId) { try { shared().smelting?.cancelOrder?.(r.ext.ruleId); } catch {} }
     return true;
   }
@@ -414,7 +446,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     };
   }
 
-  return { tell, listen, clearCooldown, clearCooldownsFor, retry, allows, jobsOf, mode, acquire, busy, hold, pausedJob, request, supply, need, status, tick, cancel, view, routeFor, gatherable, smeltable, _slots: slots };
+  return { tell, listen, clearCooldown, clearCooldownsFor, retry, allows, jobsOf, mode, acquire, busy, hold, pausedJob, request, supply, need, status, tick, cancel, dropBuys, view, routeFor, gets, gatherable, smeltable, _slots: slots };
 }
 
 module.exports = { createController, ON_DEMAND };

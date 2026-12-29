@@ -17,7 +17,7 @@ const fakeCtx = {
   apiVersion: 1, name: 'storage',
   bot: { getBot: () => null, getState: () => ({ status: 'offline' }), resetSession() {}, events: null, goals: {} },
   navigation: { navigate: async () => {}, ready: async () => {} },
-  cancellation, db: null, log() {}, config: {},
+  cancellation, db: null, log() {}, config: {}, lib: { answers: require(path.join(corePath, 'src/shared/answers')) },
   tasks: { active: () => [], busy: () => false, blocker: () => null, automationPaused: () => false }
 };
 require('../../src/host/bridge').bind(fakeCtx);

@@ -34,7 +34,10 @@ Good to know
   if it is signed with @TITLE@'s own key.
 - The server has no Update button: install the newer .deb over the old one, then start it again.
 - Error reports to the website are off until you say yes on the Errors page.
-- This version has no VPN feature. The Docker version has it.
+- This version has no VPN feature, but bots can join through SOCKS5 proxies (Settings > Proxies).
+  Proxy passwords are saved like the other logins. Free public proxies are off until you turn them on:
+  whoever runs one can read what a bot sends on servers without Microsoft login, its password included.
+  The Docker version has VPNs instead.
 - If the bot can't tell which Minecraft version your server runs, put a line such as MC_VERSION=1.21.8 in the
   .env file described above and start @TITLE@ again.
 - The log is in ~/.local/share/@DATA@/logs.

@@ -86,6 +86,7 @@ module.exports = {
       if (on) {
         const why = store.missing(c); if (why) throw fail(400, why);
         if (c.botId === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't brew while it handles storage. Pick another bot.");
+        ctx.bots.mainStorageOnly?.(c.botId);
         if (!lib("open").canOpen?.("brewing_stand")) throw fail(409, "Auto brewing needs TorikBot core rc.48 or newer (it opens brewing stands). Upload the new core first.");
         const other = otherJob(c.botId); if (other) throw fail(409, /[.]$/.test(other) ? other : `That bot is busy with ${other}. Stop it first.`);
       }

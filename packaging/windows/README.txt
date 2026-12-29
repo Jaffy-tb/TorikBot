@@ -21,7 +21,9 @@ Good to know
   it asks first. The check sends nothing about you, and an update only counts if it is signed with TorikBot's
   own key.
 - Error reports to the TorikBot website are off until you say yes on the Errors page.
-- This version has no VPN feature.
+- This version has no VPN feature, but bots can join through SOCKS5 proxies (Settings > Proxies).
+  Proxy passwords are saved like the other logins. Free public proxies are off until you turn them on:
+  whoever runs one can read what a bot sends on servers without Microsoft login, its password included.
 - If the bot can't tell which Minecraft version your server runs, create a file named .env in
   %LOCALAPPDATA%\TorikBot with a line such as MC_VERSION=1.21.8 and start TorikBot again.
 - The log is in %LOCALAPPDATA%\TorikBot\logs.

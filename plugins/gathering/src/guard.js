@@ -67,6 +67,9 @@ function createGuard({ bot, id, cfg, terrain, foes, others, signal, progress, si
       health = hp;
       // Whoever holds the bot also looks after its safety.
       if (heldByOther(bot)) { anchor = water = null; guard.danger = null; signal("held", "Combat & safety has the bot"); return; }
+      // Its head in sand or gravel, or in anything else that hurts: that can't wait for whatever it is doing.
+      const shut = terrain.buriedIn();
+      if (shut.length && (shut.some(terrain.isLoose) || losses.some(l => now() - l.at < 1500))) { guard.danger = "buried"; signal("buried", `buried in ${shut[0].name}`); return; }
       let d = cfg.avoidDanger ? danger() : null;
       if (d && muted.get(d) > now()) d = null;
       guard.danger = d;

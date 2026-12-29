@@ -130,6 +130,7 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     const m = rulesFor(kind);
     m.maxDropDown = maxDrop ?? (kind === "home" ? 2 : 3);
     foes.refresh();
+    m.allowSprinting = !terrain.onTree();   // up there a run easily ends beyond the edge
     if (pf.movements !== m) pf.setMovements(m);
     used = true;
     pf.thinkTimeout = think;
@@ -139,7 +140,13 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     ms = Math.max(ms, think * 4);   // planning may share its time with other bots
     // The planner also calls it arrived when the place one block above the bot would do, so it
     // stops one block below a log it still can't reach. (Places on a route carry `toBreak`, that one doesn't.) Only half a block (a slab, snow) is fine.
-    if (typeof goal.isEnd === "function") { const isEnd = goal.isEnd; goal.isEnd = n => (!n.toBreak && n.y > bot.entity.position.y + 0.6 ? false : isEnd.call(goal, n)); }
+    // And a route found in several goes has its places moved to the middle of their blocks in between
+    // (7 becomes 7.5), which can put one within range that isn't. The bot then arrives, but never
+    // counts as arrived, and stands there until the time is up. So ask about whole blocks.
+    if (typeof goal.isEnd === "function") {
+      const isEnd = goal.isEnd;
+      goal.isEnd = n => (!n.toBreak && n.y > bot.entity.position.y + 0.6 ? false : isEnd.call(goal, Number.isInteger(n.x) && Number.isInteger(n.z) ? n : new Vec3(Math.floor(n.x), Math.floor(n.y), Math.floor(n.z))));
+    }
     try {
       going = goal;
       const walking = pf.goto(goal);

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-combat",
-  "version": "2.0.3",
+  "version": "2.1.1",
   "private": true,
   "description": "Combat & safety for every bot: Kill Aura, Player escape, totems, armor, fall protection, flight, hiding from traces, running away at home and getting gear back after a death.",
   "main": "index.js",

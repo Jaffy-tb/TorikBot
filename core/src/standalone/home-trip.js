@@ -42,6 +42,7 @@ function create({ db, goals, shared, config, chests = require("../shared/trade/c
   }
   async function run(id, bot, reason = "", { dump = null, travel = false } = {}) {
     if (!bot?.entity) throw new Error("the bot is not in the world");
+    if (bot.torikAlone?.()) throw new Error("this bot is on its own and doesn't use the chests");
     const put = (i, slot) => dump?.(i, slot) || !keeps(id, bot, i);
     if (!travel && !bot.inventory.items().some(i => put(i, i.slot))) return { stored: 0, left: 0, message: "Nothing to put away" };
     if (!spots().length) throw new Error("no chest to put items into is set. Pick one on the Your chests page");

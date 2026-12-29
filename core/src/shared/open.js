@@ -84,6 +84,22 @@ const empty = b => !!b && (Array.isArray(b.shapes) ? b.shapes.length === 0 : b.b
 const floor = b => !!b && !/lava|fire|magma|cactus|powder_snow|campfire/.test(b.name) && (Array.isArray(b.shapes) ? b.shapes.some(s => s[4] >= .5 && s[0] <= .5 && s[3] >= .5 && s[2] <= .5 && s[5] >= .5) : b.boundingBox === "block");
 const feetOk = b => empty(b) || (!!b && Array.isArray(b.shapes) && b.shapes.length > 0 && b.shapes.every(s => s[4] <= .2) && !/water|lava|fire|powder_snow/.test(b.name));
 // Spots to stand on (within 4 blocks) that see a face of the chest, nearest first.
+// A spot the bot's route rules tell it to keep out of: a keep-out zone (zones plugin, 60 a step),
+// outside a trading walk fence or below the storage floor (100 a step). The smaller costs some
+// jobs add (mobs nearby, farmland) only make a way dearer and don't count. Otherwise bots open
+// chests from the roof of the building they stand in: once up there, the roof spot is
+// the nearest one, the chest is in sight from there, and the floor spots have no way
+// back up to them, so they never come down.
+const AVOID = 50;
+function avoided(bot, p) {
+  const steps = bot.pathfinder && bot.pathfinder.movements && bot.pathfinder.movements.exclusionAreasStep;
+  if (!Array.isArray(steps) || !steps.length || !p) return false;
+  const b = bot.blockAt(p.floored ? p.floored() : p);
+  if (!b || !b.position) return false;
+  let cost = 0;
+  try { for (const f of steps) { const c = Number(f(b)); if (c > 0) cost += c; } } catch { return false; }
+  return cost >= AVOID;
+}
 function standingSpots(bot, blocks) {
   const seen = new Set(), out = [];
   for (const b of blocks) for (let dy = -3; dy <= 2; dy++) for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) {
@@ -95,16 +111,18 @@ function standingSpots(bot, blocks) {
 }
 // rc.104 (12-27): a standing spot is used only if the bot could walk back from it to where it
 // stands now. A bot walked to a spot on a ledge that it could only drop
-// onto, found no way back up, and its orders failed for hours. The way back is planned
+// onto, found no way back up, and its orders kept failing. The way back is planned
 // with the bot's own route rules but no long drops into water, for 1.5 s at most; only a definite
 // "no way" counts. A search that runs out of time counts as a way back, as before rc.104.
 const BACK_MS = 1500;
-async function wayBack(bot, spot, goals) {
+// `to` is where the bot belongs (home): the way back must lead there instead.
+async function wayBack(bot, spot, goals, to = null) {
   const pf = bot.pathfinder, me = bot.entity && bot.entity.position;
   if (!me || !pf || typeof pf.getPathFromTo !== "function" || !pf.movements || !goals || typeof goals.GoalNear !== "function") return true;
+  if (!to && avoided(bot, me)) return true;   // standing in a keep-out zone: no need to get back there
   let mv;
   try { mv = Object.assign(Object.create(Object.getPrototypeOf(pf.movements)), pf.movements); mv.infiniteLiquidDropdownDistance = false; } catch { return true; }
-  const goal = new goals.GoalNear(Math.floor(me.x), Math.floor(me.y), Math.floor(me.z), 2);
+  const t = to || me, goal = new goals.GoalNear(Math.floor(t.x), Math.floor(t.y), Math.floor(t.z), to ? 3 : 2);
   const route = bot.torikRoute, before = route ? route.search : undefined;   // path-budget's note of the bot's own search
   const t0 = Date.now();
   try {
@@ -126,6 +144,71 @@ async function wayBack(bot, spot, goals) {
 // planning search to any of the spots (the bot doesn't move), 3 s at most; a spot with no way
 // back is left out and the search runs again (3 rounds at most). Anything unclear: the old order.
 const PICK_MS = 3000;
+// Chest spots that need no keep-out zones. Bots could keep opening chests from a roof above them:
+// the chests were in sight from up there, and seen from the roof the floor spots had no way back up. A bot that
+// knows where it belongs (shared/home.js: a job's own home, Drop inventory's home spot or the
+// Drop-Off chest, within 320 blocks of the chest) now
+//  - only uses a spot it can walk back home from (with none like that, back to where it stands, as before),
+//  - goes first to the spot a bot coming from home would use (one planning search from home to all
+//    the spots, nobody moves; kept 30 minutes per chest, for every bot with that home),
+//  - walks there even with the chest in sight when it stands 2 or more blocks above or below it.
+const HOME_RANGE = 320, USUAL_MS = 30 * 60000, WAY_MS = 10 * 60000;
+const usualSpots = new Map(), homeWays = new Map();
+function homeFor(bot, pos) {
+  let h = null; try { h = require("./home").homeOf(bot); } catch {}
+  if (!h || ![h.x, h.y, h.z].every(Number.isFinite)) return null;
+  const v = new Vec3(Math.floor(h.x), Math.floor(h.y), Math.floor(h.z));
+  return v.distanceTo(pos) <= HOME_RANGE ? v : null;
+}
+const standable = (bot, p) => feetOk(bot.blockAt(p)) && empty(bot.blockAt(p.offset(0, 1, 0))) && floor(bot.blockAt(p.offset(0, -1, 0)));
+// A place to stand at home (a Drop-Off chest is a block, not a place), for the search to start from.
+function startNear(bot, h) {
+  for (let r = 0; r <= 3; r++) {
+    let best = null;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const p = h.offset(dx, dy, dz);
+      if (bot.blockAt(p) && standable(bot, p) && (!best || p.distanceTo(h) < best.distanceTo(h))) best = p;
+    }
+    if (best) return best;
+  }
+  return null;
+}
+async function usualSpot(bot, pos, blocks, goals, home, getSpots) {
+  const pf = bot.pathfinder;
+  if (!home || !pf || typeof pf.getPathFromTo !== "function" || !pf.movements || !goals || typeof goals.GoalCompositeAny !== "function" || typeof goals.GoalNear !== "function") return null;
+  const k = `${key(pos)}|${key(home)}`, c = usualSpots.get(k);
+  if (c && Date.now() < c.until && (!c.spot || (standable(bot, c.spot) && visibleHit(bot, c.spot.offset(.5, 0, .5), blocks)))) return c.spot;
+  const spots = getSpots(), start = spots.length ? startNear(bot, home) : null;
+  let pick = null;
+  if (start) {
+    let mv; try { mv = Object.assign(Object.create(Object.getPrototypeOf(pf.movements)), pf.movements); } catch { return null; }
+    const route = bot.torikRoute, before = route ? route.search : undefined, t0 = Date.now();
+    try {
+      const gen = pf.getPathFromTo(mv, start.offset(.5, 0, .5), new goals.GoalCompositeAny(spots.map(s => new goals.GoalNear(s.x, s.y, s.z, 0))), { timeout: PICK_MS, tickTimeout: 8, optimizePath: false });
+      for (let st = gen.next(); !st.done; st = gen.next()) {
+        const r = st.value && st.value.result, status = r && r.status;
+        if (status === "success") { const end = r.path && r.path[r.path.length - 1]; pick = end ? spots.find(s => s.x === Math.floor(end.x) && s.y === Math.floor(end.y) && s.z === Math.floor(end.z)) || null : null; break; }
+        if (status !== "partial" || Date.now() - t0 > PICK_MS + 500) break;
+        await wait(5);
+      }
+    } catch { pick = null; } finally { if (route) route.search = before; }
+  }
+  // Nothing found (home not loaded, no way from there): asked again in 5 minutes, not 30.
+  usualSpots.set(k, { spot: pick, until: Date.now() + (pick ? USUAL_MS : 5 * 60000) });
+  if (usualSpots.size > 500) usualSpots.delete(usualSpots.keys().next().value);
+  return pick;
+}
+const forgetUsual = (pos, home) => { if (home) usualSpots.delete(`${key(pos)}|${key(home)}`); };
+// wayBack home, kept 10 minutes per spot (the same few spots are used all day).
+async function wayHome(bot, spot, goals, home) {
+  const k = `${key(spot)}|${key(home)}`, c = homeWays.get(k);
+  if (c && Date.now() < c.until) return c.ok;
+  const ok = await wayBack(bot, spot, goals, home);
+  homeWays.set(k, { ok, until: Date.now() + WAY_MS });
+  if (homeWays.size > 2000) homeWays.delete(homeWays.keys().next().value);
+  return ok;
+}
 async function reachableFirst(bot, spots, goals, say = () => {}) {
   const pf = bot.pathfinder, me = bot.entity && bot.entity.position;
   if (!me || !pf || typeof pf.getPathFromTo !== "function" || !pf.movements || !goals || typeof goals.GoalCompositeAny !== "function" || typeof goals.GoalNear !== "function" || spots.length < 2) return spots;
@@ -202,7 +285,14 @@ async function stopMoving(bot) {
 
 // opts: { goals, walk(goal, description, ms), say(text, kind), log(level, text) }
 // Returns the open window. Throws an Error that says why it couldn't open.
+// A bot on its own (bot.torikAlone, set by a build's crew) keeps out of every chest that belongs to storage.
+let ours = { at: 0, set: new Set() };
+function isStorage(pos) {
+  if (Date.now() - ours.at > 10000) { let set = new Set(); try { set = new Set(require("../database/database").prepare("SELECT x,y,z FROM chests").all().map(key)); } catch {} ours = { at: Date.now(), set }; }
+  return ours.set.has(key(pos));
+}
 async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest at ${key(pos)}` } = {}) {
+  if (bot.torikAlone?.() && isStorage(pos) && !globalThis.TorikBotShared?.storages?.owns?.(bot, pos)) throw new Error("this bot is on its own and doesn't use storage chests");
   let blocks = halves(bot, pos);
   if (!blocks.length) {
     // Not loaded or not a chest: walk close first, then look again.
@@ -211,9 +301,27 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
     if (!blocks.length) { const b = bot.blockAt(pos); throw new Error(`there's no ${label.replace(/ at .*/, "")} at ${key(pos)} (${b ? `found ${b.name}` : "that spot isn't loaded"})`); }
   }
   let hit = visibleHit(bot, bot.entity.position, blocks), lastWalk = "";
+  // Standing inside a keep-out zone (a roof, say), with a spot outside it that sees the chest:
+  // walk there first instead of opening from where it stands.
+  let found = null, leaving = false;
+  if (walk && goals && bot.world?.raycast && avoided(bot, bot.entity.position)) {
+    found = standingSpots(bot, blocks);
+    if (found.some(s => !avoided(bot, s))) { leaving = true; hit = null; say(`standing inside a keep-out zone; walking to a spot outside it to open the ${label}`, "info"); }
+  }
   // Within reach but no clear ray: click anyway (the server doesn't check line of sight).
   const tryReach = () => { const r = reachHit(bot, bot.entity.position, blocks); if (r) say(`no clear line of sight to the ${label}${blocker(bot, bot.entity.position, blocks) ? ` (${blocker(bot, bot.entity.position, blocks)} is in the way)` : ""}; it's within reach, so clicking its ${faceName(r.direction)} face anyway`, "info"); return r; };
-  if (!hit && bot.world?.raycast) hit = tryReach();
+  // In sight from here, but the spot it uses coming from home is 2 or more blocks lower or
+  // higher (on a roof, the floor spot 3 below): walk there first.
+  let homeAt = null, prefer = null;
+  const outside = () => { const all = found || (found = standingSpots(bot, blocks)), out = all.filter(s => !avoided(bot, s)); return out.length ? out : all; };
+  if (hit && !leaving && walk && goals && bot.world?.raycast && (homeAt = homeFor(bot, pos))) {
+    const u = await usualSpot(bot, pos, blocks, goals, homeAt, outside), me = bot.entity.position;
+    if (u && me.distanceTo(u.offset(.5, 0, .5)) > 1.5 && Math.abs(Math.floor(me.y) - u.y) >= 2) {
+      leaving = true; hit = null; prefer = u;
+      say(`standing ${Math.floor(me.y) > u.y ? "above" : "below"} the spot it opens the ${label} from when it comes from home; walking there first`, "info");
+    }
+  }
+  if (!hit && bot.world?.raycast && !leaving) hit = tryReach();
   // Walk somewhere close. When the pathfinder gives up without moving the bot (seen:
   // "no path" even to open floor 2 blocks away), walk there in a straight line instead.
   const walkTo = async (goal, what, target) => {
@@ -230,18 +338,42 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
   };
   if (!hit && bot.world?.raycast) {
     // Spots that see an open face (chests in a wall often have one open side), nearest first.
-    let spots = standingSpots(bot, blocks);
-    if (walk && goals && spots.length > 1 && bot.entity.position.distanceTo(pos.offset(.5, .5, .5)) > 6) spots = await reachableFirst(bot, spots, goals, say);
-    spots = spots.slice(0, 4);
+    let spots = found || standingSpots(bot, blocks), zoned = [];
+    // Spots inside keep-out zones only after every other spot (none of them if 4 others).
+    if (spots.some(s => !avoided(bot, s))) { zoned = spots.filter(s => avoided(bot, s)); if (zoned.length) spots = spots.filter(s => !zoned.includes(s)); }
+    if (walk && goals && spots.length > 1 && (leaving || bot.entity.position.distanceTo(pos.offset(.5, .5, .5)) > 6)) spots = await reachableFirst(bot, spots, goals, say);
+    // The spot it uses coming from home goes first.
+    if (walk && goals && (homeAt = homeAt || homeFor(bot, pos))) {
+      const u = prefer || await usualSpot(bot, pos, blocks, goals, homeAt, () => spots.length ? spots : outside());
+      const mine = u && spots.find(s => same(s, u));
+      if (mine) { prefer = mine; spots = [mine, ...spots.filter(s => s !== mine)]; }
+    }
+    spots = [...spots, ...zoned].slice(0, 4);
     let traps = 0;
+    const homeless = [];
     for (const s of spots) {
       if (hit || !goals) break;
       // rc.104: never a spot it couldn't walk back from (wayBack).
-      if (walk && bot.entity.position.distanceTo(s.offset(.5, 0, .5)) > 1.5 && !(await wayBack(bot, s, goals))) {
+      if (walk && homeAt && bot.entity.position.distanceTo(s.offset(.5, 0, .5)) > 1.5 && !(await wayHome(bot, s, goals, homeAt))) {
+        homeless.push(s); say(`not using the spot at ${key(s)} to open the ${label} yet: no way to walk home from it`, "info"); continue;
+      }
+      if (walk && !homeAt && bot.entity.position.distanceTo(s.offset(.5, 0, .5)) > 1.5 && !(await wayBack(bot, s, goals))) {
         traps++; say(`not using the spot at ${key(s)} to open the ${label}: no way to walk back from it`, "info"); continue;
       }
       hit = await walkTo(walk ? new goals.GoalNear(s.x, s.y, s.z, 0) : null, `a spot that can see the ${label}`, s.offset(.5, 0, .5));
+      if (!hit && prefer && same(s, prefer)) forgetUsual(pos, homeAt);
     }
+    // No spot leads home (a work area reached some other way, such as a teleport): as
+    // before, a spot it can walk back to where it stands from.
+    if (!hit && homeless.length && homeless.length === spots.length) {
+      for (const s of homeless) {
+        if (hit) break;
+        if (walk && bot.entity.position.distanceTo(s.offset(.5, 0, .5)) > 1.5 && !(await wayBack(bot, s, goals))) {
+          traps++; say(`not using the spot at ${key(s)} to open the ${label}: no way to walk back from it`, "info"); continue;
+        }
+        hit = await walkTo(walk ? new goals.GoalNear(s.x, s.y, s.z, 0) : null, `a spot that can see the ${label}`, s.offset(.5, 0, .5));
+      }
+    } else if (!hit) traps += homeless.length;
     // Then straight up to it (a glass wall in front: click through it from within reach). Not
     // when spots that see it had no way back: walking "near" it would end on the same spots.
     for (const r of [2, 3]) {
@@ -296,4 +428,4 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
   } finally { c?.removeListener?.("open_window", onOpen); c?.removeListener?.("window_items", onItems); }
 }
 function faceName(d) { return d.y > 0 ? "top" : d.y < 0 ? "bottom" : d.x > 0 ? "east" : d.x < 0 ? "west" : d.z > 0 ? "south" : "north"; }
-module.exports = { reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead };
+module.exports = { reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead, avoided, usualSpot, _forget: () => { usualSpots.clear(); homeWays.clear(); } };

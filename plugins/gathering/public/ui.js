@@ -30,6 +30,7 @@
     { name: "healthyAt", kind: "number", label: "Healthy enough to continue from (of 20)" },
     { name: "regainSeconds", kind: "number", label: "Time to recover before going home (seconds)" },
     { kind: "autoeat" },
+    { kind: "safety" },
     { name: "eatAt", kind: "number", label: "Eat at this food level or below", own: true },
     { name: "foodChests", kind: "points", area: true, label: "Food chests, one x y z per line", own: true },
     { name: "foodToCarry", kind: "number", label: "Food to carry", own: true },
@@ -43,9 +44,11 @@
     { name: "healSeconds", kind: "number", label: "Longest wait at home to heal (seconds)" },
     { name: "afterHome", kind: "choice", label: "After a trip home", options: { start: "Go to the work place again", last: "Back to where it worked last" } },
     { name: "keepItems", kind: "list", area: true, label: "Also keep these items" },
-    { name: "junkItems", kind: "list", area: true, label: "Junk: thrown away at the mine, never taken home (* stands for any text; what the bot is told to gather is never junk)" },
+    { name: "onlyWanted", kind: "tick", label: "Bring home only what the job or a request asks for (everything else is thrown away at the mine)" },
+    { name: "junkItems", kind: "list", area: true, label: "If that is off: junk, thrown away at the mine, never taken home (* stands for any text; what the bot is told to gather is never junk)" },
     { name: "whenFull", kind: "choice", label: "When the inventory is full", options: { home: "Take it home", keep: "Mine on" } },
-    { name: "dropUnwanted", kind: "choice", label: "Throw junk away", options: { off: "Never", full: "When nearly full", always: "Right away" } }
+    { name: "homeAfter", kind: "number", label: "Go home after this many items (0 = when the inventory is full)" },
+    { name: "dropUnwanted", kind: "choice", label: "Throw junk away", options: { off: "Never (only counts when it may take other things home)", full: "When nearly full", always: "Right away" } }
   ];
   const settings = FORM.filter(r => r.name);
   const WIDE = "grid-column:1/-1";
@@ -57,6 +60,7 @@
     if (Array.isArray(row)) return `<h3 style="${WIDE};margin:10px 0 0">${esc(row[0])}</h3>`;
     if (row.kind === "resolved") return `<div data-part="resolved" class="muted" style="${WIDE}"></div>`;
     if (row.kind === "autoeat") return `<p data-part="autoeat" class="muted" style="${WIDE};margin:0" hidden>Eating and food for the road are handled by <a href="/autoeat">Auto eat</a>.</p>`;
+    if (row.kind === "safety") return `<div data-part="safety" class="muted" style="${WIDE}" hidden></div>`;
     if (row.kind === "tick") return `<label class="inline" style="${WIDE}" data-row="${row.name}"><input type="checkbox" name="${row.name}"> ${esc(row.label)}</label>`;
     const input = row.kind === "choice" ? `<select name="${row.name}">${Object.entries(row.options).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("")}</select>`
       : row.area ? `<textarea name="${row.name}" rows="3" placeholder="${esc(row.hint)}"></textarea>`
@@ -113,6 +117,9 @@
       if (shown !== b.id) { shown = b.id; edited = false; }
       part("name").textContent = b.name; part("status").textContent = b.status;
       part("state").textContent = describe(b); part("facts").textContent = facts(b);
+      const notes = (b.safety || []).map(n => `<p style="margin:0 0 4px">${esc(n)}</p>`).join("");
+      part("safety").hidden = !notes;
+      if (part("safety").dataset.notes !== notes) { part("safety").dataset.notes = notes; part("safety").innerHTML = `${notes}<a href="/combat">Combat &amp; safety</a>`; }
       const on = b.running;
       root.querySelector('[data-do="start"]').hidden = on; root.querySelector('[data-do="start"]').disabled = b.storageBot;
       root.querySelector('[data-do="home"]').hidden = root.querySelector('[data-do="stop"]').hidden = !on;

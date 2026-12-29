@@ -7,7 +7,7 @@ const { matches, isSecondHalf, itemsOf } = require("./blueprint");
 
 const PHASE = { clear: 0, frame: 1, parts: 2, fittings: 3, fluid: 4, soil: 5, plant: 6, tidy: 7, close: 8, last: 9 };
 const NAMES = ["clearing the space", "walls, floors and roofs", "furniture and machines", "lights and small parts", "water", "farmland", "planting", "taking helper blocks away", "closing it off", "the way in"];
-const FILLER = ["cobblestone", "cobbled_deepslate", "dirt", "netherrack", "stone", "deepslate", "tuff", "andesite", "diorite", "granite", "blackstone"];
+const FILLER = ["cobblestone", "cobbled_deepslate", "dirt", "netherrack", "stone", "deepslate", "tuff", "andesite", "diorite", "granite", "blackstone", "end_stone"];
 const TODO = 2, DONE = 1, STUCK = 3;
 const k3 = (x, y, z) => `${x},${y},${z}`;
 
@@ -33,7 +33,8 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
   const cells = []; for (let i = 0; i < n; i++) if (bp.cells[i] && !skip[bp.cells[i]]) cells.push(i);
   const planned = i => { const l = bp.late.get(i); return l !== undefined && bp.cells[i] !== 1 ? l : phases[bp.cells[i]]; };
   // Rock where a chest, a torch or a plant goes is dug out with the rest of the space, not only when that comes up.
-  const rock = new Set(), phase = i => rock.has(i) ? PHASE.clear : planned(i);
+  const rock = new Set(), bare = new Set(), phase = i => rock.has(i) ? PHASE.clear : bare.has(i) ? PHASE.frame : planned(i);
+  // bare: a field without its soil. The dirt goes in with the floor, so there is something to stand on, and gets tilled later.
   const group = i => bp.group ? bp.group[i] : 0;
   const pos = i => { const p = bp.xyz(i); return [p.x + origin.x, p.y + origin.y, p.z + origin.z]; };
   const cellAt = (x, y, z) => bp.inside(x - origin.x, y - origin.y, z - origin.z) ? bp.at(x - origin.x, y - origin.y, z - origin.z) : -1;
@@ -56,6 +57,11 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
     if (is === rock.has(i)) return;
     const open = setOf(i).delete(i); if (is) rock.add(i); else rock.delete(i); if (open) bucket(i).add(i); version++;
   }
+  function soilFirst(i, d) {
+    if (!/^(farmland|dirt_path)$/.test(want[bp.cells[i]].name)) return;
+    const is = !/^(dirt|grass_block|coarse_dirt|dirt_path|farmland)$/.test(d.name); if (is === bare.has(i)) return;
+    const open = setOf(i).delete(i); if (is) bare.add(i); else bare.delete(i); if (open) bucket(i).add(i); version++;
+  }
   // Underground: a corner with solid blocks on every side is never seen and nothing can appear in it, so the rock there stays.
   const whole = d => !!d && !d.fluid && !GRAVITY.test(d.name) && d.boxes.length === 1 && d.boxes[0].join() === "0,0,0,1,1,1", hidden = new Set();
   // A slab with something solid on top of it counts as solid too: the gap of half a block is too low for anything.
@@ -70,14 +76,18 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
     let s = matches(d, w) ? DONE : TODO;
     if (s === TODO && (w.name === "air" || w.props.flow) && temp.has(k3(...p))) s = DONE;                                       // a helper block: taken away at the end
     if (s === TODO && at && d.name === w.name && d.props.type === "single" && d.props.facing === w.props.facing) { const o = partnerOf(w, p); if (o && at(...o)?.name !== w.name) s = DONE; }  // half a double chest, waiting for the other half
+    if (s === TODO && w.name === "air" && d.name === "lectern") s = DONE;         // put in front of a librarian since
     if (s === TODO && w.name === "air" && !clear) s = DONE;                       // asked to leave the ground alone
     if (s === TODO && d.natural && phases[bp.cells[i]] === PHASE.frame && w.name !== "air" && whole(d) && at && buried(p, at)) { s = DONE; hidden.add(i); }
     if (s === TODO && hidden.has(i) && d.natural) s = DONE;
+    if (s === TODO && w.props.type === "bottom" && at && covered(i, at)) fine.add(i);           // also after a restart, when nobody remembers who doubled it
     if (s === TODO && fine.has(i) && d.name === w.name && d.props.type === "double") s = DONE;
     if (s === TODO && raised.has(i)) { if (d.name === w.name && d.props.type === "double") s = DONE; else raised.delete(i); }   // doubled to climb from, made single again near the end
+    if (opened.has(i)) { if (s === DONE) opened.delete(i); else if (d.air || temp.has(k3(...p))) s = DONE; else opened.delete(i); }   // a way in through a wall: closed again near the end
     if (s === TODO && had === STUCK) s = STUCK;
     if (s === DONE) { fails.delete(i); foreign.delete(i); notes.delete(i); }
     if (!had) seen++;
+    soilFirst(i, d);
     if (s === TODO) dugFirst(i, d); else rock.has(i) && dugFirst(i, { natural: false });
     if (s !== had) mark(i, s);
     return s;
@@ -89,8 +99,19 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
   }
   // Slabs doubled to climb from. They wait until the rest is up, so that nobody is held up by them.
   // Under something that stands on it nobody can get at the slab any more, and nothing can appear there.
-  const raised = new Set(), fine = new Set(), raise = (x, y, z) => { const i = cellAt(x, y, z); const up = wantAt(x, y + 1, z); if (i < 0) return; if (up && f.of(up.name, up.props)?.boxes.length) fine.add(i); else raised.add(i); };
-  const lower = which => { let any = false; for (const i of [...raised]) if (which(i)) { raised.delete(i); if (status[i] === DONE) { mark(i, TODO); any = true; } } return any; };
+  const above = i => { const [x, y, z] = pos(i), up = wantAt(x, y + 1, z); return up && f.of(up.name, up.props)?.boxes.length ? up : null; };
+  const covered = (i, at) => { const up = above(i), [x, y, z] = pos(i), d = up && at(x, y + 1, z); return !!d && matches(d, up); };
+  // climbing: slabs a bot is doubling right now. As long as there is one the build isn't finished, or its slab would stay a whole block.
+  // A wall somebody opened to get to work inside stays open until the rest is done, five minutes at most: something may need it to hang on. Closed at once it would only be opened again.
+  const opened = new Map(), openUp = (x, y, z) => { const i = cellAt(x, y, z); if (i < 0 || !bp.cells[i] || want[bp.cells[i]].name === "air") return; opened.set(i, now() + 5 * 60000); if (status[i] === TODO) mark(i, DONE); version++; };
+  const raised = new Set(), fine = new Set(), climbing = new Map();
+  function raise(x, y, z) {   // -> call it once the slab is double, or surely won't be any more
+    const i = cellAt(x, y, z); if (i < 0) return () => {};
+    (above(i) ? fine : raised).add(i); climbing.set(i, (climbing.get(i) || 0) + 1); version++; let over = false;
+    return () => { if (over) return; over = true; const n = climbing.get(i) - 1; if (n) climbing.set(i, n); else climbing.delete(i); version++; };
+  }
+  const lower = which => { let any = false; for (const i of [...raised]) if (!climbing.has(i) && which(i)) { raised.delete(i); if (status[i] === DONE) { mark(i, TODO); any = true; } }
+    for (const i of [...opened.keys()]) if (which(i)) { opened.delete(i); if (status[i] === DONE) { mark(i, TODO); any = true; } } return any; };
   const addTemp = (x, y, z) => { ours.add(k3(x, y, z)); if (temp.has(k3(x, y, z))) return; temp.add(k3(x, y, z)); version++; const c = cellAt(x, y, z), w = c >= 0 && bp.cells[c] ? want[bp.cells[c]] : null; if (w && (w.name === "air" || w.props.flow) && status[c] === TODO) mark(c, DONE); onTemps([...temp].map(t => t.split(",").map(Number))); };
   function dropTemp(x, y, z) { if (temp.delete(k3(x, y, z))) { version++; onTemps([...temp].map(t => t.split(",").map(Number))); } }
 
@@ -102,19 +123,33 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
   function frontier() {
     const t = now(); if (cache.version === version && t < cache.until) return cache.list;
     let until = Infinity; for (const [i, u] of later) if (u <= t || (status[i] !== TODO && status[i] !== 0)) later.delete(i); else until = Math.min(until, u);
-    scan(true); if (raised.size && !cache.open && !temp.size && lower(() => true)) scan(true);
+    for (const [i, u] of [...opened]) if (u > t) until = Math.min(until, u); else { opened.delete(i); if (status[i] === DONE) mark(i, TODO); }
+    scan(true); if ((raised.size || opened.size) && !cache.open && !temp.size && lower(() => true)) scan(true);
     if (cache.list.length || cache.tidy.length || !later.size) { cache.until = until; return cache.list; }
     later.clear(); scan(false); return cache.list;
   }
   function scan(skipLater) {
-    front.clear(); const out = [], tempIn = helpers(), held = new Set(), best = todo.map((list, g) => { for (const b of list) { if (!b.set.size) continue; if (skipLater && later.size && b.phase < PHASE.tidy && [...b.set].every(i => later.has(i))) { held.add(g); continue; } return b; } return null; });
+    front.clear(); const out = [], tempIn = helpers(), held = new Set(), short = new Set(), best = todo.map((list, g) => {
+      for (const b of list) {
+        if (!b.set.size) continue;
+        // What nobody can get holds up its own room's last steps, but not the rest of the room or the base.
+        if (absent.size && b.phase < PHASE.tidy && [...b.set].every(i => lacking(i) || (skipLater && later.has(i)))) { if ([...b.set].some(lacking)) short.add(g); else held.add(g); continue; }
+        if (skipLater && later.size && b.phase < PHASE.tidy && [...b.set].every(i => later.has(i))) { held.add(g); continue; }
+        if (b.phase >= PHASE.close && short.has(g)) return null;
+        return b;
+      }
+      return null;
+    });
+    waiting = short;
     const open = best.some(b => b && b.phase < PHASE.last); let tidy = []; const near = new Set();
-    for (let g = 0; g < groups; g++) {
+    let trunk = 0;   // the main tunnel doesn't count: it is one long line, with room for a few bots only
+    for (const g of turn()) {
       const b = best[g]; if (!b) continue;
+      if (rank && g && out.length - trunk >= enough) break;   // enough to do in the rooms that come first
       // Helper blocks inside a part go before it is closed; everything goes before the way in is shut.
       if (b.phase >= PHASE.close && held.has(g)) continue;
       if (b.phase === PHASE.close) { const inside = tempIn.filter(t => sealedAt(t)); if (inside.length) { tidy = tidy.concat(inside); continue; } if (lower(i => sealedAt(pos(i)))) return scan(skipLater); }
-      if (b.phase === PHASE.last && (open || held.size || tempIn.length)) continue;
+      if (b.phase === PHASE.last && (open || held.size || short.size || tempIn.length)) continue;
       let n = 0;   // two layers above the lowest, and more when only a few blocks are left in those, so that one block nobody gets to quickly doesn't hold up everybody
       for (const x of todo[g]) {
         if (x.phase !== b.phase || x.y < b.y || x.y > b.y + 6 || (x.y > b.y + 2 && n >= 40)) continue;
@@ -123,12 +158,33 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
         for (const i of x.set) {
           // A helper block right beside something small, or beside a cell nobody could get to, may be what is in the way.
           if (tempIn.length && (b.phase >= PHASE.fluid || later.has(i))) { const [a, c, e] = pos(i); for (const t of tempIn) if (Math.abs(t[0] - a) + Math.abs(t[1] - c) + Math.abs(t[2] - e) === 1) near.add(t); }
+          // What covers a hopper or a chest waits for it: with a helper block still in its place nobody would get to it any more.
+          const u = i - bp.at(0, 1, 0); if (u >= 0 && status[u] === TODO && planned(u) === b.phase && f.of(want[bp.cells[u]]?.name, want[bp.cells[u]]?.props)?.interactive) continue;
+          if (absent.size && lacking(i)) continue;
           if (!(skipLater && later.has(i))) { out.push(i); if (late) front.set(i, late); }
         }
       }
+      if (!g) trunk = out.length;
     }
     if (!open && !held.size && tempIn.length) tidy = tempIn; else if (near.size && (!out.length || out.every(i => phase(i) >= PHASE.fluid))) tidy = [...new Set([...tidy, ...near])];
+    // Scaffolding inside a finished room goes at once, so the room can be used.
+    if (rank && open && tempIn.length) { const ready = roomsOf().filter(r => !left(r.g)); if (ready.length) tidy = [...new Set([...tidy, ...tempIn.filter(t => ready.some(r => within(r.box, t)))])]; }
     cache = { version, open: open || held.size > 0, list: out, tidy, phases: best.map(b => b ? b.phase : 99), until: Infinity };
+  }
+  // ---- Rooms: which come first, what nobody can get, and which are done
+  let rank = null, absent = new Set(), waiting = new Set(); let enough = 64;
+  const turn = () => rank ? [0, ...rank, ...Array.from({ length: groups }, (_, g) => g).filter(g => g && !rank.includes(g))] : Array.from({ length: groups }, (_, g) => g);
+  const lacking = i => { const w = want[bp.cells[i]]; return w.name !== "air" && itemsOf(w, registry).some(([n]) => absent.has(n)); };
+  const setOrder = (l, bots = 4) => { enough = Math.max(48, bots * 16); if (JSON.stringify(l) !== JSON.stringify(rank)) { rank = l; version++; } };
+  const setAbsent = l => { const n = new Set(l); if (n.size !== absent.size || [...n].some(x => !absent.has(x))) { absent = n; version++; } };
+  const left = g => todo[g].reduce((n, b) => n + b.set.size, 0), within = (b, [x, y, z]) => x >= b.x1 && x <= b.x2 && y >= b.y1 && y <= b.y2 && z >= b.z1 && z <= b.z2;
+  let boxes = null;
+  const roomsOf = () => boxes ||= (bp.areas || []).map((a, k) => ({ g: k + 1, name: a.name, type: a.kind, box: { x1: a.box.x1 + origin.x, x2: a.box.x2 + origin.x, y1: a.box.y1 + origin.y, y2: a.box.y2 + origin.y, z1: a.box.z1 + origin.z, z2: a.box.z2 + origin.z } })).filter(r => r.g < groups);
+  // Every room with what is left of it. done: all of it stands and no scaffolding is left inside.
+  function rooms() {
+    const l = roomsOf().map(r => ({ ...r, left: new Map(), blocks: 0, done: surveyed && !left(r.g) && ![...temp].some(t => within(r.box, t.split(",").map(Number))), waiting: waiting.has(r.g) })), of = new Map(l.map(r => [r.g, r]));
+    for (const i of cells) { const r = of.get(group(i)), w = want[bp.cells[i]]; if (!r || w.name === "air") continue; r.blocks++; if (status[i] === TODO || status[i] === 0) for (const [n, c] of itemsOf(w, registry)) r.left.set(n, (r.left.get(n) || 0) + c); }
+    return l;
   }
   const helpers = () => [...temp].map(t => t.split(",").map(Number));
   const sealedAt = ([x, y, z], m = 0) => bp.sealed.some(b => { const a = x - origin.x, c = y - origin.y, e = z - origin.z; return a >= b.x1 - m && a <= b.x2 + m && c >= b.y1 - m && c <= b.y2 + m && e >= b.z1 - m && e <= b.z2 + m; });
@@ -164,9 +220,9 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
   let asked = { at: 0, version: -1, list: [] };
   function needs() {
     if (asked.version === version || now() - asked.at < 2000) return asked.list;
-    const sum = new Map();
-    for (const i of cells) if (status[i] === TODO || status[i] === 0) { const p = planned(i), w = want[bp.cells[i]]; if (w.name === "air") continue; for (const [item, c] of itemsOf(w, registry)) { const k = `${p}:${item}`, e = sum.get(k); if (e) e.count += c; else sum.set(k, { item, count: c, phase: p, group: group(i) }); } }
-    asked = { at: now(), version, list: [...sum.values()].sort((a, b) => a.phase - b.phase || b.count - a.count) }; return asked.list;
+    const sum = new Map(), seat = new Map(rank ? rank.map((g, k) => [g, k + 1]) : []);   // what the room that comes first needs is fetched first
+    for (const i of cells) if (status[i] === TODO || status[i] === 0) { const p = planned(i), w = want[bp.cells[i]]; if (w.name === "air") continue; for (const [item, c] of itemsOf(w, registry)) { const g = group(i), r = seat.get(g) ?? 0, k = `${r}:${p}:${item}`, e = sum.get(k); if (e) e.count += c; else sum.set(k, { item, count: c, phase: p, group: g, turn: r }); } }
+    asked = { at: now(), version, list: [...sum.values()].sort((a, b) => a.turn - b.turn || a.phase - b.phase || b.count - a.count) }; return asked.list;
   }
   function progress() {
     let done = 0, stuck = 0, total = 0, left = 0;
@@ -175,8 +231,8 @@ function createProject({ id, name, bp, origin, clear = true, crops = true, temps
       problems: Object.entries([...notes.values()].reduce((o, x) => { o[x] = (o[x] || 0) + 1; return o; }, {})).map(([why, count]) => ({ why, count })).sort((a, b) => b.count - a.count).slice(0, 8) };
   }
   const phaseName = () => { frontier(); const p = Math.min(99, ...cache.phases); return p === 99 ? (temp.size ? NAMES[7] : "finished") : NAMES[p]; };
-  const finished = () => surveyed && !frontier().length && !tidy().length && !pending;
-  return { id, name, bp, origin, raise, fine, hidden, leaveRock, sealedAt, facts: f, registry, status, cells, clear, look, survey, frontier, tidy, claimed, defer, ahead, claim, release, failed, resting, blocked, guarded, cropAt, retry, needs, progress, phaseName, finished, viewOf, pos, cellAt, wantAt, want: i => want[bp.cells[i]], phase, group,
+  const finished = () => surveyed && !frontier().length && !waiting.size && !tidy().length && !pending && !climbing.size;
+  return { id, name, bp, origin, raise, openUp, fine, hidden, leaveRock, sealedAt, facts: f, registry, status, cells, clear, look, survey, frontier, tidy, claimed, defer, ahead, claim, release, failed, resting, blocked, guarded, cropAt, retry, needs, rooms, setOrder, setAbsent, waits: () => waiting.size > 0, progress, phaseName, finished, viewOf, pos, cellAt, wantAt, want: i => want[bp.cells[i]], phase, group,
     ours: { add: (x, y, z) => ours.add(k3(x, y, z)), has: (x, y, z) => ours.has(k3(x, y, z)) || temp.has(k3(x, y, z)) }, addTemp, dropTemp, isTemp: (x, y, z) => temp.has(k3(x, y, z)), tempCount: () => temp.size, tempList: () => helpers(), sealedAt, seen: () => surveyed, left: () => pending,
     box: { x1: origin.x, y1: origin.y, z1: origin.z, x2: origin.x + bp.sx - 1, y2: origin.y + bp.sy - 1, z2: origin.z + bp.sz - 1 } };
 }

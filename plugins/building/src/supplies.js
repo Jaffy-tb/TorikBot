@@ -7,10 +7,12 @@ const RAW = { cobblestone: 1, cobbled_deepslate: 1, dirt: 1, sand: 1, gravel: 1,
 const BOOKS = { bookshelf: 3, lectern: 3, enchanting_table: 1 };
 // Built things drop themselves, but mining those means breaking somebody's building.
 const BUILT = /(_planks|_wool|_bricks?|_concrete|_terracotta|_glass|_carpet|_slab|_stairs|_wall|_fence|_door)$|^(glass|bookshelf|crafting_table|furnace|chest|redstone_wire|torch)$/;
-function createSupplies({ registry, shared = () => globalThis.TorikBotShared || {}, log = () => {}, now = Date.now, useBooks = () => true }) {
+function createSupplies({ registry, shared = () => globalThis.TorikBotShared || {}, log = () => {}, now = Date.now, useBooks = () => true, reach = () => true }) {
   const orders = new Map(), missed = new Map(), out = new Map();   // out: item -> { bots that are getting it: how many }
   let last = { at: 0, text: "" };
-  const stock = (n, anyKind = false) => { if (!anyKind && (missed.get(n) || 0) > now()) return 0; try { const s = shared().storage; return s?.stock ? s.stock(n, { plain: !anyKind }) || 0 : s?.totals?.(n) || 0; } catch { return 0; } };
+  const inStorage = (n, anyKind = false) => { if (!anyKind && (missed.get(n) || 0) > now()) return 0; try { const s = shared().storage; return s?.stock ? s.stock(n, { plain: !anyKind }) || 0 : s?.totals?.(n) || 0; } catch { return 0; } };
+  // What no bot of the build can get to doesn't count.
+  const stock = (n, anyKind = false) => reach() ? inStorage(n, anyKind) : 0;
   const miss = n => missed.set(n, now() + 3 * 60000);
   // What the build needs beyond what bots carry and storage has: [{ item, count, need, stock }]
   function missing(project, team) {
@@ -25,13 +27,13 @@ function createSupplies({ registry, shared = () => globalThis.TorikBotShared || 
     for (const m of lack) {
       const had = orders.get(m.item);
       if (had?.kind !== "self" && had && open(had)) { under.push(m); m.how = statusOf(had)?.message || "ordered"; continue; }
-      if (had?.kind === "self" && (getting(m.item) || coming(had))) { under.push(m); m.how = getting(m.item) ? "builders are getting it" : "being sorted into storage"; continue; }
+      if (had?.kind === "self" && (getting(m.item) || coming(had))) { under.push(m); m.self = !coming(had); m.how = getting(m.item) ? "builders are getting it" : "being sorted into storage"; continue; }
       if (BOOKS[m.item] && !useBooks()) { stuck.push(m); m.how = "making it uses up books. Allow that under Materials, or put it in storage"; continue; }
-      if (had && now() < had.retry) { (had.ok ? under : stuck).push(m); m.how = had.why; continue; }
+      if (had && now() < had.retry) { (had.ok ? under : stuck).push(m); m.self = had.kind === "self"; m.how = had.why; continue; }
       let ok = false, why = "nothing here can make or gather it";
       const n = Math.min(m.count, 2304);
       if (S.crafting?.request && !RAW[m.item]) try { const o = S.crafting.request(m.item, n, { requester: "building" }); if (o?.id) { orders.set(m.item, { kind: "craft", id: o.id, ok: true, retry: now() + 120000, why: "being crafted" }); ok = true; } } catch (e) { why = e.message; }
-      if (!ok && raw(m.item)) { orders.set(m.item, { kind: "self", ok: true, retry: now() + 20000, why: "a builder will get it", got: [] }); ok = true; }
+      if (!ok && raw(m.item)) { orders.set(m.item, { kind: "self", ok: true, retry: now() + 20000, why: "a builder will get it", got: [] }); ok = m.self = true; }
       if (!ok && !BOOKS[m.item] && S.controller?.supply) try { const r = S.controller.supply({ from: "building", ref: `building:${project.id}:${m.item}`, items: [[m.item, n]] }); if (r.requests?.[0]) { orders.set(m.item, { kind: "controller", id: r.requests[0].id, ok: true, retry: now() + 120000, why: "being gathered" }); ok = true; } else if (r.refused?.[0]) why = r.refused[0].reason; } catch (e) { why = e.message; }
       if (!ok) orders.set(m.item, { kind: "none", ok: false, retry: now() + 180000, why });
       m.how = orders.get(m.item).why; (ok ? under : stuck).push(m);
@@ -58,7 +60,7 @@ function createSupplies({ registry, shared = () => globalThis.TorikBotShared || 
   }
   const done = (job, r) => {
     out.get(job.item)?.delete(job.id); missed.delete(job.item); last.at = 0; const o = orders.get(job.item); if (!o || o.kind !== "self") return;
-    if (r?.got > 0) (o.got ||= []).push({ n: r.got, until: now() + 5 * 60000 }); else if (!getting(job.item)) Object.assign(o, { kind: "none", ok: false, retry: now() + 10 * 60000, why: r?.message || "gathering it didn't work" });
+    if (r?.got > 0) { if (!r.kept) (o.got ||= []).push({ n: r.got, until: now() + 5 * 60000 }); } else if (!getting(job.item)) Object.assign(o, { kind: "none", ok: false, retry: now() + 10 * 60000, why: r?.message || "gathering it didn't work" });
   };
   // Before the first bot starts: what comes out of storage, what gets crafted and from what, what is mined
   // or smelted for it, and what only the user can bring.
@@ -75,6 +77,6 @@ function createSupplies({ registry, shared = () => globalThis.TorikBotShared || 
     if (p) { for (const [n, c] of Object.entries(p.take)) add(res.from, n, c); for (const [n, c] of Object.entries(p.missing)) if (!make.some(m => m.item === n)) route(n, c); } else res.plan = !plan.length;
     for (const k of ["stock", "craft", "from", "get", "you"]) res[k].sort((a, b) => b.count - a.count); return res;
   }
-  return { last: () => last.at ? { text: last.text, stuck: (last.stuck || []).map(x => ({ item: x.item, count: x.count, why: x.how })), coming: (last.under || []).map(x => ({ item: x.item, count: x.count, why: x.how })) } : null, stock, miss, missing, order, jobFor, done, preview };
+  return { last: () => last.at ? { text: last.text, stuck: (last.stuck || []).map(x => ({ item: x.item, count: x.count, why: x.how })), coming: (last.under || []).map(x => ({ item: x.item, count: x.count, why: x.how })) } : null, stock, inStorage, miss, missing, order, jobFor, done, preview };
 }
 module.exports = { createSupplies };

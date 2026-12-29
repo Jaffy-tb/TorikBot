@@ -1,0 +1,30 @@
+{
+  "name": "torikbot-librarian-reroll",
+  "version": "1.0.2",
+  "private": true,
+  "description": "Rerolls librarians in a villager hall until every spot sells its own wanted enchanted book, and locks each trade.",
+  "main": "index.js",
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Librarian reroll",
+    "worksWith": [
+      "building",
+      "storage",
+      "crafting",
+      "combat",
+      "autoeat",
+      "controller"
+    ],
+    "chests": [
+      "take"
+    ],
+    "without": {
+      "building": "works in a hall you built yourself, with each villager in its own closed cell.",
+      "storage": "takes lecterns, paper and emeralds from your chests or a chest named \"Librarian supplies\" near the hall.",
+      "crafting": "needs lecterns and paper ready in the chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
+}

@@ -10,7 +10,8 @@ const {log}=require('../host/logger');
 const bridge=require('../host/bridge');
 const NEAR=96;
 const DEFAULTS={tripMethod:'home',homeCommand:'/home',rtpCommand:'/rtp',homeSpot:null,tripWaitSeconds:10};
-function tripConfig(){try{return {...DEFAULTS,...JSON.parse(db.prepare("SELECT value FROM settings WHERE key='inventory_drop_config'").get()?.value||'{}')};}catch{return {...DEFAULTS};}}
+// Another storage (core storages/index.js) has the same commands, but not the main base's home spot.
+function tripConfig(){const own=bridge.get().own;if(own?.trip)return Object.fromEntries(Object.entries({...DEFAULTS,...own.trip()}).map(([k,v])=>[k,v??DEFAULTS[k]]));try{return {...DEFAULTS,...JSON.parse(db.prepare("SELECT value FROM settings WHERE key='inventory_drop_config'").get()?.value||'{}')};}catch{return {...DEFAULTS};}}
 // The nearest enabled Storage or Drop-Off chest and how far it is (Infinity: chunk not loaded).
 function nearest(bot){
  const chests=require('../storage/chest-registry').list().filter(c=>c.enabled&&['storage','dropoff'].includes(c.role));
@@ -18,6 +19,9 @@ function nearest(bot){
  const p=bot.entity.position;
  const c=chests.sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y,a.z-p.z)-Math.hypot(b.x-p.x,b.y-p.y,b.z-p.z))[0];
  const d=Math.hypot(c.x-p.x,c.y-p.y,c.z-p.z);
+ // The same coordinates in another world are nowhere near.
+ const world=bridge.get().own?.storage.dimension,at=bot.game?.dimension;
+ if(world&&at&&String(at).replace(/^minecraft:/,'').replace(/^the_/,'')!==world)return {chest:c,distance:Infinity,blocks:d};
  return {chest:c,distance:bot.blockAt?.(new Vec3(c.x,c.y,c.z))?d:Infinity,blocks:d};
 }
 function nearBase(bot){const n=nearest(bot);return !n||n.distance<=NEAR;}

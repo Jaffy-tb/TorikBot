@@ -92,6 +92,7 @@ module.exports = {
       const f = s.farm(farmId);
       if (!f) throw fail(404, "No such farm");
       if (id === ctx.bots.storageBotId()) throw fail(409, "The storage bot can't farm while it handles storage. Use another bot.");
+      ctx.bots.mainStorageOnly?.(id);
       const other = s.otherJob(id);
       if (other) throw fail(409, /[.]$/.test(other) ? other : `That bot is ${other}. Stop ${other} on it first.`);
       const why = store.missing(f);

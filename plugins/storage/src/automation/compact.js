@@ -34,7 +34,7 @@ function getJson(k, d) { try { const v = db.prepare('SELECT value FROM settings 
 function setJson(k, v) { db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(k, JSON.stringify(v)); }
 
 // ---- settings ----
-const TRASH_DEFAULT = { enabled: false, method: 'chest', command: '/trash', chestId: null, rules: [] };
+const TRASH_DEFAULT = { enabled: false, method: 'chest', command: '/trash', sellCommand: '/sell hand', chestId: null, rules: [] };
 const COMPACT_DEFAULT = { enabled: false, exclude: [], spot: null, keepEmpty: 1 };   // keepEmpty: empty boxes left for kits
 const MATCHES = ['plain', 'group', 'exact'];
 function trashConfig() { const c = getJson('storage_trash', TRASH_DEFAULT); c.rules = Array.isArray(c.rules) ? c.rules : []; return c; }
@@ -44,6 +44,7 @@ function setTrashConfig(body = {}) {
   if ('enabled' in body) c.enabled = body.enabled === true;
   if ('method' in body) { if (!['chest', 'command'].includes(body.method)) throw Error('Trash method must be chest or command'); c.method = body.method; }
   if ('command' in body) { const cmd = String(body.command || '').trim(); if (!/^\/\S/.test(cmd) || cmd.length > 60) throw Error('The trash command must start with / (for example /trash)'); c.command = cmd; }
+  if ('sellCommand' in body) { const cmd = String(body.sellCommand || '').trim(); if (!/^\/\S/.test(cmd) || cmd.length > 60) throw Error('The sell command must start with / (for example /sell hand)'); c.sellCommand = cmd; }
   if ('chestId' in body) c.chestId = body.chestId == null || body.chestId === '' ? null : Number(body.chestId);
   if ('rules' in body) {
     if (!Array.isArray(body.rules)) throw Error('rules must be a list');
@@ -54,7 +55,9 @@ function setTrashConfig(body = {}) {
       if (match === 'plain' && !r.name) throw Error(`Rule ${i + 1}: pick an item`);
       if (match === 'group' && !r.group) throw Error(`Rule ${i + 1}: pick an item`);
       if (match === 'exact' && !r.fingerprint) throw Error(`Rule ${i + 1}: pick an item`);
-      return { id: String(r.id || `${Date.now().toString(36)}${i}`), match, name: String(r.name || ''), group: r.group ? String(r.group) : null, fingerprint: r.fingerprint ? String(r.fingerprint) : null, label: String(r.label || r.name || '').slice(0, 80), keep };
+      // 1.28.4: sell instead of trash. Never for named, enchanted or exact items.
+      if (r.sell === true && match !== 'plain') throw Error(`Rule ${i + 1}: only plain items can be sold`);
+      return { ...(r.sell === true ? { sell: true } : {}), id: String(r.id || `${Date.now().toString(36)}${i}`), match, name: String(r.name || ''), group: r.group ? String(r.group) : null, fingerprint: r.fingerprint ? String(r.fingerprint) : null, label: String(r.label || r.name || '').slice(0, 80), keep };
     });
   }
   setJson('storage_trash', c); return c;
@@ -199,7 +202,7 @@ function eligible(g, hold) {
 // blocks before put into shulker boxes"): the crafting plugin's consumes() -> { name: kept }.
 // Those plain items stay loose, so crafting gets them first and the rule's kept amount is loose.
 function craftingConsumes() {
-  try { const f = globalThis.TorikBotShared?.crafting?.consumes; const m = typeof f === 'function' ? f() : null; return m && typeof m === 'object' ? m : {}; }
+  try { const f = require('../host/bridge').shared().crafting?.consumes; const m = typeof f === 'function' ? f() : null; return m && typeof m === 'object' ? m : {}; }
   catch (e) { log('warn', 'Could not ask crafting which items its rules use', { error: e.message }); return {}; }
 }
 function planCompact({ cfg = compactConfig(), trash = trashConfig(), groups = looseGroups(), hold = holds(), boxes = emptyBoxRows().reduce((n, r) => n + r.count, 0), crafting = craftingConsumes() } = {}) {
@@ -231,6 +234,8 @@ function refreshHolds(keys = null) {
 const fp = i => T().fp(i);
 const handSlotOf = (bot, w) => (w.inventoryEnd - w.inventoryStart === 36 && Number.isInteger(bot.quickBarSlot)) ? w.inventoryEnd - 9 + bot.quickBarSlot : -1;
 function freeSlots(bot) { return U().freeSlots(bot); }
+// 1.28.4: some servers stop taking shulker boxes in an area (box-areas.js): don't pack what can't be stored.
+function boxRoom() { try { return require('../storage/placement').boxRoom(); } catch { return true; } }
 function spotOf() { return compactConfig().spot || null; }
 
 // Take one compacted box (index row b) into the bot's inventory, put it down, empty it into the
@@ -385,6 +390,7 @@ async function runTrash(bot, report = () => {}, yieldTo = () => null) {
   let trashed = 0, trips = 0, full = false; const lines = [];
   for (const p of planTrash(cfg)) {
     if (full) break;
+    if (p.rule.sell) continue;   // runSell
     if (!p.excess || trips >= MAX_TRASH_TRIPS) continue;
     if (yieldTo()) break;
     // Several storage bots (1.24.0): one bot per rule, so nothing is trashed past its keep limit.
@@ -423,6 +429,47 @@ async function runTrash(bot, report = () => {}, yieldTo = () => null) {
   log('info', `The Trash chest is full; trashing waits ${TRASH_FULL_WAIT_MS / 60000} min for it to drain`);
   return { trashed, lines, waiting: `the Trash chest is full; trying again in ${TRASH_FULL_WAIT_MS / 60000} min` };
 }
+// ---- selling (1.28.4) ----
+// A sell rule waits for a whole stack over its limit, and for hours after the server refused the item.
+const SELL = () => require('./sell');
+const sellStack = p => stackOf(looseRows({ name: p.rule.name }).find(r => ruleMatches(p.rule, r.d))?.d || boxedRows().find(r => ruleMatches(p.rule, r.d))?.d);
+const overLimit = p => p.rule.sell ? p.excess >= 64 && !SELL().waiting(p.rule) : p.excess > 0 && !trashWaiting();
+async function runSell(bot, report = () => {}, yieldTo = () => null) {
+  const cfg = trashConfig(), lines = []; let sold = 0, earned = 0, trips = 0;
+  for (const p of planTrash(cfg)) {
+    if (!p.rule.sell || !overLimit(p) || trips >= MAX_TRASH_TRIPS) continue;
+    if (yieldTo()) break;
+    const rule = p.rule, name = rule.label || rule.name, unit = unitOf.trash(rule);
+    if (!L().takeUnit(bot, unit)) continue;
+    let done = 0, money = 0;
+    try {
+      const match = i => ruleMatches(rule, describeItem(i, bot.registry)), stack = sellStack(p);
+      const inBoxes = () => { const m = new Map(); for (const r of boxedRows()) if (ruleMatches(rule, r.d)) { const k = `${r.chest.id}:${r.slot}`; if (!m.has(k)) m.set(k, { chest_id: r.chest.id, slot: r.slot, box_fingerprint: r.boxFingerprint, count: 0 }); m.get(k).count += r.count; } return [...m.values()]; };
+      while (trips < MAX_TRASH_TRIPS && !yieldTo()) {
+        cancel.check(); trips++;
+        // Counted again each trip: other bots take and bring the same item meanwhile. Whole stacks only.
+        const now = planTrash({ rules: [rule] })[0], most = Math.floor(now.excess / stack) * stack;
+        if (most <= 0) break;
+        const cap = Math.max(0, freeSlots(bot) - 1) * stack; if (!cap) break;
+        const chestsFor = () => [...new Map(looseRows({ name: rule.name }).filter(r => ruleMatches(rule, r.d)).map(r => [r.chest.id, r.chest])).values()];
+        let got = 0;
+        if (now.inLoose >= stack) got = (await S().take(bot, match, Math.min(most, cap, Math.floor(now.inLoose / stack) * stack), { what: name, chestsFor, report, maxChests: 60 })).taken;
+        else {
+          // Nothing loose any more: open one box and sell straight from it. The empty box is stored after.
+          const b = inBoxes().find(x => x.count <= most); if (!b) break;
+          await unpackBox(bot, b, report); got = b.count;
+        }
+        if (!got) break;
+        const r = await SELL().sellStacks(bot, rule, { command: cfg.sellCommand, most, stop: yieldTo, report });
+        done += r.sold; money += r.money;
+        await require('./self-sort').sortOwnInventory(bot, report);
+        if (r.refused || r.sold < Math.min(got, most)) break;
+      }
+    } finally { L().dropUnit(bot, unit); }
+    if (done) { sold += done; earned += money; lines.push(`${done} ${name}`); log('info', `Sold ${done} ${name}${money ? ` for ${Math.round(money * 100) / 100}` : ''} (kept ${rule.keep})`); }
+  }
+  return { sold, earned, lines };
+}
 // The storage_upkeep task: trash first, then compact (a few boxes per run).
 async function upkeep(payload = {}, task, report = () => {}) {
   const bot = require('../host/connection').getBot();
@@ -444,8 +491,13 @@ async function upkeep(payload = {}, task, report = () => {}) {
       const r = await runTrash(bot, report, yieldTo);
       out.push([r.trashed ? `trashed ${r.lines.join(', ')}` : (r.waiting ? '' : 'nothing to trash'), r.waiting].filter(Boolean).join('; '));
     }
+    if (payload.trash !== false && trashConfig().enabled && !yieldTo()) {
+      const r = await runSell(bot, report, yieldTo);
+      if (r.sold) out.push(`sold ${r.lines.join(', ')}${r.earned ? ` for ${Math.round(r.earned * 100) / 100}` : ''}`);
+    }
     paused = yieldTo();
-    if (!paused && payload.compact !== false && compactConfig().enabled) {
+    if (!paused && payload.compact !== false && compactConfig().enabled && !boxRoom()) out.push('nothing packed: no Storage chest can take another shulker box');
+    else if (!paused && payload.compact !== false && compactConfig().enabled) {
       const { plan, short } = planCompact();
       let made = 0; const lines = [];
       for (const g of plan) {
@@ -493,8 +545,8 @@ function freeUnits(bot) {
     const free = k => !bot || !L().unitTaken(bot, k);
     if (U().enabled() && mixedBoxRows().length && free(unitOf.evict) && !require('./sorting-engine').unpackFailedRecently() && require('../plugin/tasks').dropoffFreeSlots() > 9) n++;
     const t = trashConfig();
-    if (t.enabled && !trashWaiting() && (t.method === 'command' || trashChest(t))) n += planTrash(t).filter(p => p.excess > 0 && free(unitOf.trash(p.rule))).length;
-    if (compactConfig().enabled) n += planCompact().plan.filter(g => free(unitOf.pack(g))).length;
+    if (t.enabled) { const bin = t.method === 'command' || !!trashChest(t); n += planTrash(t).filter(p => (p.rule.sell || bin) && overLimit(p) && free(unitOf.trash(p.rule))).length; }
+    if (compactConfig().enabled && boxRoom()) n += planCompact().plan.filter(g => free(unitOf.pack(g))).length;
   } catch (e) { log('warn', 'Trash/compacting check failed', { error: e.message }); }
   return n;
 }
@@ -516,11 +568,11 @@ function hasWork() {
     const g = IX().generation();
     if (U().enabled() && memoFact('mixed', g, () => mixedBoxRows().length) && !require('./sorting-engine').unpackFailedRecently() && require('../plugin/tasks').dropoffFreeSlots() > 9) return true;
     const t = trashConfig();
-    if (t.enabled && !trashWaiting() && (t.method === 'command' || trashChest(t)) && memoFact('trash', `${g}|${JSON.stringify(t)}`, () => planTrash(t).some(p => p.excess > 0))) return true;
+    if (t.enabled) { const bin = t.method === 'command' || !!trashChest(t); if (memoFact('trash', `${g}|${JSON.stringify(t)}`, () => planTrash(t).filter(p => p.excess > 0)).some(p => (p.rule.sell || bin) && overLimit(p))) return true; }
     const c = compactConfig();
-    if (c.enabled && memoFact('compact', `${g}|${JSON.stringify(c)}`, () => planCompact().plan.length > 0)) return true;
+    if (c.enabled && memoFact('compact', `${g}|${JSON.stringify(c)}`, () => planCompact().plan.length > 0 && boxRoom())) return true;
   } catch (e) { log('warn', 'Trash/compacting check failed', { error: e.message }); }
   return false;
 }
 module.exports = { mixedBoxRows, evictMixedBoxes, THRESHOLD, BOX, KEEP, trashStats, recordTrashed, trashConfig, setTrashConfig, compactConfig, setCompactConfig, looseRows, boxedRows, looseGroups, emptyBoxRows,
-  ruleMatches, planTrash, trashChest, planCompact, eligible, refreshHolds, holds, unpackBox, unpackFor, packGroup, dispose, runTrash, upkeep, hasWork, freeUnits, unitOf, trashWaiting, noteTrashFull };
+  ruleMatches, planTrash, trashChest, planCompact, eligible, refreshHolds, holds, unpackBox, unpackFor, packGroup, dispose, runTrash, runSell, overLimit, upkeep, hasWork, freeUnits, unitOf, trashWaiting, noteTrashFull };

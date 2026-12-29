@@ -389,7 +389,7 @@ const api = { version: 3, customKeys: !!customItems(), reportContents, reportRow
   clicks, prepare, selectSafeHand, hasCargo, hasHold: () => !!hold(), storageBot: () => conn.getBot() };
 
 function install() {
-  const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {};
+  const shared = require('../host/bridge').shared();
   shared.storage = api;
   return api;
 }

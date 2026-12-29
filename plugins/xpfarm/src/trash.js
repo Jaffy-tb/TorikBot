@@ -77,7 +77,7 @@ async function trash(bot, c, d, { nap = ms => new Promise(r => setTimeout(r, ms)
 async function sellHand(bot, c, d, { say = () => {} } = {}) {
   try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow); } catch {}
   const slots = () => bot.inventory.slots;
-  let sold = 0, refused = null;
+  let sold = 0, refused = null, changed = 0;
   const skip = new Set();
   for (let guard = 0; guard < 40; guard++) {
     const it = picked(bot, c, d).find(i => !skip.has(i.name));
@@ -91,8 +91,7 @@ async function sellHand(bot, c, d, { say = () => {} } = {}) {
       await bot.clickWindow(it.slot, hb, 2);   // number-key swap, no cursor
       await lib.pace(bot, "click", 250);
     }
-    bot.setQuickBarSlot(hb);
-    await lib.pace(bot, "click", 250);
+    const still = await lib("hands").steady(bot, hb);   // 1.5.9: or the server sells what was in the hand before
     const held = bot.inventory.slots[36 + hb];
     if (held?.name !== it.name) return { sold, refused: "couldn't get the drop into the hand" };
     // 1.5.2 (2026-12-27, after a Red Matter Pickaxe was found on the ground): checked in the same
@@ -100,13 +99,17 @@ async function sellHand(bot, c, d, { say = () => {} } = {}) {
     // still the one chosen, and its stack is a plain one that pick() lists. Red Matter and other
     // custom items are never plain, so /sell hand can never take them, whatever another plugin
     // did to the hand meanwhile.
-    if (bot.quickBarSlot !== hb || bot.inventory.slots[36 + bot.quickBarSlot] !== held || !lib("clicks").plain(held)
-      || !picked(bot, c, d).some(p => p.slot === 36 + hb && p.name === held.name)) return { sold, refused: refused || `the hand changed before ${c.sellHandCommand}; nothing sold` };
+    if (!still || bot.quickBarSlot !== hb || bot.inventory.slots[36 + bot.quickBarSlot] !== held || !lib("clicks").plain(held)
+      || !picked(bot, c, d).some(p => p.slot === 36 + hb && p.name === held.name)) if (++changed < 3) continue; else return { sold, refused: refused || `the hand changed before ${c.sellHandCommand}, or the server didn't answer; nothing sold` };
     const before = held.count;
     bot.chat(c.sellHandCommand);
     await lib.pace(bot, "chat", 1500);
-    const now = bot.inventory.slots[36 + hb];
-    const gone = now && now.name === held.name ? before - now.count : before;
+    // 1.5.7: a slow server gets a little longer before the item counts as not bought.
+    for (let k = 0; k < 10 && bot.inventory.slots[36 + hb]?.name === held.name && bot.inventory.slots[36 + hb].count >= before; k++) await new Promise(r => setTimeout(r, 200));
+    const taken = () => { const now = bot.inventory.slots[36 + hb]; return now && now.name === held.name ? before - now.count : before; };
+    // 1.5.11: a server that stands still sells later, with whatever is in the hand by then.
+    if (taken() <= 0) await lib("hands").commandDone(bot);
+    const gone = taken();
     if (gone <= 0) {
       refused = refused || `${c.sellHandCommand} didn't take the ${held.name}`;
       skip.add(held.name);

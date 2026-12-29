@@ -1,12 +1,23 @@
 // Breaking one block: the right tool in hand, and waiting for the server's word that it is gone.
+const { Vec3 } = require("vec3");
 const { sleep, Interrupt } = require("./util");
 
-const REACH = 4.4;
+const REACH = 4.4, SAFE_FALL = 3;
 const OFF_MINUTES = [10, 20, 40, 60];
 function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded = () => false, stats, say, log = () => {}, now = Date.now }) {
   let unanswered = 0, offUntil = 0, offTimes = 0;
   const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
   const inReach = p => eye().distanceTo(p.offset(0.5, 0.5, 0.5)) <= REACH;
+  // Is this the block that holds the bot up, with a fall below it that hurts? (Three blocks are free.)
+  function overDrop(pos, me = bot.entity.position) {
+    const y = Math.floor(me.y - 0.01); if (pos.y !== y) return false;
+    let mine = false;
+    for (const x of [-0.3, 0.3]) for (const z of [-0.3, 0.3]) {
+      const c = new Vec3(Math.floor(me.x + x), y, Math.floor(me.z + z));
+      if (c.equals(pos)) mine = true; else if (terrain.at(c)?.boundingBox === "block") return false;
+    }
+    return mine && terrain.fallFrom(pos) + 1 > SAFE_FALL;
+  }
   // Six silent breaks in a row: the server isn't answering (a restart, a waiting room), so
   // stop asking for a while instead of digging everything twice.
   function wantsProof() {
@@ -31,7 +42,8 @@ function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded 
   }
 
   // "mined", "gone" (nothing there any more), "far", "notool" or "failed"
-  async function breakAt(pos) {
+  // anyway: also when sand or gravel comes down on the bot, because it is in it already.
+  async function breakAt(pos, { anyway = false } = {}) {
     run.check();
     const block = terrain.at(pos);
     if (!block || /^(air|cave_air|void_air|water|flowing_water|bubble_column|lava)$/.test(block.name)) return "gone";
@@ -45,6 +57,7 @@ function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded 
     // Breaking a block in mid-air takes five times as long: land first.
     for (let i = 0; i < 16 && bot.entity.onGround === false && !bot.entity.isInWater; i++) await run.pause(50);
     if (!inReach(pos)) return "far";
+    if (overDrop(pos) || (!anyway && terrain.bringsDown(pos))) return "failed";
     const state = block.stateId;
     try {
       const proof = wantsProof();
@@ -73,6 +86,6 @@ function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded 
       return "failed";
     }
   }
-  return { breakAt, inReach, eye, REACH };
+  return { breakAt, inReach, overDrop, eye, REACH };
 }
 module.exports = { createDigger };

@@ -4,9 +4,11 @@ const path = require("path");
 const settings = require("../config/settings");
 
 fs.mkdirSync(path.dirname(settings.dbPath), { recursive: true });
-const db = new Database(settings.dbPath);
+// The main database, or that of another storage (storages/index.js), with core's tables in it.
+function open(file) {
+const db = new Database(file);
 // Bot logins and the server address are in here: only the account running TorikBot may read it.
-for (const f of ["", "-wal", "-shm"]) { try { fs.chmodSync(settings.dbPath + f, 0o600); } catch {} }
+for (const f of ["", "-wal", "-shm"]) { try { fs.chmodSync(file + f, 0o600); } catch {} }
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 // rc.64: WAL + NORMAL is crash-safe (only the last moments can be lost on a power cut) and
@@ -55,6 +57,10 @@ db.transaction(() => {
 db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, id)");
 // rc.83: one prepared statement per SQL text, settings reads from memory (statement-cache.js).
 require("./statement-cache").install(db);
+return db;
+}
+const db = open(settings.dbPath);
+Object.defineProperty(db, "openAnother", { value: open, configurable: true });
 // rc.90: one setting per core speed-up to switch it off without a restart (utils/core-switches.js).
 { const switches = require("../utils/core-switches"); switches.start({ read: switches.readerFor(db) }); }
 module.exports = db;

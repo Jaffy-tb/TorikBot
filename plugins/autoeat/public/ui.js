@@ -58,7 +58,8 @@
         <label style="grid-column:1/-1">Extra food chests (one "x y z" per line)<textarea name="foodChests" rows="2" style="${inputStyle}"></textarea></label>
         ${h3("When it runs out")}
         <label class="inline" style="grid-column:1/-1"><input name="tripWhenOut" type="checkbox"> <b>Go and get food</b> when it's hungry and has none left, then carry on with its job (Gathering makes its own home trip; fishing and mob farm are paused and resumed)</label>
-        <label>Busy with a job that can't pause (anvil, brewing, trading…): take food close by anyway at food (of 20)<input name="starveAt" type="number" min="0" max="19"></label>
+        <label class="inline" style="grid-column:1/-1"><input name="restAtHome" type="checkbox"> <b>Gathering bots don't eat near home</b>, only when they're out. They never starve: at the food level below, or at the health set above, they eat at home too</label>
+        <label>Starving: a bot at home, or busy with a job that can't pause (anvil, brewing, trading…), gets food anyway at food (of 20)<input name="starveAt" type="number" min="0" max="19"></label>
         <label>Home command<input name="homeCommand" maxlength="100"></label>
         <label>If /home doesn't go through, first<input name="rtpCommand" maxlength="100" placeholder="/rtp (empty = don't)"></label>
         <label>Teleport warm-up (seconds)<input name="teleportWaitSeconds" type="number" min="0" max="120"></label>
@@ -72,7 +73,7 @@
   function fill(sec) {
     const f = sec.querySelector(".ae-form"), c = data.config;
     for (const k of ["eatAt", "eatHealthAt", "goldenAt", "carry", "walkMax", "homeSearch", "storageRange", "starveAt", "homeCommand", "rtpCommand", "teleportWaitSeconds"]) f[k].value = c[k] ?? "";
-    f.tripWhenOut.checked = !!c.tripWhenOut;
+    f.tripWhenOut.checked = !!c.tripWhenOut; f.restAtHome.checked = !!c.restAtHome;
     f.useStorage.checked = !!c.useStorage;
     storageInfo(sec);
     for (const r of f.querySelectorAll("input[name=source]")) r.checked = r.value === c.source;
@@ -122,7 +123,7 @@
         const same = ticked.length === data.defaultFoods.length && ticked.every(n => data.defaultFoods.includes(n));
         const num = k => Number(f[k].value);
         const body = { eatAt: num("eatAt"), eatHealthAt: num("eatHealthAt"), goldenAt: num("goldenAt"), carry: num("carry"), walkMax: num("walkMax"), homeSearch: num("homeSearch"), storageRange: num("storageRange"), starveAt: num("starveAt"), useStorage: f.useStorage.checked,
-          teleportWaitSeconds: num("teleportWaitSeconds"), homeCommand: f.homeCommand.value, rtpCommand: f.rtpCommand.value, tripWhenOut: f.tripWhenOut.checked,
+          teleportWaitSeconds: num("teleportWaitSeconds"), homeCommand: f.homeCommand.value, rtpCommand: f.rtpCommand.value, tripWhenOut: f.tripWhenOut.checked, restAtHome: f.restAtHome.checked,
           source: f.querySelector("input[name=source]:checked")?.value || "foodchest", foodChests: f.foodChests.value, foods: same ? [] : ticked };
         try { data = await UI.api("/api/autoeat/config", { method: "PUT", body: JSON.stringify(body) }); fill(sec); renderBots(sec); UI.toast("Auto eat settings saved"); }
         catch (err) { UI.toast(err.message); }

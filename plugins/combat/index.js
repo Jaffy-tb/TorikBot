@@ -19,9 +19,11 @@ let closeAll = () => {};
 function init(ctx) {
   const teleport = lib("teleport");   // says so when core is too old
   if (!teleport?.teleportStill) throw new Error("this plugin needs TorikBot core rc.27 or newer");
-  const saved = createSaved(ctx.db), homes = createHomes(saved), overrides = createOverrides();
-  const guards = new Map();           // bot id -> guard of its connection
   const shared = () => globalThis.TorikBotShared ||= {};
+  // Gathering its own list or for a request. Without the Gathering plugin no bot does.
+  const gathers = id => { try { return !!shared().jobs?.gathering?.has?.(id) || !!shared().gathering?.onRequest?.(id); } catch { return false; } };
+  const saved = createSaved(ctx.db, { gathers }), homes = createHomes(saved), overrides = createOverrides();
+  const guards = new Map();           // bot id -> guard of its connection
   const fail = (status, message) => Object.assign(new Error(message), { status });
 
   // ---- who is who, for all bots together ----
@@ -40,7 +42,7 @@ function init(ctx) {
       return trusted.has(String(name).toLowerCase());
     }
   };
-  const world = { ctx, saved, homes, overrides, who, shared, watch: createWatch(), claims: new Map() };
+  const world = { ctx, saved, gathers, homes, overrides, who, shared, watch: createWatch(), claims: new Map() };
 
   ctx.bots.onConnect((bot, { id, name }) => {
     guards.get(id)?.close();
@@ -71,6 +73,7 @@ function init(ctx) {
     isEscaping: id => ask(id, g => g.escape.isEscaping(), false),
     isFlying: id => ask(id, g => !!g.options.flight, false),
     isNearHome: id => ask(id, g => saved.options(id).homeSafe && g.nearHome(), false),
+    isResting: id => ask(id, g => g.atBase(), false),
     isHiding: id => !!saved.hiding.get(id),
     isFleeing: id => !!saved.fleeing.get(id),
     isRegearing: id => ask(id, g => g.gear.active(), false),
@@ -78,6 +81,14 @@ function init(ctx) {
     takeFinishedSword: async (id, options) => { const g = of(id); return g ? g.gear.finishedSword(options) : false; },
     setOverride(id, owner, patch) { overrides.set(Number(id), owner, patch); again(id); return true; },
     clearOverride(id, owner) { overrides.clear(Number(id), owner); again(id); return true; },
+    // For the Gathering page: what this bot has while it gathers, in plain sentences.
+    gatheringNotes(id) {
+      const o = saved.whenGathering(Number(id)), on = [["noFall", "NoFall"], ["killAura", "Kill Aura"], ["autoArmor", "Auto Armor"], ["autoTotem", "Auto Totem"]].filter(([k]) => o[k]).map(([, t]) => t), cheats = on.slice(0, 2).filter(t => t === "NoFall" || t === "Kill Aura"), out = [];
+      if (on.length) out.push(`While it gathers it has ${on.join(", ")}.${o.homeSafe && on.some(t => t !== "NoFall") ? ` Near home ${o.noFall ? "everything but NoFall" : "that"} rests.` : ""}`);
+      if (cheats.length) out.push(`A server with an anticheat can kick or ban a bot for ${cheats.join(" or ")}. Switch ${cheats.length > 1 ? "them" : "it"} off on the Combat & safety page if yours has one.`);
+      if (o.traceHide && !o.traceHideText) out.push("Tracking protection isn't working yet: enter your server's chat text for it on the Combat & safety page.");
+      return out;
+    },
     stats: id => ask(id, g => g.live(), null),
     forced: id => ({ by: overrides.owners(Number(id)), killAura: ask(id, g => !!g.options.killAura, !!{ ...saved.options(id), ...overrides.of(Number(id)) }.killAura) }),
     hiding: id => ask(id, g => g.hide.view(), null) || (saved.hiding.get(id) ? { ...saved.hiding.get(id), hiding: true } : null),
@@ -94,7 +105,7 @@ function init(ctx) {
       defaults: DEFAULTS, kitsChest: chest && { x: chest.x, y: chest.y, z: chest.z }, kitsSeen: saved.peek("combat_kits_seen"),
       bots: ctx.bots.list().map(b => {
         const g = of(b.id), config = saved.options(b.id), home = homes.of(b.id), p = g?.bot.entity?.position, by = overrides.owners(b.id), live = ask(b.id, x => x.live(), null);
-        return { id: b.id, name: b.name, storageBot: !!b.storageBot, status: b.state?.status || "offline", gathering: gathering(b.id), config,
+        return { id: b.id, name: b.name, storageBot: !!b.storageBot, status: b.state?.status || "offline", gathering: gathering(b.id), gathers: gathers(b.id), otherwise: saved.otherwise(b.id), config,
           forced: by.length ? { ...overrides.of(b.id), by } : null,
           home: home && { ...home, dist: p ? Math.round(homes.away(home, p)) : null, near: !!p && config.homeSafe && g.nearHome() },
           live, flee: live && g.flee.view(), regear: live && g.gear.view(), hide: live && g.hide.view() };
@@ -114,6 +125,7 @@ function init(ctx) {
     const changed = [["noFall", "NoFall"], ["flight", "Flight"], ["autoTotem", "Auto Totem"], ["killAura", "Kill Aura"]].filter(([k]) => now[k] !== before[k]).map(([k, label]) => `${label} ${now[k] ? "on" : "off"}`);
     if (changed.length) { const text = `Combat: ${changed.join(", ")}`; ctx.bots.notify(id, text, "info"); ctx.log("info", `[${account(id).name}] ${text}`); }
   }));
+  ctx.http.post("/combat/:id/gathering-options", handle(req => { const id = known(req); saved.useGathering(id); again(id); }));
   ctx.http.post("/combat/:id/home-here", handle(req => {
     const id = known(req), p = inGame(id).bot.entity.position;
     saved.change(id, { homeSpot: { x: p.x, y: p.y, z: p.z } });

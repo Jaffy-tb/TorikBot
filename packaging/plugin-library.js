@@ -28,11 +28,15 @@ function filesOf(dir, base) {
 }
 function build(out, pluginsDir = path.join(ROOT, "plugins")) {
   fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
+  // Texts and recommendations for the Get plugins page. A plugin without them is still added.
+  const texts = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, "store/plugins.json"), "utf8")).plugins; } catch { return {}; } })();
+  const titleOf = n => { try { return JSON.parse(fs.readFileSync(path.join(pluginsDir, n, "package.json"), "utf8")).torikbot?.title || n; } catch { return n; } };
   const plugins = fs.readdirSync(pluginsDir).filter(n => !n.startsWith(".") && fs.existsSync(path.join(pluginsDir, n, "index.js"))).sort().map(name => {
     const pkg = JSON.parse(fs.readFileSync(path.join(pluginsDir, name, "package.json"), "utf8")), t = pkg.torikbot || {};
     const data = zip(filesOf(path.join(pluginsDir, name), name)), file = `${name}-${pkg.version}.zip`;
     fs.writeFileSync(path.join(out, file), data);
-    return { name, title: t.title || name, version: pkg.version, description: pkg.description || "", needs: t.needs || [], worksWith: t.worksWith || [], without: t.without || {}, file, sha256: crypto.createHash("sha256").update(data).digest("hex") };
+    return { name, title: t.title || name, version: pkg.version, description: pkg.description || "", needs: t.needs || [], worksWith: t.worksWith || [], without: t.without || {}, group: texts[name]?.group || "", summary: texts[name]?.summary || "", about: texts[name]?.about || "",
+      recommends: Object.entries(texts[name]?.recommends || {}).filter(([n]) => fs.existsSync(path.join(pluginsDir, n, "index.js"))).map(([n, why]) => ({ name: n, title: titleOf(n), why })), file, sha256: crypto.createHash("sha256").update(data).digest("hex") };
   });
   fs.writeFileSync(path.join(out, "index.json"), JSON.stringify({ plugins }, null, 2) + "\n");
   return plugins;

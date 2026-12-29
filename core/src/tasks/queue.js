@@ -4,12 +4,15 @@
 // rc.65: one lane per storage bot (the storage bot and its helpers, Bots page). Each lane runs
 // one task at a time for its bot; lanes run side by side. Task types say which lanes may run
 // them (options.lanes), and enqueue(type, payload, { botId }) pins a task to one bot.
-const db = require("../database/database");
 const { EventEmitter } = require("events");
-const events = new EventEmitter();
-const {log}=require("../utils/logger");
 const cancellation=require('./cancellation');
 const context=require('./context');
+// Every storage has a queue of its own (storages/index.js): its own database, its own bots, its own
+// lanes. The module itself is the main storage's queue, made at the end of this file.
+//   bots   { storageBotId(), storageBotIds(), get(id) } of that storage
+//   manual true for the main queue: manual movement tests and walking hold its storage bot up
+function createQueue({ db, log, bots, manual = false }) {
+const events = new EventEmitter();
 // Tasks still 'running' were stopped by a restart (or a crash). They are marked failed
 // here; a task type registered with the resume option puts them back in the queue (rc.60).
 const RESTART_ERROR='Interrupted by restart; reconcile inventory before retrying';
@@ -20,7 +23,6 @@ const handlers = new Map();
 const gates = [];
 let stopping = false;
 const lanes = new Map();   // botId -> id of the task its lane runs now (null between tasks)
-const bots = () => require('../bot/bots');
 const primaryId = () => { try { return bots().storageBotId(); } catch { return null; } };
 const workerIds = () => { try { return bots().storageBotIds ? bots().storageBotIds() : [primaryId()].filter(id => id != null); } catch { return []; } };
 const sessionOf = id => { try { return bots().get(id); } catch { return null; } };
@@ -98,7 +100,7 @@ function blocker(botId = primaryId()){
  if(!session||session.getState().status!=='online')return 'Waiting for bot to connect and spawn';
  if(bot?.torikHold)return 'Waiting: the bot is hiding at spawn (someone traced its connection)';
  if(dirtyInventory(bot)){const next=nextTask(botId);if(!next||!optionsFor(next.type).allowOpenWindow)return 'Bot has an open container or cursor item; inspect/reconcile before new tasks';}
- if(botId===primaryId()){
+ if(manual&&botId===primaryId()){
   if(require('../bot/movement-test').busy())return 'Waiting for manual movement test';
   if(require('../bot/commands').isNavigating())return 'Waiting for manual navigation to finish; use Stop moving if stuck';
  }
@@ -249,7 +251,9 @@ function cancelAll(){
  for(const task of tasks)cancel(task.id);
  return {cancelled:tasks.length,message:`Cancelled or requested cancellation for ${tasks.length} task(s); automatic work paused`};
 }
-module.exports = { register, addGate, enqueue, active, list, events, processQueue, busy, anyBusy, lanes: laneList, nextTask, cancel, cancelAll, blocker, stop, isStopping,
+return { register, addGate, enqueue, active, list, events, processQueue, busy, anyBusy, lanes: laneList, nextTask, cancel, cancelAll, blocker, stop, isStopping,
   automationPaused, pauseAutomation, resumeAutomation,
   // rc.18 names, kept so older callers keep working.
   dropoffsPaused: automationPaused, pauseDropoffs: pauseAutomation, resumeDropoffs: resumeAutomation };
+}
+module.exports = Object.assign(createQueue({ db: require("../database/database"), log: require("../utils/logger").log, bots: () => require('../bot/bots'), manual: true }), { createQueue });

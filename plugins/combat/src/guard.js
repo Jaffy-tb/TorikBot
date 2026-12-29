@@ -10,13 +10,17 @@ const { createJobs } = require("./jobs");
 const { createTotem, createArmor } = require("./wearing");
 const { createFlee } = require("./flee");
 const BEAT_MS = 500, SNAPSHOT_BEATS = 4, GEAR_BEATS = 30;
-const PAUSED_AT_HOME = { escapePlayers: false, killAura: false, auraDefend: false, flight: false, noFall: false };
+const PAUSED_AT_HOME = { escapePlayers: false, killAura: false, auraDefend: false, flight: false };
 const ALL_PAUSED = { ...PAUSED_AT_HOME, autoTotem: false, autoArmor: false, autoEat: false };
+// NoFall never rests, but the bucket would pour water in the base: near home only the packet counts.
+const noFallAtHome = o => o.noFallMode === "both" ? { noFallMode: "packet" } : o.noFallMode === "bucket" ? { noFall: false } : null;
 const STEP_MS = 10000, TOTEM_USED = 35;
 
 function createGuard({ bot, id, name, world }) {
-  const { ctx, saved, homes, overrides, who, watch, claims, shared } = world;
-  const guard = { bot, id, name, saved, overrides, who, watch, shared, db: ctx.db, goals: ctx.bot.goals, closed: false, moves: 0 };
+  const { ctx, saved, homes, overrides, who, watch, claims } = world;
+  // A bot of a storage of its own (core rc.121) sees that one, never the main storage.
+  const storages = () => world.shared().storages, shared = () => storages()?.shared(id) || world.shared();
+  const guard = { bot, id, name, saved, overrides, who, watch, shared, get db() { return storages()?.db(id) || ctx.db; }, goals: ctx.bot.goals, closed: false, moves: 0 };
   const tag = `[${name || `bot ${id}`}] `;
   guard.log = (level, text) => { try { ctx.log(level, tag + text); } catch {} };
   guard.tell = (text, kind = "alert") => { try { ctx.bots.notify(id, text, kind); } catch {} };
@@ -50,22 +54,25 @@ function createGuard({ bot, id, name, world }) {
   };
 
   // ---- where home is ----
-  let spawnedAt = 0, wasNear = false, near = null, options = null, basis = [];
+  let spawnedAt = 0, wasNear = false, near = null, options = null, basis = [], told = false;
   // Just after a respawn the position is 0,0 until the real one arrives.
   guard.nowhere = () => { const p = bot.entity?.position; return !p || (Math.abs(p.x) < 3 && Math.abs(p.z) < 3 && Date.now() - spawnedAt < 10000); };
-  guard.home = () => homes.of(id);
+  // A bot can have a home of its own, at a build it works on, say.
+  const ownHome = () => { try { return lib("home").ownHome(bot); } catch { return null; } };
+  const elsewhere = h => !!h?.dimension && h.dimension !== String(bot.game?.dimension || "").replace("minecraft:", "");
+  guard.home = () => ownHome() || homes.of(id);
   // Within the home distance, whatever "Safe at home" says.
   guard.nearHome = () => {
     if (guard.nowhere()) return wasNear;
-    const home = homes.of(id);
-    return wasNear = !!home && homes.away(home, bot.entity.position) <= saved.options(id).homeRadius;
+    const home = guard.home();
+    return wasNear = !!home && !elsewhere(home) && homes.away(home, bot.entity.position) <= saved.options(id).homeRadius;
   };
   guard.goHome = async tries => {
     const o = guard.options;
     for (let i = 0; i < tries; i++) {
       guard.check();
       if (guard.nearHome()) return true;
-      await lib("teleport").homeStill(bot, { homeCommand: o.traceReturnCommand || "/home", rtpCommand: o.fleeCommand, waitMs: 25000, interrupted: () => { try { guard.check(); return !bot.entity; } catch { return true; } }, arrived: () => guard.nearHome(), say: t => guard.log("info", `Gear: ${t}`) });
+      await lib("teleport").homeStill(bot, { own: true, homeCommand: o.traceReturnCommand || "/home", rtpCommand: o.fleeCommand, waitMs: 25000, interrupted: () => { try { guard.check(); return !bot.entity; } catch { return true; } }, arrived: () => guard.nearHome(), say: t => guard.log("info", `Gear: ${t}`) });
       if (guard.nearHome()) return true;
       guard.check(); await guard.nap(5000);
     }
@@ -75,15 +82,21 @@ function createGuard({ bot, id, name, world }) {
   // ---- the options in force ----
   // Worked out again only when the saved options, the zone or an override changed.
   guard.refresh = () => {
-    const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && guard.nearHome();
+    const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && !ownHome() && guard.nearHome();   // a build out in the wild isn't a safe base
     if (options && basis[0] === own && basis[1] === forced && basis[2] === inside) return options;
     const crossed = near !== null && near !== inside && basis[0]?.homeSafe === own.homeSafe;
     basis = [own, forced, inside]; near = inside;
-    options = { ...own, ...(inside ? own.homeAll ? ALL_PAUSED : PAUSED_AT_HOME : null), ...forced };
-    if (crossed) say(inside ? `Combat: Within ${own.homeRadius} blocks of home: ${own.homeAll ? "all safety features paused" : "Player escape, Kill Aura, Defend, Flight and NoFall paused"}` : `Combat: More than ${own.homeRadius} blocks from home: safety features back on`);
+    options = { ...own, ...(inside ? { ...(own.homeAll ? ALL_PAUSED : PAUSED_AT_HOME), ...noFallAtHome(own) } : null), ...forced };
+    if (crossed) say(inside ? `Combat: Within ${own.homeRadius} blocks of home: ${own.homeAll ? "everything that fights or flies is paused, Auto Armor and Auto Totem too" : "Player escape, Kill Aura, Defend and Flight paused"}` : `Combat: More than ${own.homeRadius} blocks from home: safety features back on`);
+    if (!told && world.gathers(id) && (own.noFall || own.killAura)) {
+      told = true;
+      guard.log("info", `Combat: This bot gathers, so it has ${[["noFall", "NoFall"], ["killAura", "Kill Aura"], ["autoArmor", "Auto Armor"], ["autoTotem", "Auto Totem"]].filter(([k]) => own[k]).map(([, t]) => t).join(", ")}. Change it on the Combat & safety page`);
+    }
     choose();
     return options;
   };
+  // In the safe zone at home, where everything that fights rests.
+  guard.atBase = () => { guard.refresh(); return !!near; };
   const say = text => { guard.tell(text, "info"); guard.log("info", text); };
   Object.defineProperty(guard, "options", { get: () => options || guard.refresh() });
 
@@ -169,7 +182,7 @@ function createGuard({ bot, id, name, world }) {
     if (ready) guard.refresh();
   });
   on(bot, "messagestr", (text, position) => { guard.hide.onLine(text, position); guard.gear.onLine(text); });
-  on(bot, "entityHurt", (entity, by) => guard.flee.onHurt(entity, by));
+  on(bot, "entityHurt", (entity, by) => { if (entity === bot.entity) creatures.attacked(by); guard.flee.onHurt(entity, by); });
   on(bot, "entityDead", e => guard.aura.died(e));
   on(bot, "entitySpawn", e => { guard.mobs.seen(e); guard.people.seen(e); });
   on(bot, "entityUpdate", e => { creatures.forget(e); if (!e?.type) return; guard.mobs.seen(e); });

@@ -1,5 +1,5 @@
 // The plugins that come with the program: plugin-library/ holds one zip per plugin and an
-// index.json ({ plugins: [{ name, title, version, description, needs, worksWith, file, sha256 }] }),
+// index.json ({ plugins: [{ name, title, version, description, needs, worksWith, group, summary, about, recommends, file, sha256 }] }),
 // made by packaging/plugin-library.js. The Plugins page adds and removes them one by one, without
 // internet. sync() runs before any plugin loads: it carries out removals, unpacks the first choice
 // (all or none) and brings installed plugins up to the library's version after an update.
@@ -14,11 +14,15 @@ const KEY = "plugin_library";
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
 const sha256 = buffer => crypto.createHash("sha256").update(buffer).digest("hex");
-// 1.10.0 is newer than 1.9.0; anything after a dash is ignored.
+// 1.10.0 is newer than 1.9.0. With the same numbers, 1.9.0-beta.4 is newer than 1.9.0-beta.3, and 1.9.0
+// is newer than both. Any other ending (somebody's own copy) counts as the version itself.
+const BEFORE = ["alpha", "beta", "rc"];
 function newer(a, b) {
-  const n = v => String(v || "0").split("-")[0].split(".").map(x => Number(x) || 0), x = n(a), y = n(b);
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
+  const cut = v => {
+    const [numbers, ending = ""] = String(v || "0").split(/-(.*)/s), m = /^([a-z]+)\.(\d+)$/.exec(ending), stage = m ? BEFORE.indexOf(m[1]) : -1;
+    return [0, 1, 2].map(i => Number(numbers.split(".")[i]) || 0).concat(stage < 0 ? [BEFORE.length, 0] : [stage, Number(m[2])]);
+  }, x = cut(a), y = cut(b), i = x.findIndex((n, k) => n !== y[k]);
+  return i >= 0 && x[i] > y[i];
 }
 
 function create({ db, dir, pluginsDir, choiceFile = null, log = () => {} }) {
@@ -32,10 +36,13 @@ function create({ db, dir, pluginsDir, choiceFile = null, log = () => {} }) {
   const versionOf = name => readJson(path.join(folder(name), "package.json"))?.version || null;
   const needsOf = name => entry(name)?.needs || readJson(path.join(folder(name), "package.json"))?.torikbot?.needs || [];
 
-  function unpack(p) {
+  function zipOf(p) {
     const zip = fs.readFileSync(path.join(dir, p.file));
     if (sha256(zip) !== p.sha256) throw fail(500, `${p.title || p.name} doesn't match the checksum it came with. Install TorikBot again`);
-    const r = installZip(zip, pluginsDir, { requireFrom: __dirname });
+    return zip;
+  }
+  function unpack(p) {
+    const zip = zipOf(p), r = installZip(zip, pluginsDir, { requireFrom: __dirname });
     if (r.name !== p.name) throw fail(500, `The library's ${p.file} holds "${r.name}", not "${p.name}"`);
     return r;
   }
@@ -94,6 +101,6 @@ function create({ db, dir, pluginsDir, choiceFile = null, log = () => {} }) {
   const list = () => entries.map(({ file, sha256: _, ...p }) => ({ ...p, installed: installed(p.name), installedVersion: installed(p.name) ? versionOf(p.name) : null, removing: removing(p.name) }));
   // Is this uploaded zip exactly one of the plugins that came with the program?
   const official = buffer => { const h = sha256(buffer); return entries.some(p => p.sha256 === h); };
-  return { available, sync, list, entry, add, remove, keep, removing, official };
+  return { available, sync, list, entry, add, remove, keep, removing, official, zipOf, versionOf: name => installed(name) ? versionOf(name) || "0.0.0" : null };
 }
 module.exports = { create, newer };

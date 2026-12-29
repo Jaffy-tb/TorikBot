@@ -172,6 +172,23 @@ test("a run from chests: buys only wanted books, books into the chest named afte
   assert.equal(count(bot, "enchanted_book"), 0);
 });
 
+test("villagers that Librarian reroll is still working on are left alone, also when that starts during a run", async t => {
+  const was = globalThis.TorikBotShared; t.after(() => { globalThis.TorikBotShared = was; });
+  const busy = new Set([10]); globalThis.TorikBotShared = { librarianReroll: { working: p => busy.has(p.x) } };
+  const make = () => {
+    const vs = [10, 12, 14].map(x => ({ at: [x, 64, 0], offers: [{ ench: "mending", price: 5, max: 1 }] }));
+    const em = { items: [stack("emerald", 64)].concat(Array(26).fill(null)), title: "Emeralds" }, bk = { items: [stack("book", 20)].concat(Array(26).fill(null)), title: "Books" }, mend = { items: Array(27).fill(null), title: "Mending" };
+    return { em, bot: world({ chests: { "0,64,5": em, "2,64,5": bk, "14,64,4": mend }, villagers: vs }), uses: () => vs.map(v => v.offers[0].uses || 0) };
+  };
+  const s = store.create(db()), cfg = s.setConfig({ wanted: [{ name: "Mending", maxPrice: 40 }], carryEmeralds: 64, carryBooks: 16, offerCacheMinutes: 0 }), run = (w, says) => runCycle({ bot: w.bot, cfg, goals, walk: walkOf(w.bot), say: t => { says.push(t); if (/bought 1/.test(t)) busy.add(12); }, store: s });
+  let w = make(), says = [], r = await run(w, says);
+  assert.deepEqual(w.uses(), [0, 0, 1], says.join("\n")); assert.match(r.message, /1 still being rerolled/); assert.ok(says.some(t => /leaving 1 villager alone/.test(t)));
+  // None is free: no error, nothing bought, and the emeralds go back.
+  busy.add(14); w = make(); says = []; r = await run(w, says);
+  assert.equal(r.bought, 0); assert.deepEqual(w.uses(), [0, 0, 0]); assert.equal(sum(w.em, "emerald"), 64);
+  assert.equal((await scan({ bot: w.bot, cfg, goals, walk: walkOf(w.bot) })).librarians.length, 0);
+});
+
 test("storage network: the storage bot brings emeralds and books to the Bring-To chest; books go to the dumpchest", async () => {
   const bring = { items: Array(27).fill(null), title: "Bring" };
   const dump = { items: Array(27).fill(null), title: "dumpchest" };

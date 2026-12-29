@@ -96,6 +96,7 @@ async function createWorld({ ground = 64, size = 5, build = () => {}, strictFace
       if (clicked.name === "repeater") return set(loc.x, loc.y, loc.z, "repeater", { ...q, delay: String(Number(q.delay) % 4 + 1) }), true;
       if (clicked.name === "comparator") return set(loc.x, loc.y, loc.z, "comparator", { ...q, mode: q.mode === "compare" ? "subtract" : "compare" }), true;
       if (/_trapdoor$|_fence_gate$/.test(clicked.name) && !/^iron/.test(clicked.name)) return set(loc.x, loc.y, loc.z, clicked.name, { ...q, open: q.open === "true" ? "false" : "true" }), true;
+      if (world.hooks?.open(p, clicked, [loc.x, loc.y, loc.z])) return true;
       if (clicked.interactive && !/hopper_|candle|redstone_wire|flower_pot/.test(clicked.name) && !clicked.replaceable) return no(`opened ${clicked.name}`);
     }
     if (!item) return no("empty hand");
@@ -135,33 +136,67 @@ async function createWorld({ ground = 64, size = 5, build = () => {}, strictFace
   const sendAll = p => p.c.write("window_items", { windowId: 0, stateId: 1, items: p.slots.map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) });
   function give(name, item, count) { const p = players.get(name), type = registry.itemsByName[item]; let left = count; const max = type.stackSize;
     for (let s = 9; s < 45 && left > 0; s++) { const i = p.slots[s]; if (i && (i.name !== item || i.count >= max)) continue; const n = Math.min(left, max - (i?.count || 0)); p.slots[s] = new Item(type.id, (i?.count || 0) + n); left -= n; } sendAll(p); return count - left; }
+  function take(name, item, count) { const p = players.get(name); let left = count; for (let s = 9; s < 45 && left > 0; s++) { const i = p.slots[s]; if (i?.name !== item) continue; const n = Math.min(left, i.count); p.slots[s] = i.count > n ? new Item(i.type, i.count - n) : null; left -= n; } sendAll(p); return count - left; }
   let tp = 1; const teleport = (name, q) => { const p = players.get(name); p.pos = q.clone(); p.top = q.y; p.c.write("position", { teleportId: tp++, x: q.x, y: q.y, z: q.z, dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, flags: {} }); };
+  // Over to another world. The blocks are the same in all of them; what matters is that the bot is told.
+  const WORLDS = ["overworld", "overworld_caves", "the_end", "the_nether"];
+  const warp = (name, q, world) => {
+    const p = players.get(name); if (p.world !== world) {
+      p.world = world; p.c.write("respawn", { worldState: { ...registry.loginPacket.worldState, dimension: WORLDS.indexOf(world), name: `minecraft:${world}` }, copyMetadata: 3 }); sendChunks(p.c, world !== "overworld");
+      p.c.write("update_health", { health: 20, food: 20, foodSaturation: 5 }); sendAll(p);
+    } teleport(name, q);
+  };
+  // The End and the Nether are 256 high and start at 0, so the same blocks go into other chunks there.
+  const low = from => { const c = new Chunk({ minY: 0, worldHeight: 256 }), q = new Vec3(0, 0, 0); for (q.y = 40; q.y < 90; q.y++) for (q.x = 0; q.x < 16; q.x++) for (q.z = 0; q.z < 16; q.z++) { const s = from.getBlockStateId(q); if (s) c.setBlockStateId(q, s); } return c; };
+  const sendChunks = (c, other = false) => { for (const [k, was] of chunks) { const chunk = other ? low(was) : was; const [x, z] = k.split(",").map(Number); c.write("map_chunk", { x, z, groundUp: true, heightmaps: registry.version[">="]("1.21.5") ? [] : { type: "compound", name: "", value: {} }, chunkData: chunk.dump(), blockEntities: [], ...chunk.dumpLight() }); } };
+  const tell = (name, text) => players.get(name)?.c.write("system_chat", { content: { type: "string", value: text }, isActionBar: false });
+  // An animal that stands there, dies on the third hit, and what it leaves goes to whoever hit it.
+  const beasts = new Map(), spawnMob = (name, kind, q, drop, many = 2) => { const id = nextId++; beasts.set(id, { id, kind, q, drop, many, hp: 3 }); players.get(name).c.write("spawn_entity", { entityId: id, objectUUID: "00000000-0000-4000-8000-" + String(id).padStart(12, "0"), type: registry.entitiesByName[kind].id, x: q.x, y: q.y, z: q.z, velocity: { x: 0, y: 0, z: 0 }, pitch: 0, yaw: 0, headPitch: 0, objectData: 0 }); };
+  const hit = (p, id) => { const b = beasts.get(id); if (!b) return; if (p.pos.distanceTo(b.q) > 4.5) return no("hit from too far"); if (--b.hp) return; beasts.delete(id); p.c.write("entity_destroy", { entityIds: [id] }); give(p.name, b.drop, b.many); };
+  // With world.loot set, what is dug drops as an item and whoever dug it picks it up, like in the game.
+  const dropFor = (p, name, x, y, z) => {
+    const id = nextId++, one = Item.toNotch(new Item(registry.itemsByName[name].id, 1));
+    p.c.write("spawn_entity", { entityId: id, objectUUID: "00000000-0000-4000-8000-" + String(id).padStart(12, "0"), type: registry.entitiesByName.item.id, x: x + 0.5, y: y + 0.1, z: z + 0.5, velocity: { x: 0, y: 0, z: 0 }, pitch: 0, yaw: 0, headPitch: 0, objectData: 0 }); p.c.write("entity_metadata", { entityId: id, metadata: [{ key: 8, type: "item_stack", value: one }] });
+    setTimeout(() => { if (!players.has(p.name)) return; p.c.write("collect", { collectedEntityId: id, collectorEntityId: p.id, pickupItemCount: 1 }); give(p.name, name, 1); p.c.write("entity_destroy", { entityIds: [id] }); }, 150);
+  };
   let onChat = () => {};
   server.on("playerJoin", c => {
-    const id = nextId++, p = { c, id, name: c.username, slots: Array(46).fill(null), held: 0, pos: (spawns.get(c.username) || new Vec3(8.5, 65, 8.5)).clone(), yaw: 0, pitch: 0, sneak: false, top: (spawns.get(c.username) || { y: 65 }).y };
+    const id = nextId++, p = { c, id, name: c.username, slots: Array(46).fill(null), held: 0, pos: (spawns.get(c.username) || new Vec3(8.5, 65, 8.5)).clone(), yaw: 0, pitch: 0, sneak: false, world: "overworld", top: (spawns.get(c.username) || { y: 65 }).y };
     c.write("login", { ...registry.loginPacket, entityId: id });
-    for (const [k, chunk] of chunks) { const [x, z] = k.split(",").map(Number); c.write("map_chunk", { x, z, groundUp: true, heightmaps: registry.version[">="]("1.21.5") ? [] : { type: "compound", name: "", value: {} }, chunkData: chunk.dump(), blockEntities: [], ...chunk.dumpLight() }); }
+    sendChunks(c);
     players.set(c.username, p); c.write("update_health", { health: 20, food: 20, foodSaturation: 5 }); teleport(c.username, p.pos); sendAll(p);
     const moved = q => { p.pos = new Vec3(q.x, q.y, q.z); if (q.y < -70) { log.fell = (log.fell || 0) + 1; teleport(c.username, spawns.get(c.username) || new Vec3(8.5, 65, 8.5)); } }, turned = q => { p.yaw = q.yaw; p.pitch = q.pitch; };
-    c.on("position", moved); c.on("position_look", q => { moved(q); turned(q); }); c.on("look", turned); c.on("held_item_slot", q => { p.held = q.slotId; });
+    c.on("position", moved); c.on("position_look", q => { moved(q); turned(q); }); c.on("look", turned); 
+    // The change of hand and the question for statistics are handled in order, but not while the server stands still.
+    const inOrder = fn => world.stalled > Date.now() ? setTimeout(() => inOrder(fn), world.stalled - Date.now()) : fn();
+    c.on("held_item_slot", q => inOrder(() => { p.held = q.slotId; })); c.on("client_command", q => { if (q.actionId === 1 || q.actionId === "request_stats" || q.payload === 1) inOrder(() => c.write("statistics", { entries: [] })); });
     c.on("player_input", q => { p.sneak = !!(q.inputs?.shift ?? q.inputs?.sneak); }); c.on("entity_action", q => { if (/sneak/.test(q.actionId)) p.sneak = q.actionId === "start_sneaking"; if (q.actionId === 0) p.sneak = true; if (q.actionId === 1) p.sneak = false; });
+    // As in the game: with one half of a bed or door the other half goes too.
+    const other = (x, y, z, d) => {
+      const f = DIRS[d.props.facing], s = d.props.part === "head" ? -1 : 1, o = /_bed$/.test(d.name) ? [x + f[0] * s, y, z + f[2] * s] : /_door$/.test(d.name) ? [x, y + (d.props.half === "upper" ? -1 : 1), z] : null;
+      if (o && at(...o)?.name === d.name) setSid(...o, 0);
+    };
     c.on("block_dig", q => {
       const { x, y, z } = q.location, d = at(x, y, z); if (q.status > 2) return; const instant = q.status === 0 && d?.hardness === 0;
-      if ((q.status === 2 || instant) && d && !d.air && !d.fluid) { if (Math.hypot(eyeOf(p).x - x - 0.5, eyeOf(p).y - y - 0.5, eyeOf(p).z - z - 0.5) > 6) no("dig too far"); else { log.broken.push(d.name); setSid(x, y, z, 0); if (/chest$/.test(d.name)) afterChange(x, y, z); const it = itemFor(d.name, registry); if (it && /cobble|dirt|_slab|glass/.test(it) && give(c.username, it, 1)) {} } }
+      if ((q.status === 2 || instant) && d && !d.air && !d.fluid) { if (Math.hypot(eyeOf(p).x - x - 0.5, eyeOf(p).y - y - 0.5, eyeOf(p).z - z - 0.5) > 6) no("dig too far"); else { log.broken.push(d.name); setSid(x, y, z, 0); other(x, y, z, d); world.hooks?.dug(p, d.name, [x, y, z]); if (/chest$/.test(d.name)) afterChange(x, y, z); const it = world.loot ? world.loot(d.name) : itemFor(d.name, registry); if (it && world.loot) dropFor(p, it, x, y, z); else if (it && (world.loot || /cobble|dirt|_slab|glass/.test(it)) && give(c.username, it, 1)) {} } }
       c.write("acknowledge_player_digging", { sequenceId: q.sequence });
     });
     c.on("block_place", q => { const { x, y, z } = q.location, n = DIRS[NAMES[q.direction]]; place(p, q); for (const [a, b, d] of [[x, y, z], [x + n[0], y + n[1], z + n[2]]]) if (col(a, d)) c.write("block_change", { location: { x: a, y: b, z: d }, type: sidAt(a, b, d) }); sendAll(p); c.write("acknowledge_player_digging", { sequenceId: q.sequence }); });
+    c.on("attack", q => hit(p, q.entityId)); c.on("use_entity", q => { if (q.mouse === 1) hit(p, q.target); });
     c.on("use_item", q => { pour(p); c.write("acknowledge_player_digging", { sequenceId: q.sequence }); });
-    c.on("window_click", q => { if (q.mode === 2) { const h = 36 + q.mouseButton, t = p.slots[h]; p.slots[h] = p.slots[q.slot]; p.slots[q.slot] = t; } else if (q.mode === 0 && q.slot >= 0) { const t = p.slots[q.slot]; p.slots[q.slot] = p.cursor || null; p.cursor = t; } sendAll(p); });
-    const said = m => { log.chat.push([c.username, m]); onChat(c.username, m); }; c.on("chat_command", q => said("/" + q.command)); c.on("chat_command_signed", q => said("/" + q.command)); c.on("chat_message", q => said(q.message));
+    c.on("close_window", () => world.hooks?.close(p));
+    c.on("window_click", q => { if (world.hooks) return world.hooks.click(p, q); if (q.mode === 2) { const h = 36 + q.mouseButton, t = p.slots[h]; p.slots[h] = p.slots[q.slot]; p.slots[q.slot] = t; } else if (q.mode === 0 && q.slot >= 0) { const t = p.slots[q.slot]; p.slots[q.slot] = p.cursor || null; p.cursor = t; } sendAll(p); });
+    const said = m => { log.chat.push([c.username, m]); if (!world.before?.(c.username, m)) onChat(c.username, m); }; c.on("chat_command", q => said("/" + q.command)); c.on("chat_command_signed", q => said("/" + q.command)); c.on("chat_message", q => said(q.message));
     c.on("end", () => players.delete(c.username));
   });
   const bots = [];
-  async function join(name, pos) {
-    spawns.set(name, pos); const bot = mineflayer.createBot({ host: "127.0.0.1", port, username: name, version: VERSION, hideErrors: false }); bot.loadPlugin(pathfinder); bots.push(bot);
+  async function join(name, pos, early = null) {
+    spawns.set(name, pos); const bot = mineflayer.createBot({ host: "127.0.0.1", port, username: name, version: VERSION, hideErrors: false }); bot.loadPlugin(pathfinder); if (process.env.CORE_WALKING) require("../../../../core/src/bot/walking").install(bot); bots.push(bot); early?.(bot);   // before the bot is in the world
+
     await new Promise((ok, bad) => { bot.once("spawn", ok); bot.once("error", bad); bot.once("kicked", r => bad(new Error(JSON.stringify(r)))); }); await bot.waitForChunksToLoad?.(); return bot;
   }
   // Players see each other (their places only).
-  return { registry, facts: f, at, set, give, teleport, join, players, log, goals, key, onChat: fn => { onChat = fn; }, close() { for (const b of bots) try { b.quit(); } catch {} setTimeout(() => server.close(), 100); } };
+  const world = { registry, facts: f, at, set, give, take, spawnMob, teleport, warp, tell, join, players, log, goals, key, onChat: fn => { onChat = fn; }, close() { for (const b of bots) try { b.quit(); } catch {} setTimeout(() => server.close(), 100); } };
+  return world;
 }
 module.exports = { createWorld, VERSION };

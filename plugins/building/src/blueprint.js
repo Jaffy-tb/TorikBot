@@ -68,7 +68,7 @@ class Blueprint {
     for (const [i, v] of this.bright) out.bright.set(move(i), v);
     for (const [i, v] of this.late) out.late.set(move(i), v);
     const box = b => { const [x1, z1] = spot(b.x1, b.z1), [x2, z2] = spot(b.x2, b.z2); return { x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: b.y1, y2: b.y2, z1: Math.min(z1, z2), z2: Math.max(z1, z2) }; };
-    out.dark = this.dark.map(box); out.sealed = this.sealed.map(box); if (this.entrance) { const [x, z] = spot(this.entrance.x, this.entrance.z); out.entrance = { x, y: this.entrance.y, z }; } out.areas = this.areas.map(a => ({ ...a, box: box(a.box) }));
+    out.dark = this.dark.map(box); out.sealed = this.sealed.map(box); if (this.entrance) { const [x, z] = spot(this.entrance.x, this.entrance.z); out.entrance = { x, y: this.entrance.y, z }; } if (this.doors) out.doors = this.doors.map(d => { const [x, z] = spot(d.x, d.z); return { x, y: d.y, z }; }); out.areas = this.areas.map(a => ({ ...a, box: box(a.box) }));
     if (this.door) { const [x, z] = spot(this.door.x, this.door.z); out.door = { x, y: this.door.y, z }; }
     for (const k of ["notes", "label", "groups", "report", "way", "top"]) if (this[k]) out[k] = this[k];
     return out.rotated(turns - 1);

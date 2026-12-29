@@ -20,7 +20,7 @@ function uses(core, name) {
 }
 
 function createContext(name, core) {
-  const { connection, bots, navigation, cancellation, queue, db, log, settings, router, registry } = core;
+  const { connection, bots, navigation, cancellation, queue, db, log, settings, router, registry, storages = null } = core;
   const tag = { plugin: name };
   // Without the storage plugin no bot is the storage bot: every bot can take a job.
   const storageOff = !!core.storageOff;
@@ -53,7 +53,11 @@ function createContext(name, core) {
       // the storage bot first, then the helpers. fn(id, on) returns an error string to refuse.
       storageBotIds: () => storageOff ? [] : bots?.storageBotIds ? bots.storageBotIds() : [bots?.storageBotId?.()].filter(x => x != null),
       storageHelperIds: () => !storageOff && bots?.storageHelperIds ? bots.storageHelperIds() : [],
-      isStorageBot: id => storageOff ? false : bots?.isStorageBot ? bots.isStorageBot(id) : id === bots?.storageBotId?.(),
+      // The storage bots of other storages (storages/index.js) count too, except for the storage
+      // plugin itself: each copy of it only works with its own bots.
+      isStorageBot: id => storageOff ? false : (bots?.isStorageBot ? bots.isStorageBot(id) : id === bots?.storageBotId?.()) || (name !== "storage" && !!storages?.isStorageBot(id)),
+      // For jobs that take from or put into the main storage: refuses a bot of another one (rc.121).
+      mainStorageOnly: id => { const why = storages?.refuses(id); if (why) throw Object.assign(new Error(why), { status: 409 }); },
       addStorageHelperVeto: fn => bots?.addStorageHelperVeto?.(fn),
       // fn(mineflayerBot, { id, name }) runs for every new connection of every bot
       // (reconnects too). Attach listeners to that bot object; they end with it.
@@ -64,7 +68,24 @@ function createContext(name, core) {
       // "fishing". Bots with a role get that role's pages (TorikUI.registerPage with
       // scope "role"). Call rolesChanged() whenever the answer may have changed.
       addRole: fn => bots?.addRoleProvider(fn),
-      rolesChanged: () => bots?.rolesChanged()
+      rolesChanged: () => bots?.rolesChanged(),
+      // New accounts, as with "Generate new cracked account" on the Bots page: a random name, the saved
+      // default password, the saved login messages. newAccount() makes one (not joined yet) and returns
+      // { id, name, username }; join(id) switches its log-in on. A bot the server turned away because of
+      // its limit on accounts (or, on a proxy, a ban) has state.refused, the server's own words. It stays off: don't go on
+      // making accounts then, and don't try another VPN.
+      canMakeAccounts: () => !!bots?.newAccountDefaults?.().hasPassword,
+      newAccount: () => { const s = bots.generateAccount({}); bots.events?.emit("roles-changed"); return { id: s.id, name: s.account.name, username: s.account.username }; },
+      join: id => { bots.setLogin(id, true); },
+      // rc.125, for a bot that is only in the game while a plugin needs it: visit(id) logs it on without
+      // touching its Log in switch, leave(id) logs it off and switches that off. stayOut(fn): fn(id) true
+      // means "Log in all", the login times and the program's start pass that bot by.
+      visit: id => { bots.visit(id, true); },
+      leave: id => { bots.visit(id, false, { forGood: true }); },
+      stayOut: fn => bots?.addStayOut?.(fn),
+      // fn() -> [{ x, z, r }]: coordinates near these are taken out of logs, errors and consoles. A bot
+      // with bot.torikSecret() true doesn't show where it is either (system/secret-places.js).
+      secretPlaces: fn => require("../system/secret-places").add(fn)
     },
     navigation: { navigate: navigation.navigate, ready: navigation.ready },
     // Bot speed (Settings → General): ask it for delays instead of hard-coding them.
@@ -75,6 +96,9 @@ function createContext(name, core) {
     lib: require("../shared"),
     cancellation,
     db,
+    // More than one storage (storages/index.js): only the storage plugin sets them up. own: this copy
+    // of the plugin runs another storage, { shared: its view of TorikBotShared, storage: { id, name, dimension } }.
+    ...(name === "storage" ? { storages, own: core.own || null } : {}),
     log: pluginLog,
     logScoped: scoped,
     config: Object.freeze({ ...settings, dashboardPassword: undefined }),
@@ -83,7 +107,7 @@ function createContext(name, core) {
       // enqueue(type, payload, { botId }) pins a task to one bot. register options lanes:'any'
       // and exclusive (rc.65) let storage helpers run a task type. busy(id)/blocker(id): one
       // bot's lane (default the storage bot); anyBusy(); lanes() lists every storage bot's lane.
-      list: queue.list, busy: queue.busy, anyBusy: queue.anyBusy, lanes: queue.lanes, blocker: queue.blocker, cancel: queue.cancel, cancelAll: queue.cancelAll,
+      list: queue.list, busy: (...id) => (id[0] != null && name !== "storage" && storages?.workerFor(id[0])?.queue || queue).busy(...id), anyBusy: queue.anyBusy, lanes: queue.lanes, blocker: queue.blocker, cancel: queue.cancel, cancelAll: queue.cancelAll,
       processQueue: queue.processQueue, events: queue.events,
       automationPaused: queue.automationPaused, pauseAutomation: queue.pauseAutomation, resumeAutomation: queue.resumeAutomation
     },
@@ -176,4 +200,4 @@ async function shutdownPlugins(records, registry) {
   for (const r of records.slice().reverse()) { try { await r.instance?.shutdown?.(); } catch {} }
 }
 
-module.exports = { API_VERSION, createContext, createRegistry, discover, disabledSet, setEnabled, uses, loadPlugins, shutdownPlugins, Router: express.Router };
+module.exports = { readMeta, API_VERSION, createContext, createRegistry, discover, disabledSet, setEnabled, uses, loadPlugins, shutdownPlugins, Router: express.Router };

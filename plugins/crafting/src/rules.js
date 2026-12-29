@@ -8,6 +8,7 @@
 const recipes = require("./recipes");
 
 const MAX_PER_ORDER = 2000;
+const MAX_TO_BUY = 256;   // a keep-in-stock rule has ingredients bought for at most this many at a time
 const TYPES = ["all", "keep"];
 
 // What "all" holds back: `keep` of every item the item's recipe uses directly
@@ -22,9 +23,9 @@ function reserveFor(reg, rule) {
 }
 
 // Largest amount (<= cap) storage has everything for, given the reserve held back.
-function feasible(reg, item, cap, stock) {
+function feasible(reg, item, cap, stock, opts) {
   if (cap < 1) return { count: 0, plan: null };
-  const planFor = m => recipes.plan(reg, [{ name: item, count: m }], stock);
+  const planFor = m => recipes.plan(reg, [{ name: item, count: m }], stock, opts);
   const one = planFor(1);
   if (one.missing.size) return { count: 0, plan: one };
   const full = planFor(cap);
@@ -36,7 +37,7 @@ function feasible(reg, item, cap, stock) {
 
 // How many a rule wants right now: { count, reserve, note }.
 // stock(name) = unreserved plain count in Storage chests; totals(name) = Storage + Drop-Off.
-function evaluate(reg, rule, { stock, totals, max = MAX_PER_ORDER }) {
+function evaluate(reg, rule, { stock, totals, max = MAX_PER_ORDER, opts = {} }) {
   const label = n => reg.itemsByName?.[n]?.displayName || n;
   if (!rule.enabled) return { count: 0, reserve: {}, note: "Off" };
   if (!recipes.recipesFor(reg).has(rule.output)) return { count: 0, reserve: {}, note: `${label(rule.output)} has no crafting recipe` };
@@ -46,10 +47,10 @@ function evaluate(reg, rule, { stock, totals, max = MAX_PER_ORDER }) {
     const have = totals(rule.output);
     const short = Math.max(0, (rule.target || 0) - have);
     if (!short) return { count: 0, reserve, note: `Has ${have} of ${rule.target}` };
-    const f = feasible(reg, rule.output, Math.min(short, max), held);
+    const f = feasible(reg, rule.output, Math.min(short, max), held, opts);
     if (!f.count) {
       const miss = f.plan ? recipes.describe(reg, f.plan).missing.map(m => `${m.count} ${m.label}`).join(", ") : "";
-      return { count: 0, reserve, note: `Has ${have} of ${rule.target}; storage is short of ${miss || "ingredients"}` };
+      return { count: 0, reserve, short, missing: recipes.plan(reg, [{ name: rule.output, count: Math.min(short, MAX_TO_BUY) }], held, opts).missing, note: `Has ${have} of ${rule.target}; storage is short of ${miss || "ingredients"}` };
     }
     return { count: f.count, reserve, note: `Has ${have} of ${rule.target}; crafting ${f.count}` };
   }
@@ -60,4 +61,4 @@ function evaluate(reg, rule, { stock, totals, max = MAX_PER_ORDER }) {
   return { count: f.count, reserve, note: `Crafting ${f.count}${f.count >= max ? " (more after this batch)" : ""}${kept ? `, keeping ${kept}` : ""}` };
 }
 
-module.exports = { evaluate, reserveFor, feasible, TYPES, MAX_PER_ORDER };
+module.exports = { evaluate, reserveFor, feasible, TYPES, MAX_PER_ORDER, MAX_TO_BUY };

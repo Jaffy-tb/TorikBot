@@ -188,6 +188,7 @@ function tick() {
   let all; try { all = lanes(); } catch (e) { log('warn', 'Storage bot check failed', { error: e.message }); return; }
   try { dropStalePinned(all); } catch (e) { log('warn', 'Stale task check failed', { error: e.message }); }
   const queued = () => tasks.active().filter(t => t.status === 'queued');
+  try { sortNow(all); } catch (e) { log('warn', 'Drop-Off check failed', { error: e.message }); }
   let upkeepChecked = false;
   for (const lane of all) {
     if (!lane.online || lane.busy) continue;
@@ -310,6 +311,15 @@ function laneTick(lane, queued, markUpkeep) {
 // between steps when a Drop-Off task is waiting and carry on after it.
 const DROP_TASKS = ['monitor_dropoffs','sort_dropoff','sort_dropoffs'];
 function dropoffWaiting(elapsed = Infinity) { if (othersCover()) return false; return tasks.active(DROP_TASKS).some(t => t.status === 'queued' && (t.type !== 'monitor_dropoffs' || elapsed > 120000)); }
+// 1.28.4: somebody just closed a Drop-Off chest (dropoff-watch.js): sort it now instead of at the
+// next look (up to DROP_OFF_SCAN_SECONDS later). A running sort looks into the chest again itself.
+function sortNow(all) {
+  const watch = require('../storage/dropoff-watch');
+  if (!settings.autoSort || !watch.waiting() || pending(DROP_TASKS) || hold() || !all.some(l => l.online)) return;
+  if (!registry.list().some(c => c.enabled && c.role === 'storage')) return;
+  const chestIds = watch.take();
+  if (chestIds.length) tasks.enqueue('sort_dropoffs', { chestIds });
+}
 function dropoffMonitor() {
   if ((!settings.autoSort&&!settings.dropMonitor)||tasks.automationPaused()) return;
   const drops = registry.list().filter(c => c.enabled && c.role === "dropoff");

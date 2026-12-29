@@ -110,6 +110,9 @@ module.exports = function createGear(guard, claims) {
         if (hold.ended() || !bot.entity) return;
         if (guard.hide.active()) { hold.drop(OWNER); return; }
         const moved = await lib("teleport").teleportStill(bot, cmd, { waitMs: 25000, interrupted: () => hold.ended() || !bot.entity || guard.hide.active() });
+        if (!moved && lib("teleport").missing?.(bot, cmd)) {   // no /home on this server: on foot, if it isn't too far
+          await lib("teleport").walkHome(bot, { interrupted: () => hold.ended() || !bot.entity || guard.hide.active(), arrived: guard.nearHome }); there = home ? guard.nearHome() : false; break;
+        }
         there = home ? guard.nearHome() : moved;
       }
       if (hold.ended()) return;
@@ -221,7 +224,7 @@ module.exports = function createGear(guard, claims) {
 
   // The pieces of a kind that storage holds and this bot may take, the best first.
   function onOffer(kind) {
-    const api = guard.shared().storage; if (typeof api?.sources !== "function") return [];
+    const api = bot.torikAlone?.() ? bot.torikStorage?.() : guard.shared().storage; if (typeof api?.sources !== "function") return [];   // a crew on its own only has what its own storage holds
     const out = [];
     for (const name of items.namesOf(kind)) {
       let rows = []; try { rows = api.sources(name, { plain: false }) || []; } catch {}

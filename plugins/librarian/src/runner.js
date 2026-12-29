@@ -10,6 +10,7 @@
 // and Looting in one run): each librarian sells it every one of them it has, list order
 // first, then the books go into their own chests and it moves on to the next ones.
 const { Vec3 } = require("vec3");
+const rerolled = require("./rerolled");
 const inv = require("./inventory");
 const chests = require("./chests");
 const villagers = require("./villagers");
@@ -435,18 +436,27 @@ async function runCycle(opts) {
     try { await walk(new goals.GoalNear(hall.x, hall.y, hall.z, 2), "the villager hall", Math.max(60000, bot.entity.position.distanceTo(hall) * 1500)); }
     catch (e) { if (e && e.name === "CancelledError") throw e; walkError = e.message; problem(`couldn't walk to the villager hall: ${e.message}`); }
   }
+  // 1.4.33: bookshelves it placed and couldn't break: gone first, on every run that reached the hall.
+  if (!walkError && (!hall || bot.entity.position.distanceTo(hall) <= 16)) {
+    try { const got = await require("./shelves").clearPlaced({ bot, goals, walk, check, store, say }); if (got) say(`bookshelves: ${got} books from shelves it had left standing`, "info"); }
+    catch (e) { if (e && e.name === "CancelledError") throw e; if (!bot.entity) throw e; say(`bookshelves: couldn't clear one it left: ${e.message}`, "info"); }
+  }
   const center = hall || bot.entity.position;
-  let list = villagers.findVillagers(bot, { center, radius: cfg.searchRadius, profession: "librarian" }).slice(0, cfg.maxVillagers);
+  const around = () => villagers.findVillagers(bot, { center, radius: cfg.searchRadius, profession: "librarian" });
+  let seen = around();
   // Right after a restart (12:21, 2026-12-17) the RealisticVillagers librarians showed as 28
   // players whose tab-list entries hadn't arrived yet ("gmundefined pingundefined"): wait for
   // them a little before giving up.
-  for (let i = 0; i < 6 && !list.length; i++) {
+  for (let i = 0; i < 6 && !seen.length; i++) {
     check(); await wait(5000);
-    list = villagers.findVillagers(bot, { center, radius: cfg.searchRadius, profession: "librarian" }).slice(0, cfg.maxVillagers);
+    seen = around();
   }
+  // 1.4.34: villagers that are still being rerolled are left alone.
+  const list = rerolled.free(bot, seen).slice(0, cfg.maxVillagers), waiting = seen.length - rerolled.free(bot, seen).length;
   opts.fence?.grow(list.map(v => v.entity.position));   // the villagers it found are inside the walking area
   say(`around ${fmt(center)} (${cfg.searchRadius} blocks): ${villagers.describeNearby(bot, { center, radius: cfg.searchRadius })}`, "info");
-  if (!list.length) throw noLibrarians({ hall, center, radius: cfg.searchRadius, away: hall ? bot.entity.position.distanceTo(hall) : 0, walkError });
+  if (waiting) say(`leaving ${plural(waiting, "villager")} alone: Librarian reroll is still working on ${waiting === 1 ? "it" : "them"}`, "info");
+  if (!seen.length) throw noLibrarians({ hall, center, radius: cfg.searchRadius, away: hall ? bot.entity.position.distanceTo(hall) : 0, walkError });
   say(`${plural(list.length, "villager")} to try${list.some(v => v.kind === "realistic") ? " (RealisticVillagers ones can't show their type, so each one's offers are checked)" : ""}`, "info");
 
   const offersOf = new Map();   // villager -> offers seen this run
@@ -605,9 +615,9 @@ async function runCycle(opts) {
       const nearest = a => a.sort((x, y) => x.entity.position.distanceTo(me) - y.entity.position.distanceTo(me))[0];
       let acted = false;
       for (const k of open) {
-        const seller = nearest(list.filter(v => offersOf.has(vid(v)) && !tried.has(`${vid(v)}|${k}`) && sellsNow(v, k)));
+        const seller = nearest(rerolled.free(bot, list).filter(v => offersOf.has(vid(v)) && !tried.has(`${vid(v)}|${k}`) && sellsNow(v, k)));
         if (seller) { tried.add(`${vid(seller)}|${k}`); await visit(seller, new Set([k])); acted = true; break; }
-        const unseen = nearest(list.filter(v => !offersOf.has(vid(v))));
+        const unseen = nearest(rerolled.free(bot, list).filter(v => !offersOf.has(vid(v))));
         if (unseen) { await peek(unseen); acted = true; break; }
       }
       if (!acted) return;
@@ -658,19 +668,19 @@ async function runCycle(opts) {
   result.finished = Date.now();
   result.targets = [...state.values()].map(t => ({ name: t.name, fill: t.fill || null, have: t.have, done: t.done || t.remaining === 0, why: t.why || "" }));
   const kinds = Object.entries(result.byBook).map(([k, n]) => `${n} ${k}`).join(", ");
-  result.message = `bought ${plural(result.bought, "book")}${kinds ? ` (${kinds})` : ""} for ${result.spent} emeralds from ${plural(result.villagers, "librarian")}; ${result.stored} stored${stop ? `; stopped: ${stop}` : ""}${result.failed ? `; ${result.failed} failed` : ""}${result.crafting.length ? `; asked crafting for ${result.crafting.join(", ")}` : ""}`;
+  result.message = `bought ${plural(result.bought, "book")}${kinds ? ` (${kinds})` : ""} for ${result.spent} emeralds from ${plural(result.villagers, "librarian")}; ${result.stored} stored${waiting ? `; ${waiting} still being rerolled` : ""}${stop ? `; stopped: ${stop}` : ""}${result.failed ? `; ${result.failed} failed` : ""}${result.crafting.length ? `; asked crafting for ${result.crafting.join(", ")}` : ""}`;
   return result;
 }
 
 // Look at every librarian near the bot and list the books they sell (buys nothing).
 async function scan({ bot, cfg, goals, walk, fence, store, say = () => {}, check = () => {}, nameOf = books.enchantNamer() }) {
   const hall = cfg.hallSpot ? new Vec3(cfg.hallSpot.x, cfg.hallSpot.y, cfg.hallSpot.z) : null;
-  const list = villagers.findVillagers(bot, { center: hall || bot.entity.position, radius: cfg.searchRadius, profession: "librarian" }).slice(0, cfg.maxVillagers);
+  const list = rerolled.free(bot, villagers.findVillagers(bot, { center: hall || bot.entity.position, radius: cfg.searchRadius, profession: "librarian" })).slice(0, cfg.maxVillagers);
   fence?.grow(list.map(v => v.entity.position));
   const names = cfg.wanted.map(w => w.name);
   const out = [];
   for (const v of list) {
-    check();
+    check(); if (rerolled.busy(bot, v)) continue;
     const at = fmt(v.entity.position);
     try {
       // Back to the hall first when a trip (emeralds, putting books away) took the bot out of

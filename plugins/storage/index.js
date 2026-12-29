@@ -14,7 +14,7 @@ module.exports = {
     const db = ctx.db;
     require("./src/database/schema").migrate(db);
     // Protocol fixes must be in place before any bot connects.
-    try { require("./src/bot/protocol-patches").apply(); } catch (e) { ctx.log?.("warn", "Protocol fix failed", { error: e.message }); }
+    if (!ctx.own) try { require("./src/bot/protocol-patches").apply(); } catch (e) { ctx.log?.("warn", "Protocol fix failed", { error: e.message }); }
     // 1.14.0: "similar names" no longer splits food and other non-building groups. Update
     // chest labels once so the next Sort merges e.g. cooked salmon and cooked cod again.
     try {
@@ -46,9 +46,9 @@ module.exports = {
     // Storage helpers (core rc.65, Bots page): a helper uses the storage bot's settings (Drop-Off,
     // Storage and Trash chests, shulker work spot, rules), so there is nothing to set up for it.
     // It can't hold another job, and it can't stop helping while it carries items mid-transfer.
-    const shared = (globalThis.TorikBotShared = globalThis.TorikBotShared || {});
+    const shared = bridge.shared();
     shared.jobs = shared.jobs || {};
-    shared.jobs.storage = { label: "Storage", kind: "ongoing", has: id => isStorageBot(id) };
+    shared.jobs.storage = { label: "Storage", kind: "ongoing", has: id => isStorageBot(id) || !!ctx.storages?.isStorageBot(id) };
     ctx.bots?.addStorageHelperVeto?.((id, on) => {
       if (on) {
         for (const [name, j] of Object.entries(shared.jobs || {})) {
@@ -65,21 +65,26 @@ module.exports = {
     // bot broke but couldn't pick back up.
     require("./src/storage/roster").install(ctx.bots);
     // Human-like head movement for storage bots (looks along its path, glances at chests).
-    ctx.bots?.onConnect?.((bot, { id }) => { if (isStorageBot(id)) require("./src/bot/human-look").install(bot); });
-    try { require("./src/bot/human-look").install(ctx.bot.getBot()); } catch {}
+    ctx.bots?.onConnect?.((bot, { id }) => { if (isStorageBot(id)) { require("./src/bot/human-look").install(bot); require("./src/storage/dropoff-watch").watch(bot); } });
+    try { require("./src/bot/human-look").install(ctx.bot.getBot()); require("./src/storage/dropoff-watch").watch(ctx.bot.getBot()); } catch {}
     // 1.22.0: index what shulker boxes already in storage hold (once the item registry is known).
     let boxesIndexed = false;
     const indexBoxes = bot => { if (boxesIndexed || !bot?.registry) return; boxesIndexed = true; try { const n = require("./src/storage/inventory-index").rebuildShulkerIndex(bot.registry); if (n) ctx.log?.("info", `Indexed the contents of ${n} packed shulker box(es) already in storage`); } catch (e) { ctx.log?.("warn", "Shulker box index failed", { error: e.message }); } };
     ctx.bots?.onConnect?.((bot, { id }) => { if (id === ctx.bots.storageBotId?.()) indexBoxes(bot); });
     try { indexBoxes(ctx.bot.getBot()); } catch {}
+    // Pictures, and the storages of bases that stay apart, are the main storage's work.
+    if (!ctx.own) {
     // Custom item icons (ProjectE red matter...): keep a copy of the resource pack the server sends.
-    ctx.bots?.onConnect?.(bot => require("./src/storage/pack-capture").watch(bot, {
+    ctx.bots?.onConnect?.((bot, { id }) => require("./src/storage/pack-capture").watch(bot, {
+      hidden: !!ctx.bots.list?.().find(b => b.id === id)?.vpn,
       log: (level, msg) => ctx.log?.(level, msg),
       onSaved: () => { try { require("./src/storage/item-icons").packIcons().reload(); } catch {} }
     }));
     // Minecraft's own item pictures: downloaded from Mojang once, never bundled.
     let bundled = false; try { require.resolve("minecraft-assets"); bundled = true; } catch {}
     if (!bundled && process.env.NODE_ENV !== "test") setTimeout(() => require("./src/storage/mojang-assets").ensure({ log: (level, msg) => ctx.log?.(level, msg), onReady: () => require("./src/storage/item-icons").reload() }), 3000).unref();
+    if (ctx.storages) require("./src/plugin/own-storages").install(ctx);
+    }
     // Storage API for other plugins (smelting, crafting): globalThis.TorikBotShared.storage.
     require("./src/plugin/shared").install();
     ctx.schedule.tick(tasks.tick);

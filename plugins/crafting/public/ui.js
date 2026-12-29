@@ -24,8 +24,8 @@
       ["failed", "cancelled"].includes(o.status) ? `<button class="action" data-retry="${o.id}">Try again</button>` : "",
       o.status !== "running" ? `<button class="action" data-remove="${o.id}">Remove</button>` : ""
     ].join(" ");
-    return `<tr><td>#${o.id}</td><td><b>${esc(o.label)}</b>${o.fromRule ? ' <span class="muted">(rule)</span>' : o.requester ? ` <span class="muted">(for ${esc(o.requester)})</span>` : ""}</td><td>${o.made} / ${o.count}${o.status === "running" || o.made ? ` <span class="muted">(${pct}%)</span>` : ""}</td>
-      <td>${esc(statusText[o.status] || o.status)}</td><td class="muted">${esc(o.message || "")}</td><td style="white-space:nowrap">${buttons}</td></tr>`;
+    return `<tr><td>#${o.id}</td><td><b>${esc(o.label)}</b>${o.buy ? ' <span class="muted">(from the shop)</span>' : ""}${o.fromRule ? ' <span class="muted">(rule)</span>' : o.requester ? ` <span class="muted">(for ${esc(o.requester)})</span>` : ""}</td><td>${o.made} / ${o.count}${o.status === "running" || o.made ? ` <span class="muted">(${pct}%)</span>` : ""}</td>
+      <td>${esc(o.buy && o.status === "running" ? "Buying" : o.buy && o.status === "waiting" ? "Later" : statusText[o.status] || o.status)}</td><td class="muted">${esc(o.message || "")}</td><td style="white-space:nowrap">${buttons}</td></tr>`;
   }
 
   function render(section) {
@@ -41,6 +41,12 @@
     section.querySelector("#cr-condenser").innerHTML = !cond ? "" : cond.stopped
       ? `<p class="warn">Matter Condenser stopped: ${esc(cond.stopped)}. Look at the condenser first. <button class="action" type="button" data-condenser-resume>Resume</button></p>`
       : `<p class="muted">Matter Condenser: ${cond.pending ? `${cond.pending} diamond blocks are in it` : cond.lastBatch ? `last batch made ${cond.lastBatch.red} red matter from ${cond.lastBatch.blocks} diamond blocks` : "ready; the first batch is a test with 19 diamond blocks"}.</p>`;
+    const buy = data.buying || {}, sellLabel = c.buy.sell.replace(/_/g, " ");
+    if (c.buy.enabled && !buy.shop) warn.push("Buying needs a newer Shop plugin. Update it on the Plugins page.");
+    for (const k of ["buyEnabled", "buySell", "buyKeep", "buyDaily", "buyAlways", "buyNever"]) section.querySelector(`[name="${k}"]`).closest("label").hidden = !buy.shop && !c.buy.enabled;
+    section.querySelector("#cr-buying").innerHTML = !c.buy.enabled ? "" : buy.stopped
+      ? `<p class="warn">Buying stopped: ${esc(buy.stopped)}. Look at the bot and storage first. <button class="action" type="button" data-buying-resume>Resume</button></p>`
+      : `<p class="muted">Buying: ${buy.soldToday || 0} of at most ${c.buy.daily} ${esc(sellLabel)} sold today. ${c.buy.keep} always stay in storage.</p>`;
     section.querySelector("#cr-warn").innerHTML = warn.map(w => `<p class="warn">${esc(w)}</p>`).join("");
 
     const f = section.querySelector("#cr-settings");
@@ -56,6 +62,8 @@
       f.condenser.value = c.condenser ? `${c.condenser.x} ${c.condenser.y} ${c.condenser.z}` : "";
       f.condenserKeepBlocks.value = c.condenserKeepBlocks;
       f.dumpChestName.value = c.dumpChestName;
+      f.buyEnabled.checked = !!c.buy.enabled; f.buySell.value = c.buy.sell; f.buyKeep.value = c.buy.keep; f.buyDaily.value = c.buy.daily;
+      f.buyAlways.value = c.buy.always.join(", "); f.buyNever.value = c.buy.never.join(", ");
     }
     const r = data.running;
     const bot = data.bots.find(b => b.id === c.botId);
@@ -109,6 +117,7 @@
       <div id="cr-warn"></div>
       <p id="cr-now"></p>
       <div id="cr-condenser"></div>
+      <div id="cr-buying"></div>
       <h3>Craft</h3>
       <form id="cr-add" class="bot-form">
         <label>Item<input name="item" list="cr-items" placeholder="Chest" autocomplete="off"></label>
@@ -122,7 +131,7 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="button secondary" id="cr-pause" type="button">Pause</button><button class="button secondary" id="cr-clear" type="button">Remove finished</button><button class="button secondary" id="cr-empty" type="button">Return supply chest to storage</button></div>
       <div id="cr-orders"></div>
       <h3>Auto-crafting rules</h3>
-      <p class="muted">Rules run by themselves whenever the queue is empty. Keep-in-stock rules go first, then craft-all rules. Each check queues one order (up to 2000 items), and when it's done the rule checks storage again. Rules only use what storage has; they never send other bots to fetch ingredients.</p>
+      <p class="muted">Rules run by themselves whenever the queue is empty. Keep-in-stock rules go first, then craft-all rules. Each check queues one order (up to 2000 items), and when it's done the rule checks storage again. Rules only use what storage has; they never send other bots to fetch ingredients. If buying is on, a keep-in-stock rule may have what only the shop sells bought.</p>
       <div id="cr-rules" class="bot-list"></div>
       <form id="cr-add-all" class="bot-form">
         <label>Craft everything into<input name="output" list="cr-items" placeholder="Block of Diamond" autocomplete="off"></label>
@@ -144,6 +153,12 @@
         <label>Matter Condenser position (makes Red Matter from diamond blocks, at most one shulker box at a time)<input name="condenser" placeholder="x y z"></label>
         <label>Diamond blocks the condenser always leaves in storage<input name="condenserKeepBlocks" type="number" min="0"></label>
         <label>Put results in the Drop-Off chest named<input name="dumpChestName" maxlength="40"></label>
+        <label class="inline" style="grid-column:1/-1"><input type="checkbox" name="buyEnabled"> Buy what no bot can gather, smelt or craft from the server's shop (needs the Shop and Controller plugins). The crafting bot sells just enough of the item below to pay for it.</label>
+        <label>Item to sell for the money<input name="buySell" placeholder="diamond_block"></label>
+        <label>Always keep this many of it in storage<input name="buyKeep" type="number" min="0"></label>
+        <label>Sell and spend at most this many of it a day<input name="buyDaily" type="number" min="0"></label>
+        <label>Buy these even if a bot could get them (item names, commas between)<input name="buyAlways" placeholder="string, feather"></label>
+        <label>Never buy these<input name="buyNever" placeholder="elytra"></label>
         <p class="muted">Click speed follows <a href="/general">Settings → General → Bot speed</a>.</p>
         <div><button class="button" type="submit">Save settings</button></div>
       </form>`;
@@ -212,6 +227,11 @@
       try { const r = await TorikUI.api("/api/crafting/condenser/resume", { method: "POST" }); TorikUI.toast(r.message); await load(section); }
       catch (err) { TorikUI.toast(err.message); }
     };
+    section.querySelector("#cr-buying").onclick = async e => {
+      if (!e.target.closest("[data-buying-resume]")) return;
+      try { const r = await TorikUI.api("/api/crafting/buying/resume", { method: "POST" }); TorikUI.toast(r.message); await load(section); }
+      catch (err) { TorikUI.toast(err.message); }
+    };
     const s = section.querySelector("#cr-settings");
     s.oninput = () => { s.dataset.touched = "1"; s.supplyChestId.closest("label").hidden = s.source.value !== "supply"; };
     s.onsubmit = async e => {
@@ -224,7 +244,8 @@
           botId: s.botId.value, source: s.source.value, supplyChestId: s.supplyChestId.value,
           table: parts.length === 3 ? { x: parts[0], y: parts[1], z: parts[2] } : null,
           condenser: cp.length === 3 ? { x: cp[0], y: cp[1], z: cp[2] } : null, condenserKeepBlocks: Number(s.condenserKeepBlocks.value),
-          tableRadius: Number(s.tableRadius.value), dumpChestName: s.dumpChestName.value
+          tableRadius: Number(s.tableRadius.value), dumpChestName: s.dumpChestName.value,
+          buy: { enabled: s.buyEnabled.checked, sell: s.buySell.value, keep: Number(s.buyKeep.value), daily: Number(s.buyDaily.value), always: s.buyAlways.value, never: s.buyNever.value }
         }) });
         delete s.dataset.touched; items = null; TorikUI.toast(r.message); await load(section);
       } catch (err) { TorikUI.toast(err.message); }

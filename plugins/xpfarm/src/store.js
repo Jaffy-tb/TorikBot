@@ -37,7 +37,7 @@ const DEFAULTS = Object.freeze({
   trashWhenFree: 1,         // or sooner, when this many empty slots or fewer are left
   sellHand: true,           // /trash didn't work: hold each drop and run the sell-hand command
   sellHandCommand: "/sell hand",
-  storeFallback: true       // neither worked: home trip, drops into the storage network's dumpchest
+  storeFallback: false      // neither worked: home trip, drops into the storage network's dumpchest (1.5.7: off unless asked for)
 });
 const GRINDER_DEFAULTS = Object.freeze({ watchRadius: 6 });
 const MODES = ["clear", "timer"];

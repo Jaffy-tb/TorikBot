@@ -34,7 +34,7 @@ module.exports = {
       allows: c.allows, mode: c.mode, jobsOf: c.jobsOf,
       acquire: c.acquire, busy: c.busy, hold: c.hold, pausedJob: c.pausedJob,
       request: c.request, clearCooldown: c.clearCooldown, clearCooldownsFor: c.clearCooldownsFor, supply: c.supply, need: c.need, status: c.status,
-      routeFor: c.routeFor,
+      routeFor: c.routeFor, gets: c.gets, dropBuys: c.dropBuys,   // 1.1.0: "buy" is a route too; gets() is without it
       // 1.0.10: crafting cancels requests its order no longer needs (it called cancel(), which wasn't here,
       // so a cancelled smelt of 475 iron ingots and its 512 raw iron gathering kept running).
       cancel: c.cancel,
@@ -70,8 +70,8 @@ module.exports = {
       const b = req.body || {};
       const item = String(b.item || "").trim().toLowerCase().replace(/^minecraft:/, "").replace(/\s+/g, "_");
       if (!item) throw err(400, "Which item?");
-      const kind = b.kind === "smelt" || b.kind === "gather" ? b.kind : c.routeFor(item);
-      if (!kind) throw err(400, `Nothing can gather or smelt ${item}`);
+      const kind = ["smelt", "gather", "buy"].includes(b.kind) ? b.kind : c.routeFor(item);
+      if (!kind) throw err(400, `Nothing can gather, smelt or buy ${item}`);
       c.clearCooldown(kind, item);   // asked for by hand: no cooldown
       const r = c.request({ kind, item, count: b.count, from: "dashboard", ref: `dashboard:${Date.now()}` });
       if (!r.ok) throw err(409, r.reason);

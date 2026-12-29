@@ -167,6 +167,7 @@ module.exports = {
         if (!shared.anvil?.makeOn) throw fail(409, "Kits needs the Auto anvil plugin 1.2.0 or newer (its code makes the books and puts them on).");
         if (botId() == null) throw fail(409, "Pick the kits bot first (Kits page → Settings).");
         if (botId() === ctx.bots.storageBotId?.()) throw fail(409, "The storage bot can't build kits. Pick another bot.");
+        ctx.bots.mainStorageOnly?.(botId());
         if (shared.anvil?.running?.() && shared.anvil?.botId?.() === botId()) throw fail(409, "That bot runs the Auto anvil job. Pick another bot for kits (or another bot for the Auto anvil).");
         inherit();
         if (!s.config().anvil) throw fail(409, "Set the kits anvil first (Kits page → Settings).");

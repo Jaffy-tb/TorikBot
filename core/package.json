@@ -1,6 +1,6 @@
 {
   "name": "torikbot-core",
-  "version": "1.0.0-rc.116",
+  "version": "1.0.0-rc.134",
   "private": true,
   "description": "TorikBot core: one Mineflayer bot, serial task queue, web dashboard and plugin host.",
   "main": "src/server.js",

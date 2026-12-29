@@ -13,6 +13,7 @@
 const recipes = require("./recipes");
 const rules = require("./rules");
 const condenserMod = require("./condenser");
+const buyingMod = require("./buying");
 const clicks = require("./clicks");
 const { openChest } = require("./open");
 const { Vec3 } = require("vec3");
@@ -30,7 +31,11 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   // ---- Controller plugin (optional): Auto bots and asking for missing ingredients ----
   const ctrl = () => { const c = shared().controller; return c && c.version >= 1 ? c : null; };
   // Items the controller can smelt are reported as missing themselves, not as a scarcer form.
-  const planOpts = () => ({ obtainable: n => ctrl()?.routeFor?.(n) === "smelt" });
+  // Likewise items to buy (buying.js), where buying the item beats buying what it's made of.
+  const baseRoute = n => { const c = ctrl(); try { return (c?.gets || c?.routeFor)?.(n) || null; } catch { return null; } };
+  const regNow = () => botOf(store.config().botId)?.registry || null;
+  const planOpts = () => ({ obtainable: n => { const base = baseRoute(n); return base === "smelt" || buying.itself(regNow(), n, base); } });
+  const isBuy = o => store.ruleOf?.(o)?.type === "buy";
   const SORT_GRACE_MS = 10 * 60000;   // gathered items go through the dumpchest; give the storage bot time to sort them in
   const MAX_ASKS = 5;                 // ask for the same order's ingredients at most this many times
   const list = (m, L) => [...m].map(([n, c]) => `${c} ${L(n)}`).join(", ");
@@ -47,7 +52,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const res = c.supply({ from: `crafting order #${order.id}`, ref: `crafting:${order.id}`, items: [...missing], chain: [`craft:${order.item}`], fresh });
     const hard = res.refused.filter(r => !r.cooldown), soft = res.refused.filter(r => r.cooldown);
     if (hard.length) return { ok: false, reason: hard.map(r => `${L(r.item)}: ${r.reason}`).join("; ") };
-    const what = [...res.requests.map(r => `${r.kind === "smelt" ? "smelting" : "gathering"} ${L(r.item)} (request #${r.id})`),
+    const what = [...res.requests.map(r => `${r.kind === "smelt" ? "smelting" : r.kind === "buy" ? "buying" : "gathering"} ${L(r.item)} (request #${r.id})`),
       ...soft.map(r => `${L(r.item)} later (${r.reason})`)].join(", ");
     const retryAt = soft.length ? now() + Math.max(...soft.map(r => r.retryInMs || 60000)) : null;
     store.update(order.id, { status: "waiting", wait: { requests: res.requests.map(r => r.id), rounds: w.rounds + (countRound ? 1 : 0), doneAt: null, retryAt }, message: `Missing ${list(missing, L)}: ${what}` });
@@ -57,6 +62,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   // A waiting order: are its requests done, and are the items in storage yet?
   function checkWaiting(order, api, reg, L) {
     const c = ctrl(), w = store.waitOf(order);
+    // A purchase waiting for tomorrow's limit, or for more to sell.
+    if (isBuy(order)) { if (!w?.until || now() >= w.until) store.update(order.id, { status: "queued", wait: { ...w, until: null }, message: "Looking at the shop again" }); return; }
     if (!c || !w) { store.update(order.id, { status: "queued", message: "Trying again" }); return; }
     const st = c.status(w.requests || []);
     const bad = st.filter(r => r.status === "failed" || r.status === "cancelled");
@@ -79,7 +86,9 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     }
     if (open.length) {
       const msg = `Waiting for ${open.map(r => `${L(r.item)} ${r.got}/${r.count}${r.bot ? ` (${r.bot})` : ""}`).join(", ")}`;
-      if (msg !== order.message) store.update(order.id, { message: msg });
+      // Its only open requests are purchases that rest: standing rules may go on meanwhile.
+      const resting = open.every(r => r.resting);
+      if (msg !== order.message || !!w.resting !== resting) store.update(order.id, { message: msg, wait: { ...w, resting } });
       return;
     }
     if (!reg) return;
@@ -96,7 +105,10 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // Still short. Only wait for the storage bot when the Drop-Off chests (the dumpchest) hold
     // some of what's missing; otherwise the shortfall is real (the owner: "dumpchest is empty, not
     // sure what it's waiting on"), so ask again right away for the rest.
-    const sorting = !api.basic && typeof api.totals === "function" && [...missing.keys()].some(n => { try { return api.totals(n) > api.stock(n, { plain: true }); } catch { return false; } });
+    // What was bought just now may not be counted anywhere yet: always give that the same time,
+    // so nothing is paid for twice.
+    const bought = st.some(r => r.kind === "buy" && r.status === "done");
+    const sorting = bought || !api.basic && typeof api.totals === "function" && [...missing.keys()].some(n => { try { return api.totals(n) > api.stock(n, { plain: true }); } catch { return false; } });
     if (sorting && !w.doneAt) { store.update(order.id, { wait: { ...w, doneAt: now() }, message: `Got them; waiting for the storage bot to sort them out of the dumpchest (still short of ${list(missing, L)})` }); return; }
     if (sorting && now() - w.doneAt < SORT_GRACE_MS) return;
     const a = askFor(order.id, missing, L, { fresh: true });
@@ -380,6 +392,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     stepAway: async (bot, p, far) => { if (bot.pathfinder && goals?.GoalInvert) await walker(bot)(new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, far)), "away from the condenser", 15000); },
     relog, report: require("./core-lib").report, invSlots, emptySlots, keepSet, pull: pullFromNetwork, unpack: unpackFirst, dump, pace: pause, setStage, now, log });
 
+  const buying = buyingMod.create({ store, shared, baseRoute, invSlots, emptySlots, keepSet, pull: pullFromNetwork, unpack: unpackFirst, dump, pace: pause, setStage, now, log });
+
   function registryOf(bot) { return bot?.registry || null; }
 
   // The biggest amount (<= remaining) that storage has everything for and that fits in the bot.
@@ -426,12 +440,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const L = n => label(bot, n);
     let made = order.made || 0;
     store.update(order.id, { status: "running", message: "Starting" });
-    io.say(`order #${order.id}: ${order.count} ${L(order.item)}`);
+    const byShop = isBuy(order);
+    io.say(`order #${order.id}: ${byShop ? "buying " : ""}${order.count} ${L(order.item)}`);
     let baseline = null, supplyUsed = false;
     const askedFor = new Set();   // item names this order had delivered to the supply chest
     try {
       const byCondenser = isCondenserItem(order.item);
-      const network = byCondenser || cfg.source !== "supply" || !!api.basic;
+      const network = byShop || byCondenser || cfg.source !== "supply" || !!api.basic;
       if (network && typeof api.reportContents !== "function") throw new Error("taking from the whole storage network needs the storage plugin 1.18.0 or newer (or choose a supply chest on the Crafting page)");
       // Home spot: the supply chest, or (whole network) the dumpchest.
       const supply = network ? (() => { const d = api.dropoffChest(bot, cfg.dumpChestName); if (!d) throw new Error(api.basic ? NO_PUT_CHEST : `no Drop-Off chest named "${cfg.dumpChestName}" to put results in`); return { id: d.id, name: d.detected_name || d.name, x: d.x, y: d.y, z: d.z }; })() : supplyChest(cfg, api);
@@ -450,6 +465,15 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       // Your chests: see what is really in them before planning.
       if (api.refresh) { setStage("looking into the chests"); await api.refresh(bot, { goals, walk: walker(bot), check: io.check, say: io.say }); io.check(); }
 
+      if (byShop) {
+        await buying.run({ bot, botId, config: cfg, api, io, order, L,
+          onMade: n => { made = Math.min(order.count, made + n); store.update(order.id, { made }); },
+          message: t => store.update(order.id, { message: t }) });
+        store.update(order.id, { status: "done", made, message: `Bought ${made} ${L(order.item)}; they're in the ${put(cfg)}${api.basic ? "" : " for the storage bot to sort"}` });
+        io.say(`order #${order.id} done: bought ${made} ${L(order.item)}`);
+        log("info", `[crafting] Order #${order.id} done: bought ${made} ${order.item}`);
+        return;
+      }
       if (byCondenser) {
         await condenser.run({ bot, cfg, api, io, order, collectOnly: store.ruleOf?.(order)?.type === "collect",
           hold: () => stopping ? "TorikBot is restarting; it carries on afterwards" : store.config().paused ? "Paused before the next batch" : null,
@@ -580,6 +604,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         // hand in what it carries, then wait in the queue.
         if (!stopping && bot.entity) { const k = keepSet(bot); try { await dump(bot, cfg, api, { check() {}, say: io.say }, i => k.has(i)); } catch (d) { io.say(`couldn't put the leftovers in the dumpchest: ${d.message}`, "alert"); } }
         store.update(order.id, { status: "queued", made, message: e.message });
+        return;
+      }
+      // Nothing went wrong: this purchase goes on later (tomorrow's limit, more to sell).
+      if (e.later) {
+        const k = keepSet(bot);
+        try { await dump(bot, cfg, api, { check() {}, say: io.say }, i => k.has(i)); } catch (d) { io.say(`couldn't put the leftovers in the dumpchest: ${d.message}`, "alert"); }
+        store.update(order.id, { status: "waiting", made, wait: { ...store.waitOf(store.order(order.id)), until: e.later }, message: e.message });
         return;
       }
       // Say why first, so the console shows the reason before the bot carries things back.
@@ -723,7 +754,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const list = store.rules?.() || [];
     if (!list.length || cfg.botId == null) return null;
     if (!force && Date.now() - rulesCheckedAt < 30000) return null;
-    if (store.active().length) return null;
+    // Orders that only wait for tomorrow's shopping don't hold the rules up.
+    if (store.active().some(o => !(o.status === "waiting" && (store.waitOf(o)?.resting || isBuy(o))))) return null;
     const bot = botOf(cfg.botId), reg = bot?.registry;
     if (!reg) return null;
     rulesCheckedAt = Date.now();
@@ -737,8 +769,9 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         const last = recent.find(o => store.ruleOf(o)?.id === rule.id);
         const failedAt = last?.status === "failed" ? Date.parse(String(last.updated_at).replace(" ", "T") + "Z") : 0;
         if (rule.enabled && failedAt && Date.now() - failedAt < 600000) { ruleNotes.set(rule.id, `Last order stopped (${last.message || "failed"}); tries again ${Math.ceil((600000 - (Date.now() - failedAt)) / 60000)} min after that`); continue; }
-        const ev = isCondenserItem(rule.output) ? condenserMod.evaluate(rule, cfg, store.condenserState(), { stock, totals }) : rules.evaluate(reg, rule, { stock, totals });
+        const ev = isCondenserItem(rule.output) ? condenserMod.evaluate(rule, cfg, store.condenserState(), { stock, totals }) : rules.evaluate(reg, rule, { stock, totals, opts: planOpts() });
         ruleNotes.set(rule.id, ev.note);
+        if (!ev.count && rule.enabled && rule.type === "keep") { const o = buyForRule(rule, ev, reg, totals, recent, n => label(bot, n)); if (o) return o; }
         if (ev.count > 0) {
           const o = store.add(rule.output, ev.count, { id: rule.id, type: rule.type, reserve: ev.reserve });
           log("info", `[crafting] Rule ${rule.type} ${rule.output}: queued order #${o.id} for ${ev.count}`);
@@ -747,6 +780,45 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       } catch (e) { ruleNotes.set(rule.id, `Check failed: ${e.message}`); }
     }
     return null;
+  }
+
+  // A keep-in-stock rule that is short of something only the shop has (1.8.0): the item itself, or
+  // ingredients when all that's missing can be bought. Rules still never send bots gathering.
+  const ruleAsked = new Map();   // rule id -> { at, ids: controller requests }
+  function buyForRule(rule, ev, reg, totals, recent, L) {
+    const note = t => { ruleNotes.set(rule.id, `Has ${totals(rule.output)} of ${rule.target}; ${t}`); return null; };
+    const short = Math.max(0, (rule.target || 0) - totals(rule.output));
+    if (!short) return null;
+    if (buying.itself(reg, rule.output)) {
+      const mine = recent.find(o => isBuy(o) && store.ruleOf(o)?.id === rule.id);
+      if (mine && ["queued", "waiting", "running"].includes(mine.status)) return note(mine.message || "buying more");
+      if (mine?.status === "done" && Date.now() - Date.parse(String(mine.updated_at).replace(" ", "T") + "Z") < SORT_GRACE_MS) return note(`bought ${mine.made}; they're being sorted in`);
+      const o = store.add(rule.output, Math.min(short, rules.MAX_PER_ORDER), { id: rule.id, type: "buy" });
+      note(`buying ${o.count}`);
+      log("info", `[crafting] Rule keep ${rule.output}: queued order #${o.id} to buy ${o.count}`);
+      return o;
+    }
+    const c = ctrl(), missing = [...(ev.missing || [])];
+    if (!c || !missing.length || !missing.every(([n]) => c.routeFor?.(n) === "buy")) return null;
+    const asked = ruleAsked.get(rule.id), st = asked ? c.status(asked.ids) : [];
+    const open = st.filter(r => ["queued", "running"].includes(r.status));
+    if (open.length) asked.at = now();   // the time to sort them in starts when they're bought
+    if (open.length) return note(`buying ${open.map(r => `${L(r.item)} ${r.got}/${r.count}`).join(", ")}`);
+    if (asked && now() - asked.at < SORT_GRACE_MS) return note(asked.why || (st.length ? st.map(r => r.message).join("; ") : "bought what was missing"));
+    const res = c.supply({ from: `the rule for ${L(rule.output)}`, ref: `rule:${rule.id}`, items: missing, chain: [`craft:${rule.output}`] });
+    const why = res.refused.map(r => `${L(r.item)}: ${r.reason}`).join("; ");
+    ruleAsked.set(rule.id, { at: now(), ids: res.requests.map(r => r.id), why });
+    return note(why || `buying ${list(missing, L)}`);
+  }
+
+  // The rule is off or gone: what it was having bought isn't needed any more.
+  function dropRuleBuys(id) {
+    for (const o of store.active()) if (isBuy(o) && store.ruleOf(o)?.id === id) {
+      if (o.status === "running") { if (current?.orderId === o.id) current.cancel = true; }
+      else store.update(o.id, { status: "cancelled", message: "Its rule was switched off or removed" });
+    }
+    try { ctrl()?.dropBuys?.(`rule:${id}`); } catch {}
+    ruleAsked.delete(id);
   }
 
   async function emptySupplyNow() {
@@ -768,7 +840,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     checkRulesNow() { rulesCheckedAt = 0; },
     status: () => current ? { orderId: current.orderId, botId: current.botId, stage: current.stage } : null,
     cancel(id) { if (current && current.orderId === id) { current.cancel = true; return true; } return false; },
-    storageApi, planOpts, keepSet, dumpKeeper
+    storageApi, planOpts, keepSet, dumpKeeper, buying, dropRuleBuys
   };
 }
 

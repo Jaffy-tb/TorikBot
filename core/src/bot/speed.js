@@ -9,7 +9,7 @@
 //              - it creeps back up while everything goes through cleanly;
 //              - the pace where trouble started is remembered for a while, so it doesn't
 //                keep bumping into the same limit.
-//            It never teleports or moves faster than a sprinting player and never breaks
+//            It never teleports, never walks faster than a sprinting player and never breaks
 //            blocks faster than the game allows: those are what anticheat kicks and bans for.
 //
 // Plugins ask for delays instead of hard-coding them:
@@ -244,7 +244,7 @@ function install(bot, id) {
   let lastPos = null, lastTeleportAsk = 0;
   bot.on("physicsTick", () => { const p = bot.entity?.position; if (p) lastPos = p.clone(); });
   bot.on("forcedMove", () => {
-    const p = bot.entity?.position; if (!p || !lastPos) return;
+    const p = bot.entity?.position; if (!p || !lastPos || bot.torikFlying) return;   // flying keeps its own count (flight/)
     const d = p.distanceTo(lastPos);
     const walking = !!bot.pathfinder?.isMoving?.() || ["forward", "back", "left", "right", "sprint", "jump"].some(k => bot.controlState?.[k]);
     if (walking && d > 0.3 && d < 10 && Date.now() - lastTeleportAsk > 15000) report(bot, "setback", `${d.toFixed(1)} blocks`);

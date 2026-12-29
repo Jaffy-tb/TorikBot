@@ -7,7 +7,7 @@ test("routes answer with the view and refuse what can't be done", async () => {
   const p = loadPlugin({ bots: [{ id: 1, name: "Tester" }, { id: 2, name: "Keeper", storageBot: true }] });
   const v = await p.call("GET", "/gathering");
   assert.deepEqual(Object.keys(v.body), ["defaults", "aliases", "bots"]);
-  assert.deepEqual(Object.keys(v.body.bots[0]), ["id", "name", "storageBot", "status", "running", "config", "resolved", "job", "request", "paused", "homeLanding", "pickaxes", "xpLevel", "fortuneCombine"]);
+  assert.deepEqual(Object.keys(v.body.bots[0]), ["id", "name", "storageBot", "status", "running", "config", "resolved", "job", "request", "safety", "paused", "homeLanding", "pickaxes", "xpLevel", "fortuneCombine"]);
   assert.equal((await p.call("POST", "/gathering/9/start")).status, 404);
   assert.equal((await p.call("POST", "/gathering/2/start")).status, 409);
   assert.equal((await p.call("POST", "/gathering/1/start")).status, 400);
@@ -21,6 +21,16 @@ test("routes answer with the view and refuse what can't be done", async () => {
   assert.match(p.ctx.veto(2, 1), /gathering/i);
   assert.equal(p.shared.jobs.gathering.has(1), true);
   assert.equal((await p.call("POST", "/gathering/1/stop")).body.bots[0].running, false);
+  await p.close();
+});
+test("what Combat does while a bot gathers is passed on, also before it starts", async () => {
+  const shared = { combat: { gatheringNotes: id => id === 1 ? ["While it gathers it has NoFall.", 7, "", "An anticheat can ban for it."] : null } };
+  const p = loadPlugin({ bots: [{ id: 1, name: "Tester" }, { id: 2, name: "Keeper" }], shared }), safety = async () => (await p.call("GET", "/gathering")).body.bots.map(b => b.safety);
+  assert.deepEqual(await safety(), [["While it gathers it has NoFall.", "An anticheat can ban for it."], []]);
+  shared.combat.gatheringNotes = () => { throw new Error("broken"); };
+  assert.deepEqual(await safety(), [[], []]);
+  shared.combat = {};
+  assert.deepEqual(await safety(), [[], []]);
   await p.close();
 });
 test("starting respects fishing, other jobs, the controller and flight", async () => {

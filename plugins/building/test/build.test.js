@@ -5,12 +5,13 @@ const { createWorld } = require("./support/world"), { runBuild } = require("./su
 const { build } = require("../src/planner"), { Blueprint } = require("../src/blueprint");
 const { facts } = require("../src/blocks"), world = require("../src/world"), { Vec3 } = require("vec3");
 
+// The way in is at x 5 in the sky: at 2 (and 32) a rounding error lets a bot walk into a block and drop through it.
 async function run({ site = "ground", rooms, bp, bots = 2, at = [2, 65, -3], ...more }) {
-  const w = await createWorld({ ground: site === "sky" ? null : 64, size: 4, build: ({ set }) => { if (site === "sky") for (let x = -4; x <= -1; x++) for (let z = -3; z <= 3; z++) set(x, 64, z, "cobblestone"); } });
+  const w = await createWorld({ ground: /sky|end/.test(site) ? null : 64, size: 4, build: ({ set }) => { if (/sky|end/.test(site)) for (let x = 0; x <= 3; x++) for (let z = -3; z <= 3; z++) set(x, 64, z, "cobblestone"); } });
   try {
     const plan = bp || build({ site, rooms: rooms.map(type => ({ type })), proof: "both" }, w.registry), e = plan.entrance, y = site === "ground" ? 65 : 64;
-    const origin = bp ? { x: at[0], y: at[1], z: at[2] } : { x: 1 - e.x, y: y - (e.y - 1), z: -e.z }, list = [];
-    for (let k = 0; k < bots; k++) list.push(await w.join(`bot${k}`, new Vec3(-1.5, 65, 0.5 + (k % 3) - 1)));
+    const far = /sky|end/.test(site) ? 4 : 0, origin = bp ? { x: at[0], y: at[1], z: at[2] } : { x: 1 + far - e.x, y: y - (e.y - 1), z: -e.z }, list = [];
+    for (let k = 0; k < bots; k++) list.push(await w.join(`bot${k}`, new Vec3(far - 1.5, 65, 0.5 + (k % 3) - 1)));
     return { ...await runBuild(w, { bp: plan, origin, bots: list, ms: 170000, ...more }), log: w.log, world: w, origin };
   } finally { w.close(); }
 }
@@ -19,6 +20,8 @@ const small = (floor = "stone_bricks") => { const bp = new Blueprint(5, 6, 5); b
 
 test("a bedroom on the ground, two bots", { timeout: 200000 }, async () => right(await run({ rooms: ["bedroom"] })));
 test("a bedroom in the sky, three bots", { timeout: 200000 }, async () => right(await run({ rooms: ["bedroom"], site: "sky", bots: 3 })));
+// Field, fence and beds under a low ceiling: soil goes in with the floor, and bots leave through the gates, which end up shut.
+test("the breeding room in the End, five bots", { timeout: 200000 }, async () => right(await run({ rooms: ["breeder"], site: "end", bots: 5 })));
 test("a schematic without a plan of its own", { timeout: 200000 }, async () => right(await run({ bp: small() })));
 test("nothing goes up without materials, and it says what is missing", { timeout: 60000 }, async () => {
   const r = await run({ bp: small(), ms: 12000, stockOf: n => /planks/.test(n) ? 0 : 1000 });
@@ -43,10 +46,10 @@ test("somebody else's block is left alone and reported", { timeout: 100000 }, as
   } finally { w.close(); }
 });
 test("carries on after a restart, helper blocks included", { timeout: 200000 }, async () => {
-  const w = await createWorld({ ground: null, size: 4, build: ({ set }) => { for (let x = -4; x <= -1; x++) for (let z = -3; z <= 3; z++) set(x, 64, z, "cobblestone"); } });
+  const w = await createWorld({ ground: null, size: 4, build: ({ set }) => { for (let x = 0; x <= 3; x++) for (let z = -3; z <= 3; z++) set(x, 64, z, "cobblestone"); } });
   try {
-    const bp = build({ site: "sky", rooms: [{ type: "bedroom" }], proof: "both" }, w.registry), e = bp.entrance, origin = { x: 1 - e.x, y: 64 - (e.y - 1), z: -e.z }, bots = [];
-    for (let k = 0; k < 2; k++) bots.push(await w.join(`bot${k}`, new Vec3(-1.5, 65, k + 0.5)));
+    const bp = build({ site: "sky", rooms: [{ type: "bedroom" }], proof: "both" }, w.registry), e = bp.entrance, origin = { x: 5 - e.x, y: 64 - (e.y - 1), z: -e.z }, bots = [];
+    for (let k = 0; k < 2; k++) bots.push(await w.join(`bot${k}`, new Vec3(2.5, 65, k + 0.5)));
     const first = await runBuild(w, { bp, origin, bots, ms: 35000 }); assert.ok(!first.project.finished());
     right({ ...await runBuild(w, { bp, origin, bots, ms: 140000, temps: first.project.tempList() }), log: w.log });
   } finally { w.close(); }
@@ -84,7 +87,7 @@ test("far from storage: /tpa brings bots in, one always stays, and nobody saves 
 test("a bot alone, far from storage: it stays put without a way back, and works with a command", { timeout: 200000 }, async () => {
   const w = await createWorld({ ground: 64, size: 6, build() {} }), said = homeServer(w, { bot0: { home: HOME }, warp: SITE });
   try {
-    const bots = [await w.join("bot0", SITE)], stuck = await runBuild(w, { ...room(w.registry), bots, ms: 8000, ...FAR, settings: { walkMax: 40 } });
+    const bots = [await w.join("bot0", SITE)], stuck = await runBuild(w, { ...room(w.registry), bots, ms: 8000, ...FAR, settings: { walkMax: 40, hikeMax: 0 } });
     assert.match(stuck.views[0].detail, /can't get back here/); assert.deepEqual(said, []);
     right({ ...await runBuild(w, { ...room(w.registry), bots, ms: 170000, ...FAR, settings: { walkMax: 40, returnCommand: "/warp build" } }), log: w.log }); assert.ok(said.includes("bot0 /warp build"));
   } finally { w.close(); }

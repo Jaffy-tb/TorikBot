@@ -145,6 +145,7 @@ function describe({ chests, rows, layout = null }) {
   return byChest;
 }
 
+const areas = () => require("./box-areas");
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
 // Category home chests, from item_homes rows keyed "cat:<category>".
@@ -160,8 +161,7 @@ function homeMap(data) {
 // limits targets to the chests that entry may move to.
 // claimed: Map of empty chest id -> group that another storage bot is filling (storage 1.24.0):
 // treated like a home, so only items of that group are planned into it.
-function plan(entries, data, { position = { x: 0, y: 0, z: 0 }, exclude = [], excluded = new Set(), consolidateFrom = null, claimed = null } = {}) {
-  const info = describe(data);
+function plan(entries, data, { position = { x: 0, y: 0, z: 0 }, exclude = [], excluded = new Set(), consolidateFrom = null, claimed = null, boxFull = null, info = describe(data) } = {}) {
   const skip = new Set(exclude);
   const usable = [...info.values()].filter(d => !skip.has(d.chest.id));
   const fits = (d, e) => d.free == null || d.free > 0 || (d.partial.get(e.fingerprint) || 0) > 0;
@@ -178,7 +178,9 @@ function plan(entries, data, { position = { x: 0, y: 0, z: 0 }, exclude = [], ex
   // Biggest loads pick their empty chest first.
   for (const e of [...entries].filter(e => e.count > 0).sort((a, b) => b.count - a.count)) {
     const cat = category(e.name);
-    const ok = d => !excluded.has(`${e.fingerprint}|${d.chest.id}`);
+    // 1.28.4: no shulker boxes for chests in an area where the server takes no more of them.
+    const noBox = boxFull && areas().isBox(e.name);
+    const ok = d => !excluded.has(`${e.fingerprint}|${d.chest.id}`) && !(noBox && boxFull(d.chest));
     const home = homeOf(cat);
     const near = (a, b) => dist(a.chest, position) - dist(b.chest, position);
     let owned = usable.filter(d => ok(d) && d.owns.has(cat) && roomFor(d, e, cat))
@@ -206,6 +208,36 @@ function plan(entries, data, { position = { x: 0, y: 0, z: 0 }, exclude = [], ex
   return result;
 }
 
+// 1.28.4: fewer stops. Each item used to go only to its own first choice, so a trip with ten kinds
+// of items could mean ten chests, many of them for a handful of items. An item may also go into
+// another chest of its group that already holds that same item and has room for all of it, so
+// nothing gets spread over more chests than before. The stops are picked so that the fewest chests
+// get opened: again and again the one that takes the most of what is left (the nearest if equal).
+function fewerStops(entries, plans, info, firstChoice) {
+  const stops = new Map();
+  const add = (chest, f) => { const s = stops.get(chest.id) || stops.set(chest.id, { chest, set: new Set() }).get(chest.id); s.set.add(f); };
+  for (const s of firstChoice.values()) for (const f of s.fingerprints) add(s.chest, f);
+  for (const e of entries) {
+    const cat = category(e.name);
+    for (const c of plans.get(e.fingerprint) || []) {
+      const d = info.get(c.id);
+      if (!d || !d.owns.has(cat)) break;   // the group's own chests come first in the plan
+      if (!d.types.has(e.name) || d.quota.get(cat) != null) continue;
+      if ((d.free || 0) * STACK + (d.partial.get(e.fingerprint) || 0) >= e.count) add(c, e.fingerprint);
+    }
+  }
+  const left = new Set([...stops.values()].flatMap(s => [...s.set])), out = [];
+  while (left.size) {
+    let best = null, most = 0;
+    for (const s of stops.values()) { let n = 0; for (const f of s.set) if (left.has(f)) n++; if (n > most || (n === most && n && firstChoice.has(s.chest.id) && !firstChoice.has(best.chest.id))) { best = s; most = n; } }
+    if (!best) break;
+    const fingerprints = [...best.set].filter(f => left.has(f));
+    for (const f of fingerprints) left.delete(f);
+    out.push({ chest: best.chest, fingerprints });
+  }
+  return out;
+}
+
 // Step-by-step routing for one unload: which chest to open next, and which carried
 // items to put in it. Call done(step, entries) after each visit.
 // claimed() -> Map(empty chest id -> group) other storage bots are filling; claim(chestId, group)
@@ -223,11 +255,13 @@ function router({ exclude = [], consolidateFrom = null, load = defaultLoad, clai
     const live = entries.filter(e => e.count > 0);
     if (!live.length) return null;
     const data = read();
-    const plans = plan(live, data, { position, exclude, excluded, consolidateFrom, claimed: claimed ? claimed() : null });
+    const info = describe(data);
+    const plans = plan(live, data, { position, exclude, excluded, consolidateFrom, claimed: claimed ? claimed() : null, boxFull: areas().checker(data), info });
     const firstChoice = new Map();
     for (const e of live) { const c = plans.get(e.fingerprint)?.[0]; if (c) (firstChoice.get(c.id) || firstChoice.set(c.id, { chest: c, fingerprints: [] }).get(c.id)).fingerprints.push(e.fingerprint); }
     if (!firstChoice.size) return null;
-    const step = [...firstChoice.values()].sort((a, b) => dist(a.chest, position) - dist(b.chest, position))[0];
+    const stops = consolidateFrom ? [...firstChoice.values()] : fewerStops(live, plans, info, firstChoice);
+    const step = stops.sort((a, b) => dist(a.chest, position) - dist(b.chest, position))[0];
     if (claim && step) {
       const used = data.rows.some(r => r.chest_id === step.chest.id), labeled = data.layout?.has(step.chest.id);
       const first = live.find(e => e.fingerprint === step.fingerprints[0]);
@@ -241,6 +275,13 @@ function router({ exclude = [], consolidateFrom = null, load = defaultLoad, clai
   }
   function unreachable(chestId, entries) { for (const e of entries) excluded.add(`${e.fingerprint}|${chestId}`); }
   return { next, done, unreachable };
+}
+
+// Is there a Storage chest that can take another shulker box? (1.28.4: packing asks this first.)
+function boxRoom(data = null) {
+  data = data || defaultLoad();
+  const full = areas().checker(data);
+  return [...describe(data).values()].some(d => d.scanned && (d.free == null || d.free > 0) && !(full && full(d.chest)));
 }
 
 // Remember the chest an item's category was put in, if the category has no home yet.
@@ -307,4 +348,4 @@ function optimiseLayout(anchors, data = defaultLoad()) {
   for (const d of info.values()) { const g = layout.get(d.chest.id); const now = d.owner; if (!d.empty && (!g || !g.has(now))) changed++; }
   return { ok: true, layout, used: layout.size, free: chests.length - layout.size, changed, groups: groups.length };
 }
-module.exports = { optimiseLayout, relabelAll, plan, router, describe, rememberHome, defaultLoad, homeMap, computeLayout, loadLayout, saveLayout, labelChest, unlabel, nameMatch, words };
+module.exports = { boxRoom, fewerStops, optimiseLayout, relabelAll, plan, router, describe, rememberHome, defaultLoad, homeMap, computeLayout, loadLayout, saveLayout, labelChest, unlabel, nameMatch, words };

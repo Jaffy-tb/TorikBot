@@ -68,6 +68,11 @@ const health = (bot, entity) => { const h = meta(bot, entity, "health"); return 
 const tag = (bot, entity) => entity ? facts(bot, entity).tag : "";
 const label = (bot, entity) => entity ? entity.username || tag(bot, entity) || String(entity.name || entity.type || "something").replace(/_/g, " ") : "nothing";
 
+// Neutral mobs that hurt the bot lately.
+const HIT_BACK_MS = 30000, attackers = new WeakMap();   // entity -> when
+const attacked = entity => { if (entity && kindOf(entity) === "neutral") attackers.set(entity, Date.now()); };
+const wantsIt = entity => Date.now() - (attackers.get(entity) ?? -Infinity) < HIT_BACK_MS;
+
 // May Kill Aura hit it? who: { own(name), trusted(name) }, names in any case.
 function mayHit(bot, entity, options, who) {
   if (!entity || entity === bot.entity || !entity.position) return false;
@@ -82,7 +87,7 @@ function mayHit(bot, entity, options, who) {
     const mode = bot.players?.[entity.username]?.gamemode;
     return mode !== 1 && mode !== 3;
   }
-  if (!options[{ hostile: "auraHostile", neutral: "auraNeutral", animal: "auraAnimals" }[f.kind]]) return false;
+  if (!options[{ hostile: "auraHostile", neutral: "auraNeutral", animal: "auraAnimals" }[f.kind]] && !(options.auraHitBack && f.kind === "neutral" && wantsIt(entity))) return false;
   if (f.kind !== "hostile" && f.owned) return false;
   if (options.auraIgnoreNamed && f.tag) return false;
   if (options.auraIgnoreBabies && f.baby && f.kind !== "hostile") return false;
@@ -101,4 +106,4 @@ function mustSpare(bot, entity, options, who) {
   if (f.tag && (options.auraIgnoreNamed || options.auraNeverNames.some(n => n.toLowerCase() === f.tag.toLowerCase()))) return true;
   return f.kind !== "hostile" && (f.owned || (options.auraIgnoreBabies && f.baby));
 }
-module.exports = { facts, forget, kindOf, tag, label, health, mayHit, mustSpare };
+module.exports = { facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare };

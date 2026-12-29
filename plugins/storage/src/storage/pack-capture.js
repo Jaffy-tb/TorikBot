@@ -1,7 +1,7 @@
 // Saves the resource pack the server offers (ProjectE and other plugins send their item art
 // this way) into data/resource-packs/, so the dashboard can show custom items with their
 // real icons. The bot's answer to the server is left to mineflayer, as before: this only
-// downloads the file once per pack.
+// downloads the file once per pack, through the bot's own VPN or proxy when it has one.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -46,8 +46,12 @@ async function download(url, hash, { log = () => {}, fetchImpl = globalThis.fetc
 // add_resource_pack; older: resource_pack_send).
 function watch(bot, opts = {}) {
   const client = bot?._client;
-  if (!client?.on) return;
-  const seen = data => { if (data?.url) download(String(data.url), data.hash, opts).catch(() => {}); };
+  // The download goes the way the bot goes: from this computer's own address, it would tell the server of
+  // a bot on a VPN or proxy which address that is. A core without bot.torikFetch can't do that, so such
+  // a bot's download is left out there. null: this bot's connection must not carry downloads.
+  const fetchImpl = bot?.torikFetch !== undefined ? bot.torikFetch : opts.hidden ? null : globalThis.fetch;
+  if (!client?.on || !fetchImpl) return;
+  const seen = data => { if (data?.url) download(String(data.url), data.hash, { ...opts, fetchImpl }).catch(() => {}); };
   client.on('add_resource_pack', seen);
   client.on('resource_pack_send', seen);
 }

@@ -18,6 +18,42 @@ function createTerrain(bot) {
   const around = (p, fn) => SIDES.some(([x, y, z]) => fn(at(p.offset(x, y, z)), y));
   const mayBreak = b => !!b && b.diggable !== false && b.hardness !== null && b.hardness >= 0 && !LEAVE_ALONE.test(b.name);
 
+  // How many blocks a body falls that steps into this place: 0 on solid ground or into water,
+  // Infinity into lava or where the world isn't loaded.
+  function fallFrom(p) {
+    for (let d = 0; d < 64; d++) {
+      const b = at(p.offset(0, -1 - d, 0));
+      if (!b || isLava(b)) return Infinity;
+      if (isWater(b)) return 0;
+      if (b.boundingBox !== "empty") return d;
+    }
+    return Infinity;
+  }
+
+  const isLoose = b => !!b && LOOSE.test(b.name);
+  const over = (p, m) => { const c = bot.entity.position; return Math.abs(c.x - p.x - 0.5) < 0.5 + m && Math.abs(c.z - p.z - 0.5) < 0.5 + m; };
+  // Would opening this block bring sand or gravel down on the bot? It falls when what is right below
+  // it goes, and also when it already hung in the air and something beside it changes.
+  function bringsDown(p) {
+    const feet = Math.floor(bot.entity.position.y + 0.01);
+    return SIDES.some(([x, y, z]) => {
+      if (y < 0) return false;
+      const n = p.offset(x, y, z);
+      return n.y > feet && over(n, 0.3) && isLoose(at(n)) && (y > 0 || isOpen(at(n.offset(0, -1, 0))));
+    });
+  }
+  // Blocks on their way down in or near the column of p.
+  const falling = (p, near = 0.9) => Object.values(bot.entities || {}).some(e => e.name === "falling_block" && e.position && Math.abs(e.position.x - p.x - 0.5) <= near && Math.abs(e.position.z - p.z - 0.5) <= near && e.position.y > p.y - 2);
+  // The blocks the bot's head is stuck in. Only whole ones take its breath away.
+  function buriedIn() {
+    const me = bot.entity.position, out = [];
+    for (const x of [-0.24, 0.24]) for (const z of [-0.24, 0.24]) {
+      const b = at(new Vec3(Math.floor(me.x + x), Math.floor(me.y + (bot.entity.eyeHeight || 1.62)), Math.floor(me.z + z)));
+      if (b?.boundingBox === "block" && !isLeaf(b.name) && !/glass/.test(b.name) && (b.shapes?.length === 1 && b.shapes[0][4] === 1 && b.shapes[0][0] === 0 && b.shapes[0][3] === 1) && !out.some(o => o.position.equals(b.position))) out.push(b);
+    }
+    return out;
+  }
+
   const isFire = b => !!b && /^(fire|soul_fire)$/.test(b.name);
   return {
     // A fire that a body standing at `p` (an exact position) touches with any part.
@@ -26,7 +62,7 @@ function createTerrain(bot) {
     isFire,
     // Open to walk into, but it hurts or swallows the bot. (A cobweb only slows it down.)
     harmful: b => !!b && /^(fire|soul_fire|powder_snow|sweet_berry_bush|wither_rose)$/.test(b.name),
-    at, look, isLava, isWater, isOpen, isSolid, mayBreak,
+    at, look, fallFrom, isLoose, bringsDown, falling, buriedIn, isLava, isWater, isOpen, isSolid, mayBreak,
     // A target may be mined with water next to it, never with lava beside or above it.
     mineable: b => mayBreak(b) && !around(b.position, (n, y) => y >= 0 && isLava(n)),
     // A block that is only in the way: opening it must not let anything in.

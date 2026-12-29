@@ -89,10 +89,10 @@ test('a storage bot far from the storage chests goes home first; an unloaded che
   const bot={entity:{get position(){return pos;}},blockAt:p=>loaded()?{name:'chest',position:p}:null};
   assert.equal(home.nearBase(bot),false);
   let homeCmd=null;
-  fakeCtx.lib={teleport:{homeStill:async(b,o)=>{homeCmd=o.homeCommand;pos=new Vec3(98,64,98);return true;}}};
+  fakeCtx.lib={...fakeCtx.lib,teleport:{homeStill:async(b,o)=>{homeCmd=o.homeCommand;pos=new Vec3(98,64,98);return true;}}};
   assert.equal(await home.ensureHome(bot),true);assert.equal(homeCmd,'/home');assert.equal(home.nearBase(bot),true);
   assert.equal(await home.ensureHome(bot),false,'already home: nothing to do');
-  pos=new Vec3(5000000,64,0);fakeCtx.lib={teleport:{homeStill:async()=>false}};
+  pos=new Vec3(5000000,64,0);fakeCtx.lib={...fakeCtx.lib,teleport:{homeStill:async()=>false}};
   await assert.rejects(home.ensureHome(bot),/couldn't get home/);
 });
 

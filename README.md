@@ -3,11 +3,13 @@
 Minecraft (Java Edition) bots with a dashboard (a window on Windows and Linux, a web page on a server): storage sorting, crafting, smelting, gathering, farming,
 trading and more, each as a plugin you can switch on or off.
 
+New here? [Quick tips](QUICK-TIPS.md) explains what each plugin does and how to use it.
+
 ## Windows
 
 Download `TorikBot-Setup-<version>.exe` from the releases, run it, and start TorikBot from the Start menu. It
 installs for your user only and needs no administrator rights. TorikBot runs in its own window there, not in a
-browser. The Windows version has no VPN feature.
+browser. The Windows version has no VPN feature, but bots can join through SOCKS5 proxies (Settings → Proxies).
 
 The installer isn't signed yet, so Windows may show "Windows protected your PC" with an unknown publisher. That
 means Windows doesn't know the file, not that it found something in it. Download it only from this project's own
@@ -26,7 +28,8 @@ sudo apt install ./torikbot_<version>_amd64.deb
 Start TorikBot from your apps menu, or with `torikbot`. It opens in its own window, as on Windows. On a computer
 without a screen, `torikbot --server` runs it with a web dashboard on `http://localhost:3000`; `torikbot --help` and
 `/usr/share/doc/torikbot/README` say how to keep it running and how to reach it from another computer. It needs a
-64-bit Intel or AMD processor and Ubuntu 20.04, Debian 11 or newer. Like the Windows version, it has no VPN feature.
+64-bit Intel or AMD processor and Ubuntu 20.04, Debian 11 or newer. Like the Windows version, it has SOCKS5 proxies
+instead of the VPN feature.
 
 Your bots and settings are in `~/.local/share/TorikBot`. Updating or removing the package (`sudo apt remove torikbot`)
 keeps them. Compare the file's SHA-256 (`sha256sum`) with the one on the releases page before you install it.
@@ -39,6 +42,7 @@ docker compose up -d --build
 ```
 
 The dashboard is on port 3000. Set the server address in Settings → General and add accounts on the Bots page.
+Behind a proxy, let it pass the `Host` header on: the dashboard refuses what other websites send it.
 VPNs: `vpn/README.md`.
 
 ## From source

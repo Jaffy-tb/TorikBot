@@ -41,3 +41,22 @@ const trunk = async (up, blocks) => {
 };
 test("builds itself up to high logs without the server refusing its blocks", T, () => trunk(9, 64));
 test("doesn't stop one block below a log that is still out of reach", T, () => trunk(6, 64));
+const EMERALD = { resources: ["emerald"], homeCommand: "/home", where: "rtp", biomes: ["mountain"], teleportWaitSeconds: 0 };
+test("goes to a mountain with emeralds further off instead of teleporting on", { timeout: 120000 }, async () => {
+  let jumps = 0; const { w, end } = await run({ size: 9, items: PICK, rtp: () => { jumps++; return new Vec3(-50, 65, 8); }, build: ({ fill, set }) => { fill([45, 65, 0], [60, 75, 16], "stone"); for (let i = 0; i < 12; i++) set(47 + i, 66, 8, "emerald_ore"); } }, EMERALD);
+  await until(() => w.log.broken.includes("emerald_ore"), 90000, "an emerald"); assert.equal(jumps, 1); await end();
+});
+test("leaves when no emerald is left in sight, and doesn't settle for a mountain without any", { timeout: 170000 }, async () => {
+  const at = [], spots = [new Vec3(-150, 65, 8), new Vec3(150, 65, 8), new Vec3(-150, 65, 100)];
+  const { w, p, end } = await run({ size: 11, items: PICK, rtp: () => { at.push(Date.now()); return spots[(at.length - 1) % 3]; }, build: ({ set, biome }) => { for (let i = 0; i < 9; i++) set(-148 + i % 3, 65 + Math.floor(i / 3), 10, "emerald_ore"); for (let a = 5; a <= 11; a++) for (let c = -3; c <= 3; c++) biome(a, c, "stony_peaks"); } }, EMERALD);
+  await until(() => at.length >= 3, 150000, "the third teleport");
+  assert.equal(w.log.broken.filter(n => n === "emerald_ore").length, 9); assert.ok(p.logs.some(l => /no ore in sight/.test(l.text))); assert.ok(at[2] - at[1] < 40000, `${at[2] - at[1]} ms`); await end();
+});
+test("a walk planned in several goes ends when the bot arrives", T, async () => {
+  const w = await createWorld({ size: 3 }), { createLegs } = require("../src/legs"), { createTerrain } = require("../src/terrain"), { createRun } = require("../src/run");
+  const legs = createLegs({ bot: w.bot, run: createRun(), cfg: { avoidDanger: false }, goals: w.goals, Movements: w.Movements, terrain: createTerrain(w.bot), foes: { near: [], within: () => [], refresh() {}, follow() {} }, planning: new Set() });
+  Object.defineProperty(w.bot.pathfinder, "tickTimeout", { get: () => 0.05, set() {} });   // hardly any time per go
+  const late = [];
+  for (const [x, z] of [[15, 15], [4, 7], [14, 13], [3, 2], [13, 14], [2, 5], [12, 15], [3, 3]]) { try { await legs.walk(new w.goals.GoalNear(x, 65, z, 1), { ms: 12000, think: 3000 }); } catch (e) { late.push(`${x},${z}: ${e.message}`); } }
+  assert.deepEqual(late, []); w.close();
+});

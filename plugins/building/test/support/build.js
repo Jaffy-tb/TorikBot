@@ -5,7 +5,7 @@ const lib = require(path.join(CORE, "src/shared")); lib.speed.useMode("exact"); 
 const { createProject } = require("../../src/project"), { createRunner } = require("../../src/runner"), { createSupplies } = require("../../src/supplies");
 async function runBuild(world, { bp, origin, bots, clear = true, stockOf = () => 100000, ms = 120000, temps = [], settings = {}, verbose = !!process.env.VERBOSE, home = null, chest = { x: 8, y: 65, z: 8 }, others = {} }) {
   const project = createProject({ id: 1, name: "Test", bp, origin, clear, temps, registry: world.registry });
-  const conf = { wall: "cobbled_deepslate", walkMax: 200, returnCommand: "", returnWaitSeconds: 0, bringBots: true, homeCommand: "/home", ...settings };
+  const conf = { ...require("../../src/store").DEFAULTS, wall: "cobbled_deepslate", walkMax: 200, returnCommand: "", returnWaitSeconds: 0, bringBots: true, homeCommand: "/home", ...settings };
   const taken = {}; const shared = globalThis.TorikBotShared = { storage: { stock: n => stockOf(n, taken[n] || 0), sources: (n) => [{ count: stockOf(n, taken[n] || 0), chest: { id: 1, ...chest } }], refresh: async () => {} }, ...others };
   const real = lib.trade.chests.takeFromNetwork; lib.trade.chests.takeFromNetwork = async (bot, o) => { const got = world.give(bot.username, o.item, Math.min(o.need, stockOf(o.item, taken[o.item] || 0))); taken[o.item] = (taken[o.item] || 0) + got; await new Promise(r => setTimeout(r, 100)); return { got, problems: [] }; };
   const team = { carrying: new Map(), sites: new Map(), planning: new Set(), away: new Map(), tried: new Map(), holes: new Map(), paths: new Map(), tidy: new Map(), blind: { ok: 0, bad: 0 }, leftover: 0, size: () => bots.length }, supplies = createSupplies({ registry: world.registry });

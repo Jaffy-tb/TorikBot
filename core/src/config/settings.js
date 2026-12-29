@@ -33,6 +33,10 @@ module.exports = {
   pluginPaths: (process.env.PLUGIN_PATHS || "").split(",").map(s => s.trim()).filter(Boolean),
   // Plugins that come with the program as zips (plugins/library.js); the folder may be missing.
   pluginLibrary: process.env.TORIKBOT_PLUGIN_LIBRARY || require("path").resolve(__dirname, "../../../plugin-library"),
+  // Get plugins (plugins/store.js): where the website serves plugins, and the public keys that sign its list.
+  // Without an address the page only offers the plugins that came with the program.
+  pluginStore: { url: process.env.TORIKBOT_PLUGIN_STORE || "",
+    keys: (process.env.TORIKBOT_PLUGIN_STORE_KEYS || "MCowBQYDK2VwAyEAJimDgIbz3KM1BOGd4jgQn3br8/nXBLdxIbHf1h/MfJM=").split(",").map(s => s.trim()).filter(Boolean) },
   // Set by docker-compose: the container restarts by itself when the app exits.
   // Windows and Linux programs: the dashboard answers on this computer only (web/local-only.js).
   localOnly: String(process.env.TORIKBOT_LOCAL_ONLY || "false").toLowerCase() === "true",

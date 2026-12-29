@@ -68,7 +68,8 @@ function detailText(details) {
 }
 
 function add({ level = "error", message, details = null, plugin = null, bot = null, source = "log" }) {
-  message = String(message ?? "").slice(0, 4000);
+  const { hide } = require("./secret-places");   // rc.125
+  message = hide(String(message ?? "")).slice(0, 4000); details = typeof details === "string" ? hide(details) : require("./secret-places").hideDetails(details);
   if (!message) return null;
   const tags = tagsFrom(message);
   plugin = plugin || tags.plugin || null;

@@ -35,3 +35,8 @@ test('without a library folder nothing changes',t=>{
  const s=setup(t);fs.rmSync(s.dir,{recursive:true});const l=s.open();assert.equal(l.available,false);l.sync();assert.deepEqual(s.have(),[]);
 });
 test('versions compare by number',()=>{assert.equal(newer('1.10.0','1.9.0'),true);assert.equal(newer('1.9.0','1.9.0'),false);assert.equal(newer('1.2.0','1.10.0'),false);});
+test('a version before the release: a later one is newer, and the release is newer than all of them',()=>{
+ for(const [a,b] of [['1.9.0-beta.4','1.9.0-beta.3'],['1.9.0-beta.10','1.9.0-beta.9'],['1.9.0-rc.1','1.9.0-beta.9'],['1.9.0','1.9.0-beta.4'],['1.9.1-beta.1','1.9.0'],['1.9.0-mine.1','1.9.0-rc.2']]){assert.equal(newer(a,b),true,`${a} > ${b}`);assert.equal(newer(b,a),false,`${b} > ${a}`);}
+ // Somebody's own copy isn't replaced by the same version, and is by the next one.
+ assert.equal(newer('1.9.0','1.9.0-mine.1'),false);assert.equal(newer('1.9.0-mine.2','1.9.0-mine.1'),false);assert.equal(newer('1.9.1','1.9.0-mine.1'),true);assert.equal(newer('1.0.0',null),true);
+});

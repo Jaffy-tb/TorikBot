@@ -110,6 +110,20 @@ test("out of food and hungry: one trip, then a cooldown", async () => {
   await e3.tick(); await e3.tick(); assert.equal(t3, 1);
 });
 
+test("a gathering bot at home waits with eating, but doesn't starve there", async () => {
+  const bot = fakeBot([item("bread", 9, 36)]); bot.food = 12; bot.health = 20;
+  let home = true, trips = 0, c = cfg();
+  const e = createEater({ bot, config: () => c, enabled: () => true, atRest: () => home, trip: async () => { trips++; return { took: 0 }; } });
+  await e.tick(); assert.equal(bot.ate.length, 0); assert.equal(e.state.status, "resting");
+  home = false; await e.tick(); assert.equal(bot.ate.length, 1, "out again: it eats"); home = true;
+  bot.food = c.starveAt; await e.tick(); assert.equal(bot.ate.length, 2, "really hungry: also at home");
+  bot.food = 12; bot.health = c.eatHealthAt; await e.tick(); assert.equal(bot.ate.length, 3, "hurt: also at home");
+  bot.food = 12; bot.health = 20; await e.eatNow(); assert.equal(bot.ate.length, 4, "when the job asks for it");
+  bot.food = 12; c = { ...c, restAtHome: false }; await e.tick(); assert.equal(bot.ate.length, 5, "switched off");
+  c = cfg(); bot.inventory.slots.fill(null); bot.food = 12; await e.tick(); assert.equal(trips, 0, "no food trip while it rests");
+  bot.food = 5; await e.tick(); assert.equal(trips, 1);
+});
+
 // ---- plugin wiring ----
 function fakeCtx({ storageBotId = null } = {}) {
   const db = new Database(":memory:"); db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
@@ -161,6 +175,10 @@ test("plugin: fishing bot out of food is paused, refilled and resumed; gathering
   assert.equal(off.out.enabled, false);
   assert.equal(sh.autoeat.enabled(1), false);
   assert.equal(await sh.autoeat.eatNow(b1), null);
+  // A bot on its own: another plugin switches eating on, and a trip for food never touches a chest or the job.
+  assert.equal(sh.autoeat.switchOn(1, "on its own"), true); assert.equal(sh.autoeat.switchOn(1), false); assert.equal(sh.autoeat.enabled(1), true);
+  b2.torikAlone = () => true; log.length = 0; await call(routes, "POST /autoeat/:id/refill", { id: "2" }); await wait(100);
+  assert.equal(log.some(l => l[0] === "pause"), false);
   plugin.shutdown();
 });
 
@@ -233,6 +251,15 @@ test("storage network option: off by default; on = storage chests with allowed f
   assert.equal(rows.reduce((n, x) => n + x.count, 0), 60);
 });
 
+test("a bot of a crew on its own only looks into that crew's own storage", () => {
+  const { createRestock } = require("../src/restock");
+  const db = new Database(":memory:"); db.exec("CREATE TABLE chests(id INTEGER, x INTEGER, y INTEGER, z INTEGER, role TEXT, name TEXT, detected_name TEXT, enabled INTEGER)"); db.prepare("INSERT INTO chests VALUES(1,2,64,0,'food','Food','Food',1)").run();
+  const api = at => ({ sources: n => n === "bread" ? [{ chest: { id: 9, ...at, role: null }, count: 10 }] : [] }), r = createRestock({ db, shared: () => ({ storage: api({ x: 3, y: 64, z: 0 }) }) }), bot = fakeBot([]), c = cfg({ useStorage: true, foodChests: [{ x: 4, y: 64, z: 0 }] });
+  const at = () => r.candidates(bot, c).map(s => s.pos.x).sort(); assert.deepEqual(at(), [2, 3, 4]);
+  bot.torikAlone = () => true; bot.torikStorage = () => null; assert.deepEqual(at(), []); assert.deepEqual(r.homeContainers(bot, c), []);
+  bot.torikStorage = () => api({ x: 7, y: 64, z: 0 }); assert.deepEqual(at(), [7]);
+});
+
 test("1.3.0: a job that is switched on but idle (busy() false) doesn't put the food trip off; mid-run it does, and a starving bot takes food close by", async () => {
   globalThis.TorikBotShared = {};
   const { ctx, routes, connects } = fakeCtx();
@@ -264,4 +291,17 @@ test("1.3.0: a job that is switched on but idle (busy() false) doesn't put the f
   assert.deepEqual(log, [], "never pauses the busy job");
   assert.match(v.out.eater.lastTrip?.message || "", /nothing close by|found no allowed food/);
   plugin.shutdown();
+});
+
+test("who rests at home: bots that gather, where Combat says or near core's home spot", async () => {
+  const { ctx, routes, connects } = fakeCtx(); plugin.init(ctx);
+  const sh = globalThis.TorikBotShared, status = async id => (await call(routes, "GET /autoeat/:id", { id: String(id) })).out.eater.status;
+  sh.jobs = { gathering: { label: "Gathering", has: id => id === 1 } }; sh.gathering = { onRequest: id => id === 2 };
+  let near = true; sh.combat = { isResting: () => near };
+  const bots = [1, 2, 3].map(id => { const b = fakeBot([]); b.food = 12; connects[0](b, { id, name: "B" + id }); return b; });
+  await wait(1100); assert.equal(await status(1), "resting"); assert.equal(await status(2), "resting"); assert.notEqual(await status(3), "resting");
+  near = false; await wait(1100); assert.notEqual(await status(1), "resting");
+  delete sh.combat; const { homeOf } = require("../src/core-lib")("home"); assert.equal(homeOf(bots[0]), null); await wait(1100); assert.notEqual(await status(1), "resting", "no home known");
+  bots[0].torikHome = () => ({ x: 0, y: 64, z: 0 }); await wait(1100); assert.notEqual(await status(1), "resting", "a build of its own isn't the base");
+  plugin.shutdown(); delete sh.jobs; delete sh.gathering;
 });

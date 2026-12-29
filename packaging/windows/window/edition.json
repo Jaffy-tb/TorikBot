@@ -4,6 +4,7 @@
   "appId": "TorikNet.TorikBot",
   "dataFolder": "TorikBot",
   "origin": "https://torikbot.internal",
+  "pluginStore": "https://www.toriknet.workers.dev/api/v1/plugins/torikbot",
   "updateKeys": [
     "MCowBQYDK2VwAyEAJimDgIbz3KM1BOGd4jgQn3br8/nXBLdxIbHf1h/MfJM="
   ]

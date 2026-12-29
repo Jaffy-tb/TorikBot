@@ -6,7 +6,7 @@ const food = require("./food");
 const hand = require("./hand");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-function createEater({ bot, config, enabled, trip = async () => ({}), skip = () => null, notify = () => {}, log = () => {}, now = Date.now, tripCooldownMs = 180000 }) {
+function createEater({ bot, config, enabled, trip = async () => ({}), skip = () => null, atRest = () => false, notify = () => {}, log = () => {}, now = Date.now, tripCooldownMs = 180000 }) {
   let eating = null, tripping = false, tripRetryAt = 0, hungryNoted = false, timer = null, deferNoted = false;
   const state = { status: "idle", detail: "", eaten: 0, lastFood: null, trips: 0, lastTrip: null };
   const set = (status, detail = "") => { state.status = status; state.detail = detail; };
@@ -97,6 +97,8 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
     if (why) { set("managed", why); return; }
     const cfg = config();
     if (!food.wants(bot, cfg)) { hungryNoted = false; deferNoted = false; if (!["no food", "waiting"].includes(state.status) || food.count(bot, cfg)) set("idle", ""); return; }
+    // A gathering bot at home waits until it is out again, but it never starves there.
+    if (cfg.restAtHome && !food.urgent(bot, cfg) && atRest()) { set("resting", "near home; it eats when it's out again, or here if it gets really hungry or hurt"); return; }
     if (bot.currentWindow || bot.usingHeldItem || bot.targetDigBlock) { set("waiting", bot.currentWindow ? "a container is open" : bot.targetDigBlock ? "breaking a block" : "using an item"); return; }
     const low = food.lowHealth(bot, cfg);
     if (food.pick(bot, cfg, { lowHealth: low })) {

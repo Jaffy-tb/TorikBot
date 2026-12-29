@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>TorikBot</title>
-  <link rel="stylesheet" href="/css/app.css?v=30">
-  <link rel="stylesheet" href="/css/theme.css?v=5">
+  <link rel="stylesheet" href="/css/app.css?v=31">
+  <link rel="stylesheet" href="/css/theme.css?v=7">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <div class="side-note">TorikBot · multi-bot automation<button id="sign-out" class="link-button" hidden>Sign out</button></div>
   </aside>
   <main>
-    <header><button id="nav-menu" class="nav-menu" type="button" aria-label="Menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><div class="head-text"><div class="eyebrow" id="page-eyebrow"></div><h1 id="page-title">TorikBot</h1></div><button id="open-request" class="button" type="button" data-plugin="storage"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg>Request items</button><a id="errors-badge" class="err-badge" href="/errors" hidden title="Recent errors"></a><div id="connection" class="pill offline">● Offline</div></header>
+    <header><button id="nav-menu" class="nav-menu" type="button" aria-label="Menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><div class="head-text"><div class="eyebrow" id="page-eyebrow"></div><h1 id="page-title">TorikBot</h1></div><button id="open-request" class="button" type="button" data-plugin="storage"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg>Request items</button><a id="errors-badge" class="err-badge" href="/errors" hidden title="Recent errors"></a><div id="storage-shown" class="pill online" hidden></div><div id="connection" class="pill offline">● Offline</div></header>
     <div id="palette" class="palette" hidden><div class="palette-box" role="dialog" aria-label="Quick search"><div class="palette-search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"/></svg><input id="palette-input" placeholder="Find an item, page or bot" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><ul id="palette-list"></ul><p class="palette-foot">↑ ↓ to move · Enter to open or request · Ctrl K or / anywhere</p></div></div>
     <section class="panel" id="home" hidden>
       <div id="home-storage" class="home-storage" data-plugin="storage">
@@ -138,12 +138,14 @@
       <div class="section-head"><div><p class="eyebrow">ACCOUNTS</p><h2>Bots</h2></div></div>
       <p class="muted">Each bot is its own Minecraft account. <span data-plugin="storage">The <b>storage bot</b> runs storage work (scanning, sorting, deliveries); the others can connect, chat and move. <b>Help with storage</b> makes a bot a storage helper: it shares the storage work with the storage bot.</span><span class="vpn-help"> Give bots different VPNs so the server sees different IPs.</span></p>
       <div id="bots-list" class="bot-list"></div>
+      <div id="storages-list" class="bot-list" hidden></div>
       <h3>Generate new cracked account</h3>
       <form id="gen-account" class="bot-form">
         <p class="muted" style="grid-column:1/-1;margin:0">Makes a new offline account with a random name. On its first join it sends <code>/register password password</code>, then reconnects and logs in like any other bot. If the server refuses the account (for example an account limit), the bot stops and says why on its card.</p>
         <label>Username<span class="gen-name"><input id="gen-username" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" placeholder="Random"><button type="button" id="gen-reroll" class="action" title="Another random name">New name</button></span></label>
         <label>Password<input id="gen-password" type="password" autocomplete="new-password" maxlength="100" placeholder="Uses your default password"></label>
-        <label>VPN<select id="gen-vpn" class="vpn-select"></select></label>
+        <label><span class="via-word">VPN</span><select id="gen-vpn" class="vpn-select"></select></label>
+        <label class="inline" id="gen-own-password-label" hidden><input id="gen-own-password" type="checkbox" checked> Make a random password only this bot has (whoever runs a free proxy can read it)</label>
         <label class="inline"><input id="gen-start" type="checkbox" checked> Join now</label>
         <div><button class="button" type="submit">Generate new cracked account</button></div>
       </form>
@@ -161,7 +163,7 @@
         <label>Name<input id="bot-add-name" required maxlength="32" placeholder="Alt 1"></label>
         <label>Minecraft account<input id="bot-add-username" required maxlength="64" placeholder="Microsoft email or username"></label>
         <label>Login<select id="bot-add-auth"><option value="microsoft">Microsoft</option><option value="offline">Offline (cracked servers)</option></select></label>
-        <label>VPN<select id="bot-add-vpn" class="vpn-select"></select></label>
+        <label><span class="via-word">VPN</span><select id="bot-add-vpn" class="vpn-select"></select></label>
         <label id="bot-add-password-label" hidden>Login password (optional)<input id="bot-add-password" type="password" autocomplete="new-password" maxlength="100" placeholder="For the server's login screen"></label>
         <label class="inline"><input id="bot-add-start" type="checkbox" checked> Start now</label>
         <div><button class="button" type="submit">Add bot</button></div>
@@ -203,19 +205,26 @@
       </div>
       <p class="muted" data-plugin-off="storage">Automatic eating is part of the Storage plugin. Turn it on in Plugins.</p>
     </section>
+    <section class="panel" id="get-plugins" hidden>
+      <div class="section-head"><div><p class="eyebrow">EXTENSIONS</p><h2>Get plugins</h2></div><div class="bot-actions"><button id="gp-restart" class="button" type="button" hidden>Restart to apply</button><button id="gp-update-all" class="button" type="button" hidden></button><button id="gp-all" class="action" type="button" hidden></button><button id="gp-check" class="action" type="button" hidden>Check again</button></div></div>
+      <p id="gp-note" class="muted" aria-live="polite">Loading…</p>
+      <input id="gp-search" type="search" placeholder="Search plugins" aria-label="Search plugins">
+      <div id="gp-list"></div>
+      <dialog id="gp-dialog" aria-labelledby="gp-title"><h3 id="gp-title"></h3><div id="gp-rows"></div>
+        <div class="rq-actions"><button id="gp-cancel" class="action" type="button">Cancel</button><button id="gp-only" class="action" type="button"></button><button id="gp-yes" class="button" type="button"></button></div></dialog>
+    </section>
     <section class="panel" id="plugins" hidden>
       <div class="section-head"><div><p class="eyebrow">EXTENSIONS</p><h2>Plugins</h2></div><button id="restart-app" class="button" hidden>Restart to apply</button></div>
       <p id="plugins-note" class="muted" aria-live="polite">Turning a plugin on or off takes effect after TorikBot restarts. Its data is kept while it is off.</p>
       <div id="plugins-list" class="plugin-list"></div>
       <div id="plugin-library" hidden>
-        <div class="section-head"><h3>Add plugins</h3><button id="plugin-library-all" class="action" type="button">Add all</button></div>
+        <div class="section-head"><h3>Add plugins</h3><a class="button" href="/get-plugins">Get plugins</a></div>
         <p id="plugin-library-note" class="muted"></p>
-        <div id="plugin-library-list" class="plugin-list"></div>
       </div>
       <h3>Install or update a plugin</h3>
       <form id="plugin-upload" class="plugin-upload">
-        <p class="muted">Pick a plugin zip, like <code>plugins-inventory-drop.zip</code>. A plugin with the same name is replaced; its saved data is kept. It loads when you restart.</p>
-        <div class="upload-row"><input id="plugin-zip" type="file" accept=".zip,application/zip"><button id="plugin-upload-btn" class="button" type="submit">Upload</button></div>
+        <p class="muted">Pick one or more plugin zips, like <code>inventory-drop-1.6.7.zip</code>. A plugin with the same name is replaced; its saved data is kept. It loads when you restart.</p>
+        <div class="upload-row"><input id="plugin-zip" type="file" multiple accept=".zip,application/zip"><button id="plugin-upload-btn" class="button" type="submit">Upload</button></div>
         <p id="plugin-upload-note" class="muted" aria-live="polite"></p>
       </form>
       <h3>Update TorikBot core</h3>
@@ -232,5 +241,6 @@
     <footer data-plugin="storage">Inventory counts reflect the latest successful chest scans. Rescan after manually moving items.</footer>
   </main>
   <div id="toast" class="toast"></div>
-  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/settings-vpn.js?v=3"></script><script src="/js/app.js?v=40"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=1"></script><script src="/js/update-note.js?v=1"></script>
+  <dialog id="ask-dialog" aria-labelledby="ask-title"><h3 id="ask-title"></h3><p id="ask-text"></p><div class="ask-buttons" id="ask-buttons"></div></dialog>
+  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/flight.js?v=1"></script><script src="/js/settings-vpn.js?v=5"></script><script src="/js/proxies.js?v=1"></script><script src="/js/storages.js?v=1"></script><script src="/js/app.js?v=43"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=2"></script><script src="/js/update-note.js?v=1"></script><script src="/js/get-plugins.js?v=1"></script>
 </body></html>

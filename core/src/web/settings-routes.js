@@ -32,10 +32,7 @@ function register(app, { bots, io, auth, log }) {
   app.get("/api/settings/vpn", (req, res) => res.json(payload()));
   app.put("/api/settings/server", (req, res) => {
     try { serverAddress.set(req.body || {}); log("info", "Minecraft server address changed; bots use it on their next connection");
-      // Bots that were waiting for an address join now, one at a time.
-      const waiting = bots.list().filter(b => b.state?.status === "needs_configuration");
-      for (const b of waiting) bots.get(b.id).stop();
-      if (waiting.length) bots.autoStart().catch(e => log("warn", `Bots did not start: ${e.message}`));
+      bots.serverSet().catch(e => log("warn", `Bots did not start: ${e.message}`));
       res.json(payload()); } catch (e) { fail(res, e); }
   });
   app.put("/api/settings/owner", (req, res) => {

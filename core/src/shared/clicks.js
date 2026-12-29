@@ -227,9 +227,24 @@ async function craftStep(bot, w, step, times, opts = {}) {
     const inCell = w.slots[cell.slot] ? `; grid slot ${cell.slot} holds ${desc(w.slots[cell.slot])}` : "";
     return ` (the bot holds ${inInv.length ? inInv.join(", ") : `no ${[...bases].join(" or ")}`}${inCell})`;
   };
+  // The bot's own small grid: the server may still think another window is open (one that was
+  // closed badly, or that opened late), and then it ignores or doesn't work out this grid.
+  // Closing window 0, as a player does after looking at the inventory, puts that right and
+  // hands back what lies in the grid and on the cursor (with a full bag it lands on the ground).
+  let reopened = w !== bot.inventory;
+  const reopen = async why => {
+    reopened = true;
+    say(`${why}; closing the inventory and trying again`);
+    bot._client.write("close_window", { windowId: 0 });
+    await speed.wait(bot, "wait", 400); await c.sync(); await c.clearCursor();
+  };
   // Anything left in the grid from before is put back first.
   await c.sync();
-  await c.clearGrid((opts.gridSlots || [1, 2, 3, 4, 5, 6, 7, 8, 9]).filter(s => !grid.includes(s)));
+  if (!reopened && bot.__syncMiss) await reopen("the server doesn't answer clicks in the inventory");
+  // With a full bag it has nowhere to go and spoils the recipe (live, 2026-12-29: 2 planks from a
+  // button in slot 3, so a log gave no planks, over and over).
+  const others = (opts.gridSlots || [1, 2, 3, 4, 5, 6, 7, 8, 9]).filter(s => !grid.includes(s)), leftOver = () => others.some(s => w.slots[s]);
+  await c.clearGrid(others);
   let crafted = 0, stalls = 0;
   while (crafted < times) {
     const perCell = Math.min(times - crafted, ...step.cells.map(x => Math.min(...x.names.map(n => stackOf(bot, n)))));
@@ -264,8 +279,11 @@ async function craftStep(bot, w, step, times, opts = {}) {
     // so the counts below recognise it.
     const isResult = it => !!it && (custom().isKey(step.result) ? true : it.name === step.result);
     if (!res || !isResult(res)) {
-      if (++stalls >= 3) {
-        const shown = grid.map(s => `${s}:${w.slots[s] ? `${w.slots[s].count} ${w.slots[s].name}` : "empty"}`).join(", ");
+      // The bag may have room by now: what this recipe took out of it left a slot free.
+      if (++stalls === 1 && leftOver()) { await c.clearGrid(others); if (!leftOver()) continue; }
+      if (stalls === 2 && !reopened) { await reopen(`the inventory shows no ${label(step.result)}`); continue; }
+      if (stalls >= 3) {
+        const shown = [...grid, ...others.filter(s => w.slots[s])].map(s => `${s}:${w.slots[s] ? `${w.slots[s].count} ${w.slots[s].name}` : "empty"}`).join(", ");
         await c.clearGrid(grid);
         throw new Error(`the table doesn't show ${label(step.result)} as the result (it shows ${res ? res.name : "nothing"}; grid ${shown})`);
       }
@@ -281,7 +299,11 @@ async function craftStep(bot, w, step, times, opts = {}) {
     const before = c.count(step.result), beforeSame = sameCount();
     await c.shift(0);
     const gained = Math.max(c.count(step.result) - before, custom().isKey(step.result) ? sameCount() - beforeSame : 0);
-    if (gained <= 0) { if (++stalls >= 4) throw new Error(`taking ${label(step.result)} out of the table did nothing (is the inventory full?)`); continue; }
+    if (gained <= 0) {
+      if (++stalls < 4) continue;
+      await c.clearGrid(grid);
+      throw new Error(`taking ${label(step.result)} out of the table did nothing (is the inventory full?)`);
+    }
     stalls = 0;
     crafted += Math.floor(gained / step.count) || 1;
     say(`crafted ${Math.min(crafted, times) * step.count} of ${times * step.count} ${label(step.result)}`);
