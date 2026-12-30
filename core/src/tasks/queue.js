@@ -98,7 +98,7 @@ const dirtyInventory = bot => !!(bot?.currentWindow||bot?.inventory?.selectedIte
 function blocker(botId = primaryId()){
  const session = sessionOf(botId), bot = session?.getBot?.() || null;
  if(!session||session.getState().status!=='online')return 'Waiting for bot to connect and spawn';
- if(bot?.torikHold)return 'Waiting: the bot is hiding at spawn (someone traced its connection)';
+ if(bot?.torikHold)return require('../bot/waiting-world').why(bot);
  if(dirtyInventory(bot)){const next=nextTask(botId);if(!next||!optionsFor(next.type).allowOpenWindow)return 'Bot has an open container or cursor item; inspect/reconcile before new tasks';}
  if(manual&&botId===primaryId()){
   if(require('../bot/movement-test').busy())return 'Waiting for manual movement test';
@@ -197,7 +197,7 @@ async function runLane(botId) {
         }
         db.prepare("UPDATE tasks SET status=?,error=?,completed_at=CURRENT_TIMESTAMP WHERE id=?").run(status,err.message,task.id);
         events.emit("changed", { ...db.prepare("SELECT * FROM tasks WHERE id=?").get(task.id), cancel_requested:false });
-        log(status==="cancelled"?"info":"error",`Task #${task.id} ${status}: ${err.message}`);
+        log(status==="cancelled"?"info":"error",`Task #${task.id} ${status}: ${err.message}`,null,{bot:botId});
       } finally { cancellation.end(cancelEntry); lanes.set(botId, null); }
     }
   } finally { lanes.delete(botId); }

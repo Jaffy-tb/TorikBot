@@ -1,6 +1,6 @@
 // Settings another plugin forces on a bot for a while (the XP farm turns Kill Aura on, ...).
 const ALLOWED = new Set(["killAura", "auraDefend", "defendRadius", "auraRange", "auraWallsRange", "auraHostile", "auraNeutral", "auraAnimals", "auraIgnoreNamed",
-  "auraIgnoreBabies", "auraAutoSwitch", "escapePlayers", "flight", "auraNeverNames", "auraOnly", "auraNoSweep", "auraYRange", "auraWeapon"]);
+  "auraIgnoreBabies", "auraAutoSwitch", "escapePlayers", "flight", "auraNeverNames", "auraOnly", "auraNoSweep", "auraYRange", "auraWeapon", "auraPlayers", "auraHitBack"]);
 function createOverrides() {
   const byBot = new Map();   // id -> Map(owner -> patch), in the order the owners came
   const merged = new Map();  // id -> one patch

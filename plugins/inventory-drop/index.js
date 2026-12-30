@@ -12,6 +12,7 @@ const TOOL_PATTERNS = ["*_pickaxe", "*_axe", "*_shovel", "*_hoe", "*_sword", "*_
   "shears", "flint_and_steel", "bow", "crossbow", "trident", "mace", "shield", "elytra", "totem_of_undying", "fishing_rod", "brush"];
 const routes = require("./src/routes");
 const { onWhisper } = require("./src/whisper");
+const { takeOff } = require("./src/takeoff");
 
 module.exports = {
   name: "inventory-drop",
@@ -257,6 +258,25 @@ module.exports = {
           res.json(r || { ok: true });
         } finally { running.delete(id); }
       } catch (e) { res.status(500).json({ error: e.message }); }
+    });
+    // 1.6.10: take off what one bot wears and put it in the dump chest. Body: { slots: [5, 6, 7, 8] }
+    // (helmet, chestplate, leggings, boots). Only when asked here; nothing in TorikBot calls it.
+    ctx.http.post("/inventory-drop/:id/take-off", async (req, res) => {
+      try {
+        const id = Number(req.params.id), bot = live.get(id);
+        if (!bot?.entity) return res.status(409).json({ error: "That bot is not in the world right now" });
+        if (running.has(id)) return res.status(409).json({ error: "That bot is already dropping its inventory" });
+        if (sorts(id)) return res.status(409).json({ error: "Not for a storage bot" });
+        if (controllerBusy(id)) return res.status(409).json({ error: "It's busy with a request (Controller page)" });
+        const name = nameOf(id), check = () => { if (live.get(id) !== bot) throw new Error("Bot disconnected"); };
+        const say = t => ctx.log("info", `[${name}] Take off: ${t}`);
+        running.set(id, "taking off its armor");
+        try {
+          const r = await takeOff(bot, { id, check, say, combat: shared.combat, places: (Array.isArray(req.body?.slots) ? req.body.slots : []).map(Number),
+            near: () => shared.homeDump.chestsNear(bot, 64), put: dump => shared.homeDump.dumpHere(bot, { dump, say, check }) });
+          say(r.message); res.json(r);
+        } finally { running.delete(id); }
+      } catch (e) { ctx.log("warn", `Take off: ${e.message}`); res.status(e.status || 500).json({ error: e.message }); }
     });
     // 1.6.4: read-only look at a bot's inventory slots (raw item data), for debugging.
     ctx.http.get("/inventory-drop/:id/slots", (req, res) => {

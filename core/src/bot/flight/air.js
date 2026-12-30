@@ -6,6 +6,7 @@ const CLEAR = 0, FLOOR = 1, BLOCKED = 2, WATER = 3, LAVA = 4, HARM = 5, UNLOADED
 const HARMFUL = /^(fire|soul_fire|cobweb|powder_snow|sweet_berry_bush|wither_rose|nether_portal|end_portal|end_gateway|bubble_column|tripwire|.*_pressure_plate)$/;
 const NO_FLOOR = /^(magma_block|cactus|campfire|soul_campfire|slime_block|farmland|dirt_path|.*_bed|.*shulker_box|honey_block|pointed_dripstone|scaffolding)$/;
 const HALF = 0.3, TALL = 1.8, EPS = 1e-6;
+const REACH = [16, 48], HIGH = 40;   // how far spots() looks: close by first, and only if there is nothing further out
 const tables = new Map();
 
 function sort(b) {
@@ -74,8 +75,39 @@ function createAir(bot) {
     }
     return { kind: "void", y: -Infinity };
   }
+  // Is it in water with its feet? The physics' own word for that is a tick old, a long way in a fast fall.
+  function wades(p) {
+    const y = Math.floor(p.y + EPS);
+    for (const a of [-HALF + EPS, HALF - EPS]) for (const b of [-HALF + EPS, HALF - EPS]) if (kind(Math.floor(p.x + a), y, Math.floor(p.z + b)) === WATER) return true;
+    return false;
+  }
   // A whole block to stand on, with room for the body above it. x, y, z: the block of the feet.
   const landable = (x, y, z) => kind(x, y - 1, z) === FLOOR && kind(x, y, z) === CLEAR && kind(x, y + 1, z) === CLEAR;
-  return { kind, fits, open, under, landable, fresh, bottom, top };
+  // Parts of a column with nothing but air in them needn't be looked at.
+  const empty = (col, y) => { const s = col.sections?.[(y - bottom()) >> 4]; return s === null || s?.solidBlockCount === 0; };
+  // The places to stand nearest to p, nearest first. ok(spot): may it be this one? Goes chunk by chunk
+  // and lets the program breathe in between; stop(): no need any more.
+  async function spots(p, max = 60, ok = null, stop = () => false) {
+    const cx = Math.floor(p.x), cy = Math.floor(p.y), cz = Math.floor(p.z), lo = Math.max(bottom() + 1, cy - HIGH), hi = Math.min(top(), cy + HIGH);
+    let done = -1, slice = Date.now();
+    for (const reach of REACH) {
+      const all = [];
+      for (let a = (cx - reach) >> 4; a <= (cx + reach) >> 4; a++) for (let b = (cz - reach) >> 4; b <= (cz + reach) >> 4; b++) {
+        if (Date.now() - slice > 6) { await new Promise(r => setTimeout(r, 0)); if (stop()) return []; slice = Date.now(); }
+        fresh(); const col = bot.world?.getColumn?.(a, b); if (!col) continue;
+        const x1 = Math.max(a << 4, cx - reach), x2 = Math.min((a << 4) + 15, cx + reach), z1 = Math.max(b << 4, cz - reach), z2 = Math.min((b << 4) + 15, cz + reach);
+        // f: the floor.
+        for (let f = hi - 1; f >= lo - 1; f--) {
+          if (empty(col, f)) { f -= (f - bottom()) & 15; continue; }
+          for (let x = x1; x <= x2; x++) for (let z = z1; z <= z2; z++) if (!(Math.abs(x - cx) <= done && Math.abs(z - cz) <= done) && landable(x, f + 1, z)) all.push({ x, y: f + 1, z, d: Math.hypot(x - cx, f + 1 - cy, z - cz) });
+        }
+      }
+      done = reach; all.sort((m, n) => m.d - n.d);
+      const out = []; for (const s of all) { if (!ok || ok(s)) out.push(s); if (out.length >= max) break; }
+      if (out.length) return out;
+    }
+    return [];
+  }
+  return { kind, fits, open, under, wades, landable, spots, fresh, bottom, top };
 }
 module.exports = { createAir, sort, CLEAR, FLOOR, BLOCKED, WATER, LAVA, HARM, UNLOADED };

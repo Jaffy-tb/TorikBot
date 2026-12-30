@@ -343,9 +343,9 @@ async function unpackTask({ name, count, plain = true, boxes: only = null }, tas
 function reportContents(chestId, items, { by = 'plugin', registry: reg = null } = {}) {
   if (!Array.isArray(items)) throw Error('items must be the open window\'s container items');
   // One transaction.
-  return recordChest(chestId, by, chest => require('../storage/inventory-index').replaceChestContents(chest.id,
-    items.filter(i => i && i.name && i.count > 0 && Number.isInteger(i.slot) && i.slot >= 0 && i.slot < 54)));
+  return recordChest(chestId, by, chest => require('../storage/inventory-index').replaceChestContents(chest.id, items.filter(inChest)));
 }
+const inChest = i => i && i.name && i.count > 0 && Number.isInteger(i.slot) && i.slot >= 0 && i.slot < 54;
 // The same from finished index rows instead of a window (1.28.0).
 function reportRows(chestId, rows, boxes = [], { by = 'plugin' } = {}) {
   return recordChest(chestId, by, chest => require('../storage/inventory-index').writeRows(chest.id, rows, boxes));
@@ -393,4 +393,4 @@ function install() {
   shared.storage = api;
   return api;
 }
-module.exports = { install, ...api };
+module.exports = { install, inChest, ...api };

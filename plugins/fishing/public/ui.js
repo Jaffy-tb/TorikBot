@@ -82,7 +82,7 @@
           <label>AFK: retry / check every (seconds)<input name="checkSeconds" type="number" min="15" max="3600"></label>
           <label>Auto: reel in if no bite after (seconds)<input name="biteTimeoutSeconds" type="number" min="20" max="600"></label>
           <label class="inline"><input name="recastIfNoBobber" type="checkbox"> AFK: recast if the line isn't in the water</label>
-          <label style="grid-column:1/-1">Junk to throw back into the water: item IDs, one per line (like minecraft:rotten_flesh). The rod is never thrown.<textarea name="junkItems" rows="4" style="background:#101913;border:1px solid #35443a;color:#e8eee9;border-radius:7px;padding:7px 9px;font:inherit"></textarea></label>
+          <label style="grid-column:1/-1">Junk to throw back into the water: item IDs, one per line (like minecraft:rotten_flesh). The rod and items with a name, enchantments or data of their own are never thrown.<textarea name="junkItems" rows="4" style="background:#101913;border:1px solid #35443a;color:#e8eee9;border-radius:7px;padding:7px 9px;font:inherit"></textarea></label>
           <div><button class="action" type="button" id="fi-common-junk">Add common fishing junk</button></div>
           <div><button class="button" type="submit">Save settings</button></div>
         </form>`;

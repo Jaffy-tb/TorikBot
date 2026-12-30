@@ -69,3 +69,5 @@ When it runs out with villagers left, it refills and goes back to the villager i
 1.4.11: making room also puts spare logs and planks into the drop-off chest (keeping 4 stacks to craft from), and a run that starts with no trade item makes room to fill up or craft in. The stick bot was left full of acacia planks and logs and every run stopped with "No stick in the storage network".
 
 1.4.12: sticks (or logs to craft them from) packed in compacted shulker boxes: the trader asks the storage bot to unpack them (storage api.unpack) and waits up to 10 minutes, instead of stopping the run "out of stick" with 36288 packed.
+
+1.4.22: other plugins can see what is sold to villagers (`TorikBotShared.trading.items()`), and orders to the crafting bot say that they are for trading, so nothing is bought for it. What was bought or made for something else (a build, books) stays in storage for a day.

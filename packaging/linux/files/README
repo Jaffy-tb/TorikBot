@@ -29,11 +29,15 @@ Good to know
   folder; delete it yourself if you want it gone. Logins and server passwords in it are not encrypted, so
   don't share it.
 - The first time it runs, @TITLE@ downloads Minecraft's item pictures from Mojang (about 30 MB).
-- The window looks for new versions on @TITLE@'s website a few times a day and shows an Update button. Your
+- The window looks for new versions on @TITLE@'s website when it starts and about once an hour, and shows an Update button. Your
   system asks for your password to install one. The check sends nothing about you, and an update only counts
   if it is signed with @TITLE@'s own key.
 - The server has no Update button: install the newer .deb over the old one, then start it again.
-- Error reports to the website are off until you say yes on the Errors page.
+- When something goes wrong, @TITLE@ sends an error report to its website, with the address of the Minecraft
+  server your bots play on. A notice on the dashboard says so first, and nothing is sent before it has been
+  shown. You can switch off the reports, or only the address, there or on the Errors page. The line
+  TORIKBOT_REPORTS=off in the .env file switches the reports off as well. If you said no in an earlier
+  version, it stays off.
 - This version has no VPN feature, but bots can join through SOCKS5 proxies (Settings > Proxies).
   Proxy passwords are saved like the other logins. Free public proxies are off until you turn them on:
   whoever runs one can read what a bot sends on servers without Microsoft login, its password included.

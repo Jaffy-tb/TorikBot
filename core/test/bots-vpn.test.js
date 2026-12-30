@@ -81,6 +81,13 @@ test('stopAll staggered leaves one bot at a time',async()=>{
  assert.equal(order.length,3);
  assert.ok(order[2][1]-started>=180,'about 0.1s between each');
 });
+test('bots in water leave first, and swim up while they wait',async()=>{
+ bots.setStaggerRange({min:0.7,max:0.7});
+ const order=[],keys=[];const fake=(id,entity)=>({id,account:{name:'b'+id},getBot:()=>({entity,setControlState:(k,on)=>keys.push([id,k,on])}),stop(){order.push(id);}});
+ await bots.__stopAllFor([fake(1,{}),fake(2,{isInWater:true}),fake(3,{}),fake(4,{isInWater:true})],{staggered:true});
+ assert.deepEqual(order.slice(0,2).sort(),[2,4]);assert.equal(order.length,4);
+ assert.ok(keys.length>=3&&keys.every(([id,k,on])=>[2,4].includes(id)&&k==='jump'&&on===true),JSON.stringify(keys));
+});
 test('the Log in switch saves autoStart and starts or stops the bot',async()=>{
  const s=bots.add({name:'Switchy',username:'Switchy',auth:'offline',autoStart:false});
  const calls=[];const realStart=s.start,realStop=s.stop;s.start=()=>calls.push('start');s.stop=()=>calls.push('stop');

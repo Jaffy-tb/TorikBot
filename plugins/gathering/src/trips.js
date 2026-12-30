@@ -10,7 +10,7 @@ const wantedBiomes = list => new Set(list.flatMap(b => b === "mountain" || b ===
 // Core refuses commands that look like coordinates (nothing is sent, and it doesn't say so here).
 const looksLikePlace = cmd => /-?\d+(\.\d+)?[\s,]+-?\d+(\.\d+)?[\s,]+-?\d+/.test(cmd);
 
-function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNear = () => false, prospect = async () => null }) {
+function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNear = () => false, prospect = async () => null, water = { inside: () => false } }) {
   const interrupted = () => run.interrupted();
   const told = new Set();
   function refuse(cmd) {
@@ -34,16 +34,34 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
     return found;
   }
 
+  // A bot in water sinks, and one that sinks never stands still: the command wouldn't even be sent,
+  // and it would come up for air again and again. So ashore first. Where there is no shore, it stays at the
+  // surface meanwhile: core sends the command from there once the bot is afloat (rc.138 on).
+  let wetFails = 0;
+  async function pause(ms) { return floating(() => run.pause(ms)); }
+  // While something else waits, a bot in water stays at the surface.
+  async function floating(wait) { const stop = water.inside() ? water.keepUp() : null; try { return await wait(); } finally { stop?.(); } }
+  const dry = async quick => { if (water.inside() && !quick) await water.steady(wetFails); return !water.inside(); };
+  async function still(cmd, waitMs, quick = false, off = () => false) {
+    const wet = water.inside(); let moved = false;
+    try {
+      await dry(quick);
+      moved = await floating(() => teleport.teleportStill(bot, cmd, { waitMs, minDistance: 32, interrupted: () => off() || interrupted(), say }));
+    } finally { if (wet && water.inside() && !moved) wetFails++; else wetFails = 0; }
+    return moved;
+  }
+
   // One random teleport. True when it moved the bot at least 32 blocks.
   // quick: in danger, so don't stand there longer than the teleport itself takes.
   async function random({ quick = false } = {}) {
-    const gap = RTP_GAP_MS - (Date.now() - (memory.lastRtp || 0));
-    if (gap > 0) await run.pause(gap);
+    const gap = () => RTP_GAP_MS - (Date.now() - (memory.lastRtp || 0));
+    await dry(quick);
+    if (gap() > 0) await pause(gap());
     refuse(cfg.rtpCommand);
     const before = memory.lastRtp, asked = memory.lastRtp = Date.now();
     // Standing still for it must not outlast an interruption: under water every second counts.
     let off = false, moved;
-    try { moved = await run.race(teleport.teleportStill(bot, cfg.rtpCommand, { waitMs: (cfg.teleportWaitSeconds + (quick ? 6 : 20)) * 1000, minDistance: 32, interrupted: () => off || interrupted(), say })); }
+    try { moved = await run.race(still(cfg.rtpCommand, (cfg.teleportWaitSeconds + (quick ? 6 : 20)) * 1000, true, () => off)); }
     finally { off = true; }
     // Broken off before the command can have gone out: that one doesn't count as used.
     if (!moved && Date.now() - asked < 400) memory.lastRtp = before;
@@ -52,16 +70,18 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
     return moved;
   }
 
-  const cooledDown = async () => { const left = RTP_COOLDOWN_MS - (Date.now() - memory.lastRtp); if (left > 0) await run.pause(left); };
+  const cooledDown = async () => { const left = RTP_COOLDOWN_MS - (Date.now() - memory.lastRtp); if (left > 0) await pause(left); };
 
-  return {
-    random, settle, justUsed: () => Date.now() - (memory.lastRtp || 0) < RTP_COOLDOWN_MS, biomesHere,
+  const trips = {
+    random, settle, still, justUsed: () => Date.now() - (memory.lastRtp || 0) < RTP_COOLDOWN_MS, biomesHere,
     async toWorkByTeleport(outOfTime = () => false) {
       const wanted = wantedBiomes(cfg.biomes);
       for (let tries = 1; ; tries++) {
         if (!(await random())) {
           say(`${cfg.rtpCommand} had no effect, the bot is still where it was; next try in half a minute`, "alert");
-          for (let i = 0; i < 30; i++) { if (outOfTime()) return false; await run.pause(1000); }
+          // No teleport out of this water and no land to swim to: home is dry, and the command may work there.
+          if (wetFails >= 3 && cfg.homeMethod === "command" && cfg.homeCommand && await trips.home()) { wetFails = 0; continue; }
+          for (let i = 0; i < 30; i++) { if (outOfTime()) return false; await pause(1000); }
           continue;
         }
         // Next to lava is no place to start from, whatever grows there. Not for ever, though.
@@ -102,10 +122,11 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
       let earlier = null;
       for (let tries = 1; tries <= 3; tries++) {
         const from = bot.entity.position.clone();
-        const moved = await teleport.homeStill(bot, {
+        await dry(false);
+        const moved = await floating(() => teleport.homeStill(bot, {
           homeCommand: cfg.homeCommand, rtpCommand: cfg.rtpCommand, waitMs: (cfg.teleportWaitSeconds + 15) * 1000,
           interrupted, say, settle, arrived: () => base.isHome() === true
-        });
+        }));
         run.check();
         const landed = bot.entity.position.clone(), verdict = base.isHome();
         if (verdict === true) { base.landed = moved ? landed : null; return true; }
@@ -121,5 +142,6 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
     },
     showWhere: () => showPos(bot.entity?.position), sleep
   };
+  return trips;
 }
 module.exports = { createTrips, wantedBiomes };

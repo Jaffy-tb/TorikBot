@@ -4,18 +4,22 @@
 // hungry -> trip(): get food (see index.js foodTrip for how jobs are paused and resumed).
 const food = require("./food");
 const hand = require("./hand");
+// Hungry this long with only raw food, because its job keeps it busy or its trip leads to nothing: then raw will do.
+const RAW_AFTER_MS = 5 * 60000;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function createEater({ bot, config, enabled, trip = async () => ({}), skip = () => null, atRest = () => false, notify = () => {}, log = () => {}, now = Date.now, tripCooldownMs = 180000 }) {
-  let eating = null, tripping = false, tripRetryAt = 0, hungryNoted = false, timer = null, deferNoted = false;
+  let eating = null, tripping = false, tripRetryAt = 0, hungryNoted = false, timer = null, deferNoted = false, onlyRawSince = null, rawUntil = 0;
   const state = { status: "idle", detail: "", eaten: 0, lastFood: null, trips: 0, lastTrip: null };
   const set = (status, detail = "") => { state.status = status; state.detail = detail; };
   const say = (text, kind = "info") => notify(`Auto eat: ${text}`, kind);
 
+  const rawToo = () => rawUntil > now(), cantCook = () => { rawUntil = now() + tripCooldownMs; };
+
   // Eat one item. Returns its name, or null when there is nothing (allowed) to eat.
-  async function eatOnce({ lowHealth = false } = {}) {
+  async function eatOnce({ lowHealth = false, raw = false } = {}) {
     const cfg = config();
-    const item = food.pick(bot, cfg, { lowHealth });
+    const item = food.pick(bot, cfg, { lowHealth, raw });
     if (!item) return null;
     if (bot.currentWindow) throw new Error("a container is open");
     let before = null;
@@ -48,11 +52,12 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
     return item.name;
   }
   // Public: eat now if allowed (other plugins' "eat" calls land here). One at a time.
+  // A job that asks for a hurt bot wants it to heal, and that takes 18 food: raw will do then.
   async function eatNow({ lowHealth } = {}) {
     if (!enabled() || !bot.entity) return null;
     if (eating) { try { await eating; } catch {} }
     const cfg = config();
-    eating = eatOnce({ lowHealth: lowHealth ?? food.lowHealth(bot, cfg) });
+    eating = eatOnce({ lowHealth: lowHealth ?? food.lowHealth(bot, cfg), raw: rawToo() || bot.health < 18 && bot.food < 18 });
     try { return await eating; }
     finally { eating = null; if (state.status === "eating") set("idle", ""); }
   }
@@ -66,7 +71,7 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
     return ate;
   }
   const hungry = () => Number.isFinite(bot.food) && bot.food <= config().eatAt;
-  const outOfFood = () => food.wants(bot, config()) && hungry() && !food.pick(bot, config(), { lowHealth: true });
+  const outOfFood = () => food.wants(bot, config()) && hungry() && !food.pick(bot, config(), { lowHealth: true, raw: rawToo() });
 
   async function runTrip(reason) {
     if (tripping) return null;
@@ -78,12 +83,13 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
       // Deferred (busy job): look again soon, so it eats as soon as the job is between steps.
       if (r.delegated || r.deferred) { tripRetryAt = now() + (r.deferred ? Math.min(tripCooldownMs, 30000) : tripCooldownMs); set(r.deferred ? "waiting" : "getting food", r.message || ""); if (r.deferred && !deferNoted) { deferNoted = true; say(`hungry and out of food: ${r.message}`, "alert"); } return r; }
       deferNoted = false;
+      if (!r.took && !food.count(bot, config())) cantCook();
       await eatToFull();
       if (!r.took && food.count(bot, config()) === 0) { tripRetryAt = now() + tripCooldownMs; set("no food", r.message || "couldn't get food"); say(`couldn't get food: ${r.message || "no food found"}. Trying again in ${Math.round(tripCooldownMs / 60000)} minutes`, "alert"); }
       else { tripRetryAt = 0; set("idle", r.message || ""); if (r.took) say(r.message, "info"); }
       return r;
     } catch (e) {
-      tripRetryAt = now() + tripCooldownMs;
+      tripRetryAt = now() + tripCooldownMs; cantCook();
       state.lastTrip = { at: new Date(now()).toISOString(), ok: false, message: e.message };
       set("no food", e.message); say(`getting food failed: ${e.message}`, "alert");
       return null;
@@ -96,18 +102,19 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
     const why = skip();
     if (why) { set("managed", why); return; }
     const cfg = config();
-    if (!food.wants(bot, cfg)) { hungryNoted = false; deferNoted = false; if (!["no food", "waiting"].includes(state.status) || food.count(bot, cfg)) set("idle", ""); return; }
+    if (!food.wants(bot, cfg)) { hungryNoted = false; deferNoted = false; onlyRawSince = null; if (!["no food", "waiting"].includes(state.status) || food.count(bot, cfg)) set("idle", ""); return; }
     // A gathering bot at home waits until it is out again, but it never starves there.
     if (cfg.restAtHome && !food.urgent(bot, cfg) && atRest()) { set("resting", "near home; it eats when it's out again, or here if it gets really hungry or hurt"); return; }
     if (bot.currentWindow || bot.usingHeldItem || bot.targetDigBlock) { set("waiting", bot.currentWindow ? "a container is open" : bot.targetDigBlock ? "breaking a block" : "using an item"); return; }
     const low = food.lowHealth(bot, cfg);
-    if (food.pick(bot, cfg, { lowHealth: low })) {
+    if (food.pick(bot, cfg, { lowHealth: low, raw: rawToo() })) {
       try { await eatNow({ lowHealth: low }); } catch (e) { log("warn", `Auto eat: ${e.message}`); set("waiting", e.message); }
       return;
     }
     if (!hungry()) return;   // only hurt, nothing to eat: no trip for that
-    if (!hungryNoted) { hungryNoted = true; say(`hungry (${bot.food}/20) and no allowed food in the inventory`, "alert"); }
-    if (!cfg.tripWhenOut) { set("no food", "out of food (trips are off)"); return; }
+    if (!hungryNoted) { hungryNoted = true; const raw = food.rawCount(bot, cfg); say(raw ? `hungry (${bot.food}/20) with only raw food (${raw}). It gets cooked food or cooks it, and eats it raw only when that doesn't work` : `hungry (${bot.food}/20) and no allowed food in the inventory`, raw ? "info" : "alert"); }
+    if (food.rawCount(bot, cfg)) { onlyRawSince ??= now(); if (now() - onlyRawSince >= RAW_AFTER_MS) { cantCook(); return; } } else onlyRawSince = null;
+    if (!cfg.tripWhenOut) { cantCook(); set("no food", "out of food (trips are off)"); return; }
     if (now() < tripRetryAt) return;
     await runTrip(`out of food (hunger ${bot.food}/20)`);
   }

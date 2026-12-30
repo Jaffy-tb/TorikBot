@@ -9,19 +9,31 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 const { send, missing, worldOf } = require("./commands");
 const halt = bot => { try { bot.pathfinder?.setGoal(null); } catch {} try { bot.clearControlStates?.(); } catch {} };
 
-// Wait (up to maxMs) until the bot is on the ground, not in water and not moving for 1 s.
+// A bot let go in deep water only sinks: it swims at the surface instead, which moves it less, and it can breathe.
+const under = bot => { try { return /^(water|kelp|kelp_plant|seagrass|tall_seagrass|bubble_column)$/.test(bot.blockAt(bot.entity.position.offset(0, 1.62, 0), false)?.name || ""); } catch { return false; } };
+const deep = bot => !!bot.entity?.isInWater && (bot.entity.onGround !== true || under(bot));   // also standing on the bottom
+const swim = (bot, on) => { try { bot.setControlState?.("jump", on); } catch {} };
+
+// Wait (up to maxMs) until the bot is on the ground, not in water and not moving for 1 s. Afloat for 1 s: no use waiting.
 async function standStill(bot, { maxMs = 8000, interrupted = () => false } = {}) {
   halt(bot);
-  const end = Date.now() + maxMs; let calm = 0;
-  while (Date.now() < end && bot.entity) {
-    if (interrupted()) return false;
-    const v = bot.entity.velocity || { x: 0, z: 0 };
-    const still = bot.entity.onGround !== false && Math.abs(v.x || 0) < 0.01 && Math.abs(v.z || 0) < 0.01 && !bot.entity.isInWater;
-    calm = still ? calm + 1 : 0;
-    if (calm >= 4) return true;
-    await wait(250);
-  }
-  return false;
+  const end = Date.now() + maxMs; let calm = 0, afloat = 0;
+  try {
+    while (Date.now() < end && bot.entity) {
+      if (interrupted()) return false;
+      // In deep water it never stands still. Waiting 8 seconds here ended with the drowning alarm every time,
+      // before the command was ever sent. So the command goes out at once. (Bobbing at the surface it is out
+      // of the water for moments.)
+      if (deep(bot) || afloat && bot.entity.onGround !== true) { swim(bot, true); if (++afloat >= 4) return false; }
+      else if (afloat) { afloat = 0; swim(bot, false); }
+      const v = bot.entity.velocity || { x: 0, z: 0 };
+      const still = bot.entity.onGround !== false && Math.abs(v.x || 0) < 0.01 && Math.abs(v.z || 0) < 0.01 && !bot.entity.isInWater;
+      calm = still ? calm + 1 : 0;
+      if (calm >= 4) return true;
+      await wait(250);
+    }
+    return false;
+  } finally { if (afloat) swim(bot, false); }
 }
 
 // Send cmd while standing still and wait for the teleport. True if the bot moved >= minDistance.
@@ -36,15 +48,18 @@ async function teleportStill(bot, cmd, { waitMs = 25000, minDistance = 8, interr
   if (!calm) say(`couldn't stand fully still before ${cmd} (${bot.entity.isInWater ? "in water" : "still moving"}); trying anyway`, "alert");
   const from = bot.entity.position.clone(), world = worldOf(bot);
   bot.torikNoCommands?.delete(cmd.trim().split(/\s+/)[0].toLowerCase()); send(bot, cmd);
-  const end = Date.now() + waitMs;
-  while (Date.now() < end) {
-    if (!bot.entity || interrupted() || heldByOther(bot) || missing(bot, cmd)) return false;   // the last: the server has no such command
-    halt(bot);   // never move during the warm-up
-    // Another world counts as moved too: its spot can have nearly the same numbers.
-    if (bot.entity.position.distanceTo(from) >= minDistance || worldOf(bot) !== world) { await wait(Math.max(600, speed.delay(bot, "wait", 1500))); return true; }
-    await wait(250);
-  }
-  return false;
+  const end = Date.now() + waitMs; let swims = false;
+  try {
+    while (Date.now() < end) {
+      if (!bot.entity || interrupted() || heldByOther(bot) || missing(bot, cmd)) return false;   // the last: the server has no such command
+      halt(bot);   // never move during the warm-up
+      // Another world counts as moved too: its spot can have nearly the same numbers.
+      if (bot.entity.position.distanceTo(from) >= minDistance || worldOf(bot) !== world) { swims = false; await wait(Math.max(600, speed.delay(bot, "wait", 1500))); return true; }
+      if (deep(bot) || swims && bot.entity.onGround !== true) { swims = true; swim(bot, true); } else swims = false;
+      await wait(250);
+    }
+    return false;
+  } finally { if (swims && !heldByOther(bot)) swim(bot, false); }
 }
 
 // /home, and if it doesn't go through: /rtp, stand still, /home again.

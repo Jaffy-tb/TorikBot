@@ -49,7 +49,7 @@ module.exports = {
     };
     shared.jobs = shared.jobs || {};
     shared.jobs.gathering = {
-      label: "Gathering", kind: "ongoing",
+      label: "Gathering", kind: "ongoing", ownThread: true,   // core threads/: a bot with only this job can run in a thread
       has: id => mine.has(id), pause: id => mine.pause(id), resume: id => mine.resume(id), foodTrip: (id, reason) => mine.foodTrip(id, reason)
     };
   },

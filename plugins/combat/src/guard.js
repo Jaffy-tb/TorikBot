@@ -44,11 +44,18 @@ function createGuard({ bot, id, name, world }) {
   }
   guard.walk = (goal, what, ms) => harmless(() => lib("hands").walker(bot)(goal, what, ms));
   guard.runFrom = async (from, blocks, ms, stop) => {
-    const g = guard.goals, away = from.map(e => new g.GoalInvert(new g.GoalNear(Math.floor(e.position.x), Math.floor(e.position.y), Math.floor(e.position.z), blocks)));
-    let done = false;
+    // The pathfinder's own "away from all of these" goal gives every place the same worth, so a search
+    // that isn't done at once ended with no way at all, and the bot stood where it was (2.2.0).
+    const spots = from.map(e => e.position.clone()), away = n => Math.min(...spots.map(p => Math.hypot(p.x - n.x - 0.5, p.y - n.y, p.z - n.z - 0.5)));
+    const goal = Object.assign(new guard.goals.Goal(), { heuristic: n => Math.max(0, blocks - away(n)), isEnd: n => away(n) >= blocks, hasChanged: () => false, isValid: () => true });
     await harmless(async () => {
-      bot.pathfinder.goto(new g.GoalCompositeAll(away)).catch(() => {}).finally(() => { done = true; });
-      for (const end = Date.now() + ms; !done && Date.now() < end && !stop();) await sleep(100);
+      const end = Date.now() + ms, over = () => Date.now() >= end || stop() || !bot.entity;
+      for (let tries = 0; tries < 6 && !over() && !goal.isEnd(bot.entity.position.floored()); tries++) {
+        let done = false;
+        bot.pathfinder.goto(goal).catch(() => {}).finally(() => { done = true; });
+        while (!done && !over()) await sleep(100);
+        await sleep(50);
+      }
       if (!hold.ended()) guard.stopMoving();
     });
   };
@@ -56,7 +63,8 @@ function createGuard({ bot, id, name, world }) {
   // ---- where home is ----
   let spawnedAt = 0, wasNear = false, near = null, options = null, basis = [], told = false;
   // Just after a respawn the position is 0,0 until the real one arrives.
-  guard.nowhere = () => { const p = bot.entity?.position; return !p || (Math.abs(p.x) < 3 && Math.abs(p.z) < 3 && Date.now() - spawnedAt < 10000); };
+  // While the server has it in an empty waiting world (core rc.157), where it is says nothing either.
+  guard.nowhere = () => { if (bot.torikWaiting) return true; const p = bot.entity?.position; return !p || (Math.abs(p.x) < 3 && Math.abs(p.z) < 3 && Date.now() - spawnedAt < 10000); };
   // A bot can have a home of its own, at a build it works on, say.
   const ownHome = () => { try { return lib("home").ownHome(bot); } catch { return null; } };
   const elsewhere = h => !!h?.dimension && h.dimension !== String(bot.game?.dimension || "").replace("minecraft:", "");
@@ -81,27 +89,33 @@ function createGuard({ bot, id, name, world }) {
 
   // ---- the options in force ----
   // Worked out again only when the saved options, the zone or an override changed.
+  // Endermen come back by teleport and can be far too strong. Only a mob farm hits them, or Kill Aura on
+  // neutral mobs with a bot that neither gathers nor builds nor has a home out at a build.
+  const FARMS = ["mobfarm", "xpfarm"];
+  const spares = own => !overrides.owners(id).some(o => FARMS.includes(o)) && (!own.auraNeutral || world.gathers(id) || !!ownHome());
   guard.refresh = () => {
-    const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && !ownHome() && guard.nearHome();   // a build out in the wild isn't a safe base
-    if (options && basis[0] === own && basis[1] === forced && basis[2] === inside) return options;
+    const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && !ownHome() && guard.nearHome(), sparesEndermen = spares(own);   // a build out in the wild isn't a safe base
+    if (options && basis[0] === own && basis[1] === forced && basis[2] === inside && basis[3] === sparesEndermen) return options;
     const crossed = near !== null && near !== inside && basis[0]?.homeSafe === own.homeSafe;
-    basis = [own, forced, inside]; near = inside;
-    options = { ...own, ...(inside ? { ...(own.homeAll ? ALL_PAUSED : PAUSED_AT_HOME), ...noFallAtHome(own) } : null), ...forced };
+    basis = [own, forced, inside, sparesEndermen]; near = inside;
+    options = { ...own, ...(inside ? { ...(own.homeAll ? ALL_PAUSED : PAUSED_AT_HOME), ...noFallAtHome(own) } : null), ...forced, sparesEndermen };
     if (crossed) say(inside ? `Combat: Within ${own.homeRadius} blocks of home: ${own.homeAll ? "everything that fights or flies is paused, Auto Armor and Auto Totem too" : "Player escape, Kill Aura, Defend and Flight paused"}` : `Combat: More than ${own.homeRadius} blocks from home: safety features back on`);
     if (!told && world.gathers(id) && (own.noFall || own.killAura)) {
       told = true;
-      guard.log("info", `Combat: This bot gathers, so it has ${[["noFall", "NoFall"], ["killAura", "Kill Aura"], ["autoArmor", "Auto Armor"], ["autoTotem", "Auto Totem"]].filter(([k]) => own[k]).map(([, t]) => t).join(", ")}. Change it on the Combat & safety page`);
+      guard.log("info", `Combat: This bot gathers or builds, so it has ${[["noFall", "NoFall"], ["killAura", "Kill Aura"], ["autoArmor", "Auto Armor"], ["autoTotem", "Auto Totem"]].filter(([k]) => own[k]).map(([, t]) => t).join(", ")}. Change it on the Combat & safety page`);
     }
     choose();
     return options;
   };
   // In the safe zone at home, where everything that fights rests.
   guard.atBase = () => { guard.refresh(); return !!near; };
+  // Near any base, whatever the options say and also for a bot that lives elsewhere: nothing is dug there.
+  guard.mayNotDig = () => { const p = bot.entity?.position; return !p || guard.nowhere() || homes.bases(id).some(h => homes.away(h, p) <= saved.options(id).homeRadius); };
   const say = text => { guard.tell(text, "info"); guard.log("info", text); };
   Object.defineProperty(guard, "options", { get: () => options || guard.refresh() });
 
   // ---- parts ----
-  const hold = guard.hold = createHold({ bot, log: guard.log, tell: guard.tell, stopMoving: guard.stopMoving, hiding: () => guard.hide?.hiding() });
+  const hold = guard.hold = createHold({ bot, log: guard.log, tell: guard.tell, stopMoving: guard.stopMoving, hiding: () => guard.hide?.hiding(), steers: () => !!guard.rescue?.steers() });
   guard.check = () => { if (guard.closed) throw new Preempted(); hold.check(); };
   guard.jobs = createJobs({ id, hold, log: guard.log, shared });
   guard.hands = createHands(bot, hold.anyway);
@@ -116,9 +130,10 @@ function createGuard({ bot, id, name, world }) {
   guard.hide = require("./hide")(guard);
   guard.flee = createFlee(guard);
   guard.gear = require("./gear")(guard, claims);
+  guard.rescue = require("./rescue")(guard);
 
   // ---- the tick ----
-  const features = [guard.escape, guard.flight, guard.falls, guard.totem, guard.armor, guard.aura].map(f => ({ f, next: 0, complained: 0 }));
+  const features = [guard.escape, guard.flight, guard.falls, guard.totem, guard.armor, guard.aura, guard.rescue].map(f => ({ f, next: 0, complained: 0 }));
   let active = [], ticks = 0, soonest = 0, listening = false;
   function choose() {
     const now = guard.closed || !ready ? [] : features.filter(x => x.f.on(options));
@@ -133,6 +148,7 @@ function createGuard({ bot, id, name, world }) {
     catch (e) { if (Date.now() - x.complained > 60000) { x.complained = Date.now(); guard.log("warn", `${x.f.label}: ${e.message}`); } return 20; }
   }
   function pulse() {
+    if (bot.torikWaiting) return;
     if (++ticks < soonest || !(bot.health > 0) || !bot.entity) return;
     soonest = Infinity;
     for (const x of active) {
@@ -160,7 +176,7 @@ function createGuard({ bot, id, name, world }) {
     setTimeout(() => { if (guard.closed) return; try { guard.flee.resume(); guard.gear.resume(); } catch (e) { guard.log("warn", `Combat: ${e.message}`); } }, 5000).unref?.();
   }
   function beat() {
-    if (guard.closed) return;
+    if (guard.closed || bot.torikWaiting) return;
     try {
       guard.refresh();
       if (++beats % SNAPSHOT_BEATS === 0) guard.gear.snapshot();
@@ -173,8 +189,8 @@ function createGuard({ bot, id, name, world }) {
     if (!ready) firstSpawn();
     if (died) { died = false; guard.gear.onSpawn(); }
   });
-  on(bot, "death", () => { died = true; guard.hide.died(); guard.gear.onDeath(guard.flee.onDeath()); });
-  on(bot, "health", () => guard.flee.onHealth(ready));
+  on(bot, "death", () => { died = true; guard.rescue.died(); guard.hide.died(); guard.gear.onDeath(guard.flee.onDeath()); });
+  on(bot, "health", () => { guard.flee.onHealth(ready); if (ready) guard.rescue.onHealth(); });
   on(bot, "forcedMove", () => {
     const p = bot.entity?.position; if (!p) return;
     if (last && Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z) > 32) { homes.forget(id); guard.mobs.stale(); guard.people.stale(); }
@@ -182,12 +198,13 @@ function createGuard({ bot, id, name, world }) {
     if (ready) guard.refresh();
   });
   on(bot, "messagestr", (text, position) => { guard.hide.onLine(text, position); guard.gear.onLine(text); });
-  on(bot, "entityHurt", (entity, by) => { if (entity === bot.entity) creatures.attacked(by); guard.flee.onHurt(entity, by); });
+  on(bot, "entityHurt", (entity, by) => { if (entity === bot.entity) creatures.attacked(by); guard.flee.onHurt(entity, by); if (ready) guard.rescue.onHurt(entity, by); });
   on(bot, "entityDead", e => guard.aura.died(e));
   on(bot, "entitySpawn", e => { guard.mobs.seen(e); guard.people.seen(e); });
   on(bot, "entityUpdate", e => { creatures.forget(e); if (!e?.type) return; guard.mobs.seen(e); });
   on(bot, "entityEquip", creatures.forget);
   on(bot, "entityGone", e => { guard.mobs.gone(e); guard.people.gone(e); guard.aura.gone(e); });
+  if (bot._client?.on) { on(bot._client, "registry_data", p => guard.rescue.onRegistry(p)); on(bot._client, "damage_event", p => { if (ready) guard.rescue.onDamage(p); }); }
   if (bot._client?.on) on(bot._client, "entity_status", p => { if (p?.entityStatus === TOTEM_USED && bot.entity && p.entityId === bot.entity.id) guard.totem.popped(); });
 
   guard.close = () => {
@@ -207,7 +224,7 @@ function createGuard({ bot, id, name, world }) {
     return { health: bot.health, food: bot.food, position: text(p), totems: guard.totem.count(), offhand: guard.hands.slots()[45]?.name || null,
       fighting: a.isFighting(), chasing: chasing ? creatures.label(bot, chasing) : null, aura: options?.killAura ? a.text : "Kill Aura is off", lastTarget: a.lastTarget, hits: a.hits, kills: a.kills,
       escapes: guard.escape.count, lastStranger: guard.escape.last, armorSwaps: guard.armor.swaps, armorError: guard.armor.error, totemError: guard.totem.error, totemsUsed: guard.totem.used,
-      falls: guard.falls.saved, flying: !!options?.flight, flyingTo: t ? text(t) : null, eating: guard.eating(), eaten: 0, lastFood: null, defending: !!chasing };
+      falls: guard.falls.saved, flying: !!options?.flight, flyingTo: t ? text(t) : null, eating: guard.eating(), eaten: 0, lastFood: null, defending: !!chasing, rescuing: guard.rescue.active(), rescues: guard.rescue.count, lastRescue: guard.rescue.last };
   };
   return guard;
 }

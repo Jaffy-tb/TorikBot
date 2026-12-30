@@ -22,11 +22,14 @@
 //   core_tick_check          rc.108 the physics tick asks for the column under the bot, not a whole
 //                                  block (tick-check.js)
 //   core_walking             rc.128 the walking fixes for every bot (walking.js); "off" gives the old walking back
-//   core_walking_ways        rc.131 steps the pathfinder doesn't know: ladders down, doors, water, small drops and gaps (ways.js);
-//                                  off until the setting says "on"
+//   core_walking_ways        rc.131 steps the pathfinder doesn't know: ladders down, doors, water, small drops and gaps (ways.js)
+//   core_walking_lava        rc.135 keeps clear of lava and fire, and walks out of lava (heat.js)
+//   core_enderman_eyes       rc.143 walking and working bots don't look endermen in the eye either (enderman-eyes.js)
+//   core_load_watch          rc.148 measures whose work uses the processor, for the Performance page
+//                                  (system/load); after "off" and "on" it is complete from the next start
 //
-// The route planner's switches (core_path_budget, core_path_block_memo in path-budget.js) work the
-// other way round: they start off and are switched on.
+// The route planner's switches are in path-budget.js: core_path_budget is on unless set to "off"
+// (since rc.165), core_path_block_memo starts off and is switched on.
 // Hot paths read switches.on.<name>, a plain true/false.
 const KEYS = Object.freeze({
   statementCache: "core_statement_cache",
@@ -43,15 +46,15 @@ const KEYS = Object.freeze({
   lazyLight: "core_lazy_light",
   tickCheck: "core_tick_check",
   walking: "core_walking",
-  ways: "core_walking_ways"
+  ways: "core_walking_ways",
+  lava: "core_walking_lava",
+  endermanEyes: "core_enderman_eyes",
+  loadWatch: "core_load_watch"
 });
 const REFRESH_MS = 2000;
-// Off until the setting says on.
-const START_OFF = new Set(["ways"]);
 const on = {};
-for (const name of Object.keys(KEYS)) on[name] = !START_OFF.has(name);
+for (const name of Object.keys(KEYS)) on[name] = true;
 const isOff = v => v != null && /^(off|false|0|no)$/i.test(String(v).replace(/"/g, "").trim());
-const isOn = v => v != null && /^(on|true|1|yes)$/i.test(String(v).replace(/"/g, "").trim());
 let reader = null, timer = null, logFn = null;
 
 function say(message) {
@@ -71,7 +74,7 @@ function refresh() {
   try { rows = reader(); } catch { return false; }
   const get = k => rows instanceof Map ? rows.get(k) : rows ? rows[k] : undefined;
   for (const [name, key] of Object.entries(KEYS)) {
-    const now = START_OFF.has(name) ? isOn(get(key)) : !isOff(get(key));
+    const now = !isOff(get(key));
     if (now !== on[name]) { on[name] = now; say(`Core speed-up ${key.slice(5)} switched ${now ? "on" : "off"} by the setting ${key}`); }
   }
   return true;
@@ -86,7 +89,7 @@ function start({ read, log, everyMs = REFRESH_MS } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 // Tests: every switch back on, no reader, no timer.
-function reset() { stop(); reader = null; logFn = null; for (const name of Object.keys(KEYS)) on[name] = !START_OFF.has(name); }
+function reset() { stop(); reader = null; logFn = null; for (const name of Object.keys(KEYS)) on[name] = true; }
 const states = () => Object.fromEntries(Object.entries(KEYS).map(([name, key]) => [key, on[name] ? "on" : "off"]));
 
 module.exports = { on, KEYS, isOff, readerFor, refresh, start, stop, reset, states, REFRESH_MS };

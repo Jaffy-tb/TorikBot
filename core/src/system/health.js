@@ -105,6 +105,7 @@ function dbStats(db, dbPath) {
   };
 }
 
+const more = {};   // name -> function, added by other parts
 function status(db, dbPath) {
   const m = process.memoryUsage();
   return {
@@ -113,7 +114,8 @@ function status(db, dbPath) {
     slowQueries: [...slow.values()].sort((a, b) => b.totalMs - a.totalMs).slice(0, 15).map(q => ({ ...q, maxMs: Math.round(q.maxMs), totalMs: Math.round(q.totalMs) })),
     memoryMb: { rss: Math.round(m.rss / 1048576), heap: Math.round(m.heapUsed / 1048576) },
     database: dbStats(db, dbPath),
-    keep: { tasks: taskKeep(), logs: logKeep() }
+    keep: { tasks: taskKeep(), logs: logKeep() },
+    ...Object.fromEntries(Object.entries(more).map(([k, fn]) => [k, fn()]))
   };
 }
 
@@ -128,4 +130,4 @@ function start({ db, dbPath, log, others = async () => {} }) {
   setInterval(all, 60 * 60000).unref();
 }
 
-module.exports = { start, status, prune, watchDatabase, checkLoop, _slow: slow };
+module.exports = { also: (name, fn) => { more[name] = fn; }, loop: () => recent.slice(-10), start, status, prune, watchDatabase, checkLoop, _slow: slow };

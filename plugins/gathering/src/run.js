@@ -3,13 +3,15 @@
 // Interrupt. Each kind has a rank; during an escape or a home trip only some are let through.
 const { Interrupt } = require("./util");
 
-const RANK = { trip: 1, health: 2, stuck: 3, yield: 4, danger: 5, buried: 5.5, held: 6, dead: 7, stop: 9 };
+const RANK = { trip: 1, health: 2, stuck: 3, yield: 4, danger: 5, air: 5.2, buried: 5.5, held: 6, dead: 7, stop: 9 };
 const LET_THROUGH = {
-  work: ["trip", "health", "stuck", "yield", "danger", "buried", "held", "dead"],
-  home: ["yield", "danger", "buried", "held", "dead"],
-  waiting: ["danger", "buried", "dead"],
-  unstick: ["health", "yield", "danger", "buried", "held", "dead"],
-  escape: ["buried", "held", "dead"],
+  work: ["trip", "health", "stuck", "yield", "danger", "air", "buried", "held", "dead"],
+  home: ["yield", "danger", "air", "buried", "held", "dead"],
+  waiting: ["danger", "air", "buried", "dead"],
+  unstick: ["health", "yield", "danger", "air", "buried", "held", "dead"],
+  // Nearly out of air: that ends every other escape, but not the way up itself.
+  escape: ["air", "buried", "held", "dead"],
+  breathe: ["buried", "held", "dead"],
   digout: ["held", "dead"]
 };
 function createRun({ onInterrupt = () => {} } = {}) {

@@ -24,7 +24,7 @@
       ["failed", "cancelled"].includes(o.status) ? `<button class="action" data-retry="${o.id}">Try again</button>` : "",
       o.status !== "running" ? `<button class="action" data-remove="${o.id}">Remove</button>` : ""
     ].join(" ");
-    return `<tr><td>#${o.id}</td><td><b>${esc(o.label)}</b>${o.buy ? ' <span class="muted">(from the shop)</span>' : ""}${o.fromRule ? ' <span class="muted">(rule)</span>' : o.requester ? ` <span class="muted">(for ${esc(o.requester)})</span>` : ""}</td><td>${o.made} / ${o.count}${o.status === "running" || o.made ? ` <span class="muted">(${pct}%)</span>` : ""}</td>
+    return `<tr><td>#${o.id}</td><td><b>${esc(o.label)}</b>${o.buy ? ' <span class="muted">(from the shop)</span>' : ""}${o.fromRule ? ' <span class="muted">(rule)</span>' : o.requester ? ` <span class="muted">(for ${esc(o.requester)})</span>` : ""}</td><td>${o.made} / ${o.count}${(o.status === "running" || o.made) && pct <= 100 ? ` <span class="muted">(${pct}%)</span>` : ""}</td>
       <td>${esc(o.buy && o.status === "running" ? "Buying" : o.buy && o.status === "waiting" ? "Later" : statusText[o.status] || o.status)}</td><td class="muted">${esc(o.message || "")}</td><td style="white-space:nowrap">${buttons}</td></tr>`;
   }
 
@@ -45,8 +45,9 @@
     if (c.buy.enabled && !buy.shop) warn.push("Buying needs a newer Shop plugin. Update it on the Plugins page.");
     for (const k of ["buyEnabled", "buySell", "buyKeep", "buyDaily", "buyAlways", "buyNever"]) section.querySelector(`[name="${k}"]`).closest("label").hidden = !buy.shop && !c.buy.enabled;
     section.querySelector("#cr-buying").innerHTML = !c.buy.enabled ? "" : buy.stopped
-      ? `<p class="warn">Buying stopped: ${esc(buy.stopped)}. Look at the bot and storage first. <button class="action" type="button" data-buying-resume>Resume</button></p>`
-      : `<p class="muted">Buying: ${buy.soldToday || 0} of at most ${c.buy.daily} ${esc(sellLabel)} sold today. ${c.buy.keep} always stay in storage.</p>`;
+      ? `<p class="warn">Buying stopped: ${esc(buy.stopped)}. Look at the bot and storage first. <button class="action" type="button" data-buying-resume>Resume</button>${buy.shopStopped ? ' Then press "Allow buying again" on the Shop page too.' : ""}</p>`
+      : buy.shopStopped ? `<p class="warn">The Shop plugin stopped buying for this bot: ${esc(buy.shopStopped)}. Look at the bot first, then press "Allow buying again" on the Shop page.</p>`
+      : `<p class="muted">Buying: ${buy.soldToday || 0} of at most ${c.buy.daily} ${esc(sellLabel)} sold today, and ${(buy.spentToday || 0).toLocaleString()} ${buy.maySpend != null ? `of at most ${buy.maySpend.toLocaleString()} ` : ""}spent (money the bot already had counts too). ${c.buy.keep} always stay in storage.${buy.notFor?.length ? ` Never bought to trade with villagers, nor what it's made of: ${esc(buy.notFor.map(n => n.replace(/_/g, " ")).join(", "))}.` : ""}</p>`;
     section.querySelector("#cr-warn").innerHTML = warn.map(w => `<p class="warn">${esc(w)}</p>`).join("");
 
     const f = section.querySelector("#cr-settings");

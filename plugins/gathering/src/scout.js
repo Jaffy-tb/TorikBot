@@ -3,11 +3,14 @@
 const { Vec3 } = require("vec3");
 const { keyOf, between } = require("./util");
 const { SIDES } = require("./terrain");
+const { PLANT } = require("./catalog");
+const { WATER } = require("./cells");
 
 const MOVED = 14;            // blocks from where the last search was made before looking again
 const STALE_MS = 45000, EMPTY_MS = 10000;
 const NEARBY_S = 12;         // veins this many seconds of digging apart count as close together
 const FAR = 128;             // about as far as servers show the world
+const WET = 24;              // blocks a dry one may be further away than one under water
 const BATCH = 400;           // blocks checked for open sides in one go
 
 function createScout({ bot, cfg, target, finder, turnstile, terrain, log = () => {} }) {
@@ -84,8 +87,12 @@ function createScout({ bot, cfg, target, finder, turnstile, terrain, log = () =>
     const flat = Math.max(0, Math.abs(a.x - b.x) + Math.abs(a.z - b.z) - 1), high = Math.abs(a.y - b.y), stairs = Math.min(flat, high);
     return stairs * 1.15 + (flat - stairs) * 0.55 + (high - stairs) * (b.y > a.y ? 1.15 : 0.55);
   }
+  // Digging under water takes five times as long and the bot has to come up for air in between, so
+  // dry blocks come first even when they are some way off. Water plants only grow there.
+  const dryRather = !target.blocks.every(n => PLANT.test(n));
+  const wet = p => !!((terrain.look(p.x, p.y + 1, p.z) | terrain.look(p.x + 1, p.y, p.z) | terrain.look(p.x - 1, p.y, p.z) | terrain.look(p.x, p.y, p.z + 1) | terrain.look(p.x, p.y, p.z - 1)) & WATER);
   function price(k, p, me) {
-    if (!byVein) return Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z) + Math.abs(p.y - me.y) * 1.3;   // height counts a little more
+    if (!byVein) return Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z) + Math.abs(p.y - me.y) * 1.3 + (dryRather && wet(p) ? WET : 0);   // height counts a little more
     const near = Math.hypot(p.x + 0.5 - me.x, p.y - 1.1 - me.y, p.z + 0.5 - me.z);
     if (near < 5) return near - 100;   // what is within reach comes first
     return (digging(me, { x: p.x + 0.5, y: p.y, z: p.z + 0.5 }) + 2) / Math.pow(Math.max(1, veins.get(k)?.worth || 1), 0.7);

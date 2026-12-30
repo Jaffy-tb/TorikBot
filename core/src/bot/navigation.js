@@ -6,6 +6,8 @@ async function ready(bot) {
   for(let i=0;i<20;i++) {
     cancellation.navigationCheck();
     if(require('./connection').getBot()!==bot || !bot.entity) throw Error('Bot disconnected');
+    if(bot.torikParked) { await heldBack(bot); i = 0; }   // rc.157: in the server's waiting world
+    if(!bot.entity) throw Error('Bot disconnected');
     const p=bot.entity.position;
     const floor=bot.blockAt(p.offset(0,-0.1,0));
     if(p.y >= storageMinY && floor && bot.entity.onGround && Math.abs(bot.entity.velocity?.y || 0)<0.1) return;
@@ -20,7 +22,7 @@ async function ready(bot) {
 async function heldBack(bot) {
   while (bot.torikHold) {
     cancellation.navigationCheck();
-    cancellation.activity?.('Waiting: the bot is hiding at spawn (someone traced its connection)');
+    cancellation.activity?.(require('./waiting-world').why(bot));
     await Promise.race([bot.torikHold, new Promise(r => setTimeout(r, 1000))]);
   }
 }

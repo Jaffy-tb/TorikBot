@@ -55,7 +55,8 @@ module.exports = function createGear(guard, claims) {
   }
   function onDeath(endFlee) {
     const pos = bot.entity?.position, near = guard.nearHome(), t = Date.now();
-    log("warn", `Combat: the bot died at ${at(pos)}; it goes home after respawning`);
+    const hits = guard.rescue?.lastHits();
+    log("warn", `Combat: the bot died at ${at(pos)}; it goes home after respawning${hits ? ` (hurt by ${hits})` : ""}`);
     guard.tell(`Combat: the bot died at ${at(pos)}; going home after respawning`);
     setTimeout(() => {
       const lines = chat.filter(l => Date.now() - l.t <= 8000).slice(-2).map(l => l.text);

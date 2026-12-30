@@ -19,6 +19,9 @@
       TEXT("fleeCommand", "Command to get away", { placeholder: "/rtp" }), NUMBER("fleeMobDistance", "Distance to watch for the mobs below (blocks)", 3, 32),
       TEXT("fleeMobs", "Leave early for these mobs (names or ids, comma-separated)", { wide: true, list: true, help: "It leaves when one comes toward it, gets within 6 blocks, or is near while the bot is hurt. For a Warden it always leaves." }),
       CHECK("fleeWatch", "Stay away while one of them is still there", "Bots near home tell each other where they see one.")] },
+    { title: "Save itself", intro: "Whatever job it has, or none. Its job waits until it's safe again.", rows: [
+      CHECK("rescue", "Get out of danger", "Swims up before it runs out of air, gets its head out of a block, leaves fire and lava, and puts itself out with a water bucket it carries. When it withers, an enderman hits it or a mob is far too strong, it leaves with the run-away command and heals first. It may dig its way out, except near home."),
+      CHECK("rescueFight", "Defend itself when a mob attacks", "With a weapon it hits back, also when Kill Aura is off. Without one, or badly hurt, it runs. It doesn't do this near home.")] },
     { title: "After a death", intro: "The bot goes home and gets equipped again before its job goes on.", rows: [
       CHECK("recoverItems", "Pick up its dropped items when it died near home"), CHECK("useKits", "Use a finished kit when a tool is still missing"),
       CHECK("regear", "Take tools and armor from storage", "XP farm bots take the sword with the highest Sharpness, and XP Boost is added to it."), CHECK("storageArmor", "Fill empty armor slots from storage, also without a death"),
@@ -34,9 +37,9 @@
     { title: "Kill Aura", intro: "Villagers, golems, allays, and tamed or saddled animals are never hit.", rows: [
       CHECK("killAura", "Hit mobs that come within reach"),
       NUMBER("auraRange", "Reach (blocks)", 1, 6, .5), NUMBER("auraWallsRange", "Reach through walls (blocks)", 0, 6, .5),
-      CHECK("auraHostile", "Hostile mobs"), CHECK("auraNeutral", "Neutral mobs", "Endermen, piglins, wolves, bees, spiders. They fight back, often in groups."), CHECK("auraAnimals", "Animals"), CHECK("auraPlayers", "Players who aren't trusted"),
+      CHECK("auraHostile", "Hostile mobs"), CHECK("auraNeutral", "Neutral mobs", "Endermen, piglins, wolves, bees, spiders. They fight back, often in groups. A bot that gathers or builds never hits endermen."), CHECK("auraAnimals", "Animals"), CHECK("auraPlayers", "Players who aren't trusted"),
       CHECK("auraHitBack", "Hit back when a neutral mob attacks the bot", "Also when neutral mobs are switched off above."),
-      CHECK("auraIgnoreNamed", "Leave mobs with a name tag alone"), CHECK("auraIgnoreBabies", "Leave baby animals alone"),
+      CHECK("auraIgnoreNamed", "Leave mobs with a name tag alone", "A level or health the server writes over a hostile mob, like \"Lv 6 Zombie\", doesn't count as a name."), CHECK("auraIgnoreBabies", "Leave baby animals alone"),
       CHECK("auraDefend", "Defend first: walk up to hostile mobs that come close"), NUMBER("defendRadius", "Defend distance (blocks)", 3, 24),
       CHECK("auraAutoSwitch", "Take the best weapon it carries"),
       TEXT("auraIgnore", "Never hit these mobs (ids, comma-separated)", { wide: true, list: true, placeholder: "zombie_villager, cow" }), TEXT("auraNeverNames", "Never hit mobs with these names (comma-separated)", { wide: true, list: true })] },
@@ -76,7 +79,7 @@
   const take = (r, input) => r.type === "check" ? input.checked : r.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value.trim();
 
   // ---- the line under the bot's name ----
-  const OWNERS = { flee: "Running away", mobfarm: "Mob farm", xpfarm: "XP farm", anvil: "Auto anvil", kits: "Kits", brewing: "Auto brewing" };
+  const OWNERS = { rescue: "Defending itself", flee: "Running away", mobfarm: "Mob farm", xpfarm: "XP farm", anvil: "Auto anvil", kits: "Kits", brewing: "Auto brewing" };
   function status(b) {
     if (!b.live) return b.status === "offline" ? "Offline" : "Starting…";
     const c = b.config, l = b.live, bits = [], hp = n => Math.round((n ?? 0) * 10) / 10;
@@ -87,6 +90,7 @@
     let first = on.length ? `On: ${on.join(", ")}` : "Everything off";
     if (b.home?.near && on.length) first += c.homeAll ? " (near home: all but NoFall paused)" : " (near home: escape, aura, defend, flight paused)";
     bits.push(first);
+    if (l.rescuing) bits.push("SAVING ITSELF"); else if (l.rescues) bits.push(`saved itself ${l.rescues}× (last: ${l.lastRescue})`);
     if (b.forced) bits.push(`${b.forced.by.map(o => OWNERS[o] || o).join(" and ")} ${b.forced.killAura === true ? `keeps Kill Aura on${b.forced.auraOnly?.length ? ` for ${b.forced.auraOnly.join(", ")}` : ""}` : b.forced.killAura === false ? "keeps Kill Aura off" : "changes Kill Aura's targets"}`);
     bits.push(`health ${hp(l.health)}/20`, `food ${hp(l.food)}/20`);
     if (l.totems) bits.push(`${l.totems} totem${l.totems === 1 ? "" : "s"}${l.offhand === "totem_of_undying" ? " (one in hand)" : ""}`);
@@ -124,7 +128,7 @@
   function gatherLine(b) {
     if (!b.gathers) return "";
     const own = b.otherwise.length ? ` You chose something else for: ${b.otherwise.map(k => NAMES[k] || k).join(", ")}.` : "";
-    return `This bot gathers, so NoFall, Kill Aura, Auto Armor and Auto Totem start switched on for it. It fights hostile mobs and what attacks it. Near home all of that rests, except NoFall. A server with an anticheat can kick or ban a bot for NoFall or Kill Aura: switch them off here if yours has one.${own}`;
+    return `This bot gathers or builds, so NoFall, Kill Aura, Auto Armor and Auto Totem start switched on for it. It fights hostile mobs and what attacks it. Near home all of that rests, except NoFall. A server with an anticheat can kick or ban a bot for NoFall or Kill Aura: switch them off here if yours has one.${own}`;
   }
   function traceLine(b) {
     if (!b.config.traceHide) return "Switched off for this bot.";
@@ -137,7 +141,7 @@
     description: "Kill Aura, player escape, totems, armor, falls and flight, hiding from traces, running away and getting gear back.",
     mount(section) {
       section.innerHTML = `<style>${STYLE}</style><div class="section-head"><div><p class="eyebrow">PLUGIN</p><h2>Combat &amp; safety</h2></div></div>
-        <p class="muted">What each bot does about mobs, players and danger. Fighting, NoFall and Auto Armor start switched off, except for bots that gather; hiding, running away and getting gear back start switched on. Changes apply when you press Save.</p>
+        <p class="muted">What each bot does about mobs, players and danger. Fighting, NoFall and Auto Armor start switched off, except for bots that gather or build; saving itself, hiding, running away and getting gear back start switched on. Changes apply when you press Save.</p>
         <label class="bot-form cs-pick">Bot <select data-pick></select></label>
         <div class="bot-card"><div class="bot-main"><div class="bot-title"><b data-line="name"></b> <span class="muted" data-line="kind"></span></div><p class="muted" data-line="status"></p>
           <div data-gather hidden><p class="muted" data-line="gather"></p><div class="cs-buttons" data-reset><button class="action" type="button" data-do="gathering-options">Use the settings for gathering bots</button></div></div></div></div>

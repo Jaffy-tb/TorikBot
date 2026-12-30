@@ -57,8 +57,9 @@ function isKeyItem(item) {
 //   room(name): how many more storage would keep, null when it has no limit for that item }
 // With cfg.onlyWanted there is no "find" and no "filler": what wasn't asked for is junk. Named items
 // and keys can't be got again, so they still go home, and food stays with the bot.
+//   raw(name): food that Auto eat has cooked first: with something ready to eat on it, the bot takes that home
 //   securedMost(name): how many of an older haul there were, for things that keep turning up
-function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => null, securedMost = () => Infinity }) {
+function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => null, raw = () => false, securedMost = () => Infinity }) {
   const out = new Map(), all = stacks(bot), foods = bot.registry?.foodsByName || {};
   const extra = new Set(cfg.keepItems);
   const biggestFirst = (a, b) => b.count - a.count;
@@ -66,7 +67,9 @@ function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => 
   let need = cfg.keepBlocks;
   for (const i of blocks.slice(0, Math.ceil(cfg.keepBlocks / 64))) { if (need <= 0) break; out.set(i.slot, "keep"); need -= i.count; }
   const food = all.filter(i => foods[i.name] && !BAD_FOOD.has(i.name) && !wanted.has(i.name) && !deliver.has(i.name)).sort(biggestFirst);
-  for (const i of food.slice(0, cfg.keepFoodSlots ?? 4)) out.set(i.slot, "keep");
+  const fed = food.some(i => !raw(i.name) && !RISKY_FOOD.has(i.name) && !GOLDEN.has(i.name));
+  if (fed) for (const i of food) if (raw(i.name) && !extra.has(i.name) && !special(i)) out.set(i.slot, "haul");
+  for (const i of food.filter(i => !out.has(i.slot)).slice(0, cfg.keepFoodSlots ?? 4)) out.set(i.slot, "keep");
   // Picked-up gear: ordinary pieces beyond the best one, or beyond what it wears, only take up slots.
   const surplus = new Set();
   if (cfg.onlyWanted) {

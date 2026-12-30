@@ -20,7 +20,7 @@ const flat = () => [[60, 64, "stone"]];
 const lines = [];
 
 async function on(options, run) {
-  const { choice = "try", mode = "fast", known, homeAt = null, ready, ...rest } = options;
+  const { choice = "try", mode = "fast", known, homeAt = null, ready, prepare, ...rest } = options;
   const server = await createFlightServer({ version: VERSIONS[0], blocks: flat, ...rest });
   permit._use({ db: memory(), address: () => ({ host: "test.invalid", port: 1 }) }); permit.choose(choice);
   if (known === "yes") permit.plainYes("test"); if (known === "no") permit.plainNo("test");
@@ -28,7 +28,7 @@ async function on(options, run) {
   let bot;
   const join = async () => {
     bot = mineflayer.createBot({ host: "127.0.0.1", port: server.port, username: "flytest", version: server.version, auth: "offline", hideErrors: true });
-    speed.install(bot, 1); bot.loadPlugin(pathfinder); bot.once("inject_allowed", () => { if (homeAt) bot.torikHome = () => homeAt; });
+    speed.install(bot, 1); bot.loadPlugin(pathfinder); prepare?.(bot); bot.once("inject_allowed", () => { if (homeAt) bot.torikHome = () => homeAt; });
     flight.install(bot, { ready, log: (l, t) => { lines.push(t); if (process.env.VERBOSE) console.log(t); } });
     await new Promise((ok, no) => { bot.once("spawn", ok); bot.once("error", no); bot.once("end", r => no(new Error("ended " + r))); });
     const m = new Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = []; bot.pathfinder.setMovements(m);
@@ -76,6 +76,45 @@ test("a server with /fly: asked for on the way down, and it saves the bot", { ti
   server.grant(false); await sleep(100);
   push(bot, 5.5, 0); await until(() => f.pilot.saved === 1, 20000, "saved"); assert.equal(server.log.deaths, 0); assert.deepEqual(server.log.hurt, []);
 }));
+test("a dive into water, however shallow, is no deadly fall", { timeout: 120000 }, async () => {
+  for (const [deep, top] of [[1, 85], [1, 87], [2, 84], [2, 86], [2, 87], [4, 85]]) await on({ known: "yes", spawn: { x: 5.5, y: top + 1, z: 8.5 }, size: 2, blocks: x => x <= 8 ? [[60, top, "stone"]] : [[50, 62 - deep, "stone"], [63 - deep, 62, "water"]], rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(300); bot.pathfinder.goto(new goals.GoalNear(12, 62, 8, 1)).catch(() => {});
+    await until(() => bot.entity.position.y < 63.5, 12000, "down"); await sleep(700); assert.ok(bot.entity.position.y < 64, `${deep} deep: ${bot.entity.position}`); assert.equal(f.pilot.saved, 0, lines.join("\n")); assert.deepEqual(server.log.hurt, []);
+  });
+});
+// The walker is told a drop of thirty blocks is fine, and a job that starts over whenever a walk ends.
+const cliff = stairs => ({ known: "yes", mode: "vanilla", spawn: { x: 5.5, y: 85, z: 8.5 }, size: 2, rules: { allowFlight: true }, blocks: (x, z) => { const st = stairs && z === 30 && x > 8 && x <= 30 ? 84 - (x - 8) : 60; return x <= 8 ? [[60, 84, "stone"]] : [[60, Math.max(60, st), "stone"]]; } });
+const reckless = async (bot, goal) => {
+  const m = bot.pathfinder.movements; m.maxDropDown = 40; const said = []; let stop = false;
+  (async () => { while (!stop) { try { await bot.pathfinder.goto(goal); said.push("there"); return; } catch (e) { said.push(e.message); } await sleep(300); } })();
+  return { said, stop: () => { stop = true; bot.pathfinder.setGoal(null); } };
+};
+const walks = { prepare: bot => require("../src/bot/walking").install(bot) };
+test("saved twice from the same ledge, its walks take the other way down", { timeout: 90000 }, () => on({ ...cliff(true), ...walks }, async ({ server, bot, f }) => {
+  await stands(bot); await sleep(300); const job = await reckless(bot, new goals.GoalNear(14, 61, 8, 1));
+  try { await until(() => job.said.includes("there"), 60000, "down"); } finally { job.stop(); }
+  assert.equal(f.pilot.saved, 2, lines.join("\n")); assert.equal(server.log.deaths, 0);   // with these reckless rules it may jump off the stairs further down and get hurt a little
+  assert.ok(lines.some(l => /saved from the same ledge again \(2 at this place\); its walks go another way/.test(l)));
+  assert.ok(lines.some(l => /next steps were 9 61 \d+ 24 down.*; under it ground at 61, health 20/.test(l)), lines.join("\n"));
+}));
+test("saved twice from the same ledge and no other way down: it stays up there", { timeout: 60000 }, () => on({ ...cliff(false), ...walks }, async ({ server, bot, f }) => {
+  await stands(bot); await sleep(300); const job = await reckless(bot, new goals.GoalNear(14, 61, 8, 1));
+  try { await until(() => job.said.includes("No path to the goal!"), 40000, "gives up"); await sleep(6000); } finally { job.stop(); }
+  assert.ok(f.pilot.saved >= 2 && f.pilot.saved <= 4, lines.join("\n")); assert.equal(bot.entity.position.y, 85); assert.ok(job.said.includes("No path to the goal!"), job.said.join()); assert.deepEqual(server.log.hurt, []);
+}));
+test("a third fall from the same ledge, whatever pushes it: it isn't put back there", { timeout: 90000 }, async () => {
+  await on({ ...cliff(false) }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(300);
+    for (let k = 1; k <= 3; k++) { await until(() => bot.entity.onGround && !f.pilot.saving, 8000, "stands"); await sleep(200); bot.entity.position.x = 9.5; bot.entity.position.z = 8.5; await until(() => f.pilot.saved === k, 15000, `saved ${k}`); await sleep(200); assert.equal(bot.entity.position.y, k < 3 ? 85 : 61, lines.join("\n")); }
+    assert.deepEqual(server.log.hurt, []);
+  });
+  // Over the void: to another place it knows, on the far side of the platform.
+  await on({ ...END, known: "yes", rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+    await stands(bot); await bot.pathfinder.goto(new goals.GoalNear(4, 65, 4, 0)); await bot.pathfinder.goto(new goals.GoalNear(12, 65, 8, 0));
+    for (let k = 1; k <= 3; k++) { await sleep(300); if (k === 3) assert.ok(bot.entity.position.x > 9); bot.entity.position.x = 14; await until(() => f.pilot.saved === k, 15000, `saved ${k}`); }
+    await stands(bot); assert.equal(bot.entity.position.y, 65); assert.ok(bot.entity.position.distanceTo(new Vec3(12.5, 65, 8.5)) > 3.5, String(bot.entity.position)); assert.deepEqual(server.log.hurt, []);
+  });
+});
 test("a deadly fall is broken, a harmless one is let be, and jumping down a little changes nothing", { timeout: 60000 }, () => on({ known: "yes", spawn: { x: 8.5, y: 105, z: 8.5 }, blocks: (x, z) => Math.abs(x - 8) <= 3 && Math.abs(z - 8) <= 3 ? [[60, 64, "stone"], [104, 104, "stone"]] : [[60, 64, "stone"]], rules: { allowFlight: true } }, async ({ server, bot, f }) => {
   await stands(bot); await sleep(200); push(bot, 4.5, 0);
   await until(() => f.pilot.saved === 1, 15000, "saved"); await sleep(300); assert.deepEqual(server.log.hurt, []); assert.equal(Math.round(bot.entity.position.y), 105);
@@ -191,3 +230,117 @@ test("held by Combat & safety: no flying; and teleported while flying: it just s
 test("back online in the air after the connection was lost: it comes down unhurt", { timeout: 60000 }, () => on({ known: "yes", rules: { allowFlight: true } }, async ({ server, bot, join }) => {
   await stands(bot); server.rejoin = { x: 8.5, y: 80, z: 8.5 }; bot.end(); await sleep(200); const b = await join(); await until(() => b.entity.onGround, 15000, "stands"); await sleep(200); assert.deepEqual(server.log.hurt, []);
 }));
+
+// ---- several bots ----
+const field = () => [[60, 64, "grass_block"]];
+const hit = (server, health, by = 0) => { const p = server.player; p.health = health; if (by !== null) p.c.write("damage_event", { entityId: 1, sourceTypeId: 0, sourceCauseId: by, sourceDirectId: by, sourcePosition: undefined }); p.c.write("update_health", { health, food: 20, foodSaturation: 5 }); };
+const away = (bot, dx, dz = 0) => { const p = bot.entity.position; return bot.pathfinder.goto(new goals.GoalNear(Math.floor(p.x) + dx, 65, Math.floor(p.z) + dz, 1)); };
+test("refused or switched off while bots are in the air: they come down at once and walk on", { timeout: 90000 }, async () => {
+  for (const [what, stop] of [["a kick elsewhere", () => permit.plainNo("kicked while flying", true)], ["switched off", () => permit.choose("off")], ["other bots only", () => permit.choose("try", [])], ["a rest", () => permit.rest("a test")]]) {
+    await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+      await stands(bot); const walk = away(bot, 60); await until(() => f.pilot.flying, 8000, "it flies"); await sleep(700);
+      const x = bot.entity.position.x; stop(); const t = Date.now();
+      await until(() => !f.pilot.flying && bot.entity.onGround, 2500, what + ": it is down");
+      assert.ok(bot.entity.position.x - x < 12, `${what}: ${bot.entity.position.x - x} blocks more in ${Date.now() - t} ms`); assert.ok(bot.entity.position.x < 60);
+      await walk; assert.ok(Math.abs(bot.entity.position.x - 68) < 3, String(bot.entity.position)); assert.equal(f.stats.flights, 1); assert.deepEqual(server.log.hurt, []);
+    });
+  }
+  await on({ blocks: field, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => {
+    await stands(bot); const h = await f.hover({ x: 12, y: 72, z: 12 }); assert.equal(h.ok, true, h.why); assert.equal(h.holding, true);
+    permit.choose("off"); assert.equal(h.holding, false); await until(() => !f.pilot.flying && bot.entity.onGround, 3000, "a hovering bot comes down too");
+  });
+});
+test("health lost on the way: twice within an hour, or one death, ends flying around for a day; a mob's hit doesn't count, and rescues go on", { timeout: 90000 }, async () => {
+  const flying = async (bot, f) => { const w = away(bot, 40).catch(() => {}); await until(() => f.pilot.flying, 8000, "it flies"); await sleep(300); return w; };
+  await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ server, bot, f, join }) => {
+    await stands(bot); server.player.c.write("damage_event", { entityId: 1, sourceTypeId: 0, sourceCauseId: 0, sourceDirectId: 0, sourcePosition: undefined });
+    hit(server, 18); await sleep(200); assert.deepEqual(lines, [], "on the ground it doesn't count");
+    let w = await flying(bot, f); hit(server, 15, 7); await sleep(200); assert.deepEqual(lines, [], "a mob did it");
+    hit(server, 17, null); await sleep(1100); hit(server, 14); await sleep(100); hit(server, 13); await sleep(200);
+    assert.equal(lines.length, 1, "one loss, however many hearts"); assert.match(lines[0], /lost health/); assert.equal(permit.resting(), null); assert.equal(f.can(), false, "this one walks for a while");
+    await w; bot.end(); await sleep(200);
+    const b = await join(), g = flight.of(b); b.torikId = 2; await stands(b); w = await flying(b, g); hit(server, 9); await until(() => permit.resting(), 1000, "that was the second"); assert.equal(g.can(), false);
+    await until(() => !g.pilot.flying, 2500, "it comes down"); assert.equal(permit.trips(1), false); assert.equal(permit.rescues(1), true); await w;
+    permit.choose("try"); assert.equal(permit.resting(), null, "choosing again starts afresh");
+  });
+  await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ server, bot, f }) => { await stands(bot); await flying(bot, f); hit(server, 0); await until(() => permit.resting(), 1000, "a death"); assert.match(permit.resting().why, /died/); });
+});
+test("at home it walks: no trip that starts, ends or passes near it", { timeout: 90000 }, async () => {
+  const run = (homeAt, dx, dz, spawn) => on({ blocks: field, size: 14, known: "yes", homeAt, ...(spawn ? { spawn } : {}), rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(300); const p = bot.entity.position.clone(); await away(bot, dx, dz); assert.ok(Math.hypot(bot.entity.position.x - p.x - dx, bot.entity.position.z - p.z - dz) < 3); runs.push(f.stats.flights);
+    for (const [x, y, z] of server.log.track) if (Math.hypot(x - homeAt.x, z - homeAt.z) < 99) assert.ok(y < 66.3, `in the air at home: ${x} ${y} ${z}`);
+  }), runs = [];
+  await run({ x: 30, y: 65, z: 8 }, 40, 0); await run({ x: 150, y: 65, z: 8 }, 60, 0); await run({ x: 38, y: 65, z: 104 }, 60, 0); await run({ x: 38, y: 65, z: 130 }, 60, 0);
+  assert.deepEqual(runs, [0, 0, 0, 1]);
+});
+test("rescues and trips have a list each, and trips can have an end", { timeout: 60000 }, async () => {
+  const db = memory(); let t = 1e12; permit._use({ db, address: () => ({ host: "test.invalid", port: 1 }), now: () => t });
+  permit.choose("try", [3], { hours: 3 }); assert.deepEqual([permit.trips(3), permit.trips(4), permit.rescues(4), permit.over()], [true, false, true, false]);
+  permit._use({ db, address: () => ({ host: "test.invalid", port: 1 }), now: () => t }); t += 3 * 3600000; assert.deepEqual([permit.trips(3), permit.rescues(3), permit.over()], [false, true, true]);
+  permit.choose("try", [], { saves: [5] }); assert.deepEqual([permit.trips(5), permit.rescues(5), permit.rescues(3), permit.over()], [false, true, false, false]);
+  permit.rest("why"); permit._use({ db, address: () => ({ host: "test.invalid", port: 1 }), now: () => t }); assert.equal(permit.resting().why, "why"); t += 86400000; assert.equal(permit.resting(), null);
+  assert.throws(() => permit.choose("try", 3)); assert.throws(() => permit.choose("try", null, { hours: 0 })); permit._use({ now: () => Date.now() });
+  await on({ ...END, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => { permit.choose("try", []); await stands(bot); await sleep(200); assert.equal(f.can(), false); push(bot, 5.5, 0); await until(() => f.pilot.saved === 1, 15000, "saved, though it doesn't fly around"); });
+  await on({ ...END, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => { permit.choose("try", null, { saves: [] }); await stands(bot); await sleep(200); push(bot, 5.5, 0); await until(() => bot.entity.position.y < 0, 15000, "it falls"); assert.equal(f.pilot.flying, false); });
+});
+test("Combat's own rescue and this one take turns: in lava whoever came first, out of the void always this one", { timeout: 60000 }, async () => {
+  let steers = true; const shared = globalThis.TorikBotShared ||= {}, had = shared.combat; shared.combat = { isSteering: () => steers };
+  try {
+    await on({ known: "yes", blocks: (x, z) => x >= 12 && x < 18 ? [[60, 61, "stone"], [62, 64, "lava"]] : [[60, 64, "stone"]], rules: { allowFlight: true } }, async ({ bot, f }) => { await stands(bot); await sleep(200); for (let i = 0; i < 5; i++) { push(bot, 1, 0); await sleep(60); } await until(() => bot.entity.isInLava, 5000, "in the lava"); await sleep(600); assert.equal(f.pilot.flying, false, "Combat is at it"); steers = false; await until(() => f.pilot.saved === 1, 8000, "then this one"); });
+    steers = true; await on({ ...END, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => { await stands(bot); await sleep(200); push(bot, 5.5, 0); await until(() => bot.torikFlying === true, 8000, "it says that it steers"); await until(() => f.pilot.saved === 1, 15000, "saved"); assert.equal(bot.torikFlying, false); });
+  } finally { shared.combat = had; }
+});
+test("bots in several threads: a stop, pull-backs, lost health and a try of another thread count here too", { timeout: 60000 }, async () => {
+  const bus = require("../src/threads/bus"), told = []; bus.start((kind, d) => { if (kind === "flight") told.push(d.what); });
+  try {
+    await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+      await stands(bot); const w = away(bot, 60); w.catch(() => {}); await until(() => f.pilot.flying, 8000, "it flies"); await sleep(400);
+      bus.hear("flight", { what: "testing", v: Date.now() + 5000 }); assert.equal((await f.test({ anywhere: true })).result, "busy"); bus.hear("flight", { what: "testing", v: 0 });
+      bus.hear("flight", { what: "loss", v: { bot: "far away", at: Date.now() } }); hit(server, 15); await until(() => permit.resting(), 1000, "one there and one here"); assert.ok(told.includes("loss"));
+      await until(() => !f.pilot.flying, 2500, "down"); await w; permit.choose("try");
+    });
+    await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => {
+      await stands(bot); const w = away(bot, 60); w.catch(() => {}); await until(() => f.pilot.flying, 8000, "it flies"); await sleep(300); bus.hear("flight", { what: "rest", v: Date.now() + 60000 });
+      await until(() => !f.pilot.flying && bot.entity.onGround, 2500, "down"); assert.equal(f.can(), false); await w;
+    });
+    // The setting itself: another thread wrote it.
+    const db = memory(), hooks = {}; db.onOtherWrite = (k, fn) => { hooks[k] = fn; }; await on({ blocks: field, size: 8, known: "yes", rules: { allowFlight: true } }, async ({ bot, f }) => {
+      permit._use({ db }); permit.choose("try"); permit.plainYes("test"); await stands(bot); const w = away(bot, 60); w.catch(() => {}); await until(() => f.pilot.flying, 8000, "it flies"); await sleep(300);
+      db.prepare("").run("flight", JSON.stringify({ choice: "off" })); hooks.flight(); await until(() => !f.pilot.flying && bot.entity.onGround, 2500, "down"); assert.equal(permit.choice(), "off"); await w;
+    });
+  } finally { bus.start(null); }
+});
+
+// ---- what went wrong live (2026-12-30) ----
+const FAR = { ...END, size: 8, known: "yes" }, out = lines => lines.filter(l => !/^Flying: void at/.test(l));
+test("nothing to stand on anywhere: it asks at once, /home where there is no /rtp, and a teleport at any moment counts as saved", { timeout: 90000 }, async () => {
+  for (const [home, ms] of [[300, 1500], [2600, 5000]]) await on({ ...FAR, rules: { allowFlight: true, home } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(200); server.teleport({ x: 100.5, y: 70, z: 100.5 }); await until(() => f.pilot.flying, 8000, "flies"); const t = Date.now();
+    await until(() => server.log.chat.includes("/home"), 1500, "/home"); await until(() => !f.pilot.saving, ms + 1500, "over"); assert.ok(Date.now() - t < ms + 1500);
+    assert.equal(f.pilot.saved, 1); assert.match(out(lines).pop(), /held on in the air until a teleport/); assert.ok(!lines.some(l => /didn't save/.test(l))); await stands(bot); assert.equal(bot.entity.position.y, 65); assert.deepEqual(server.log.hurt, []); assert.equal(bot.torikSaving, false);
+  });
+  // The teleport comes while it is on its way back.
+  await on({ ...FAR, rules: { allowFlight: true } }, async ({ server, bot, f }) => { await stands(bot); await sleep(200); push(bot, 50, 0); await until(() => f.pilot.flying, 8000, "flies"); await sleep(900); server.teleport({ x: 8.5, y: 65, z: 8.5 }); await until(() => !f.pilot.saving, 3000, "over"); assert.equal(f.pilot.saved, 1); assert.ok(!lines.some(l => /didn't save/.test(l)), lines.join()); });
+});
+test("over nothing, /rtp gets it out at once, also into another world, and it goes home from there; the log says where it was", { timeout: 120000 }, async () => {
+  for (const newWorld of [false, true]) await on({ ...FAR, homeAt: { x: 8, y: 65, z: 8 }, blocks: (x, z) => platform(x, z) || (Math.abs(x + 110) <= 3 && Math.abs(z) <= 3 ? [[60, 64, "end_stone"]] : null), rules: { allowFlight: true, rtp: { x: -109.5, y: 65, z: 0.5, newWorld } } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(200); server.teleport({ x: 100.5, y: 70, z: 100.5 }); await until(() => f.pilot.flying, 8000, "flies"); assert.equal(bot.torikSaving, true); const t = Date.now();
+    await until(() => !f.pilot.saving, 4000, "over"); assert.ok(Date.now() - t < 2500, `${Date.now() - t} ms in the air`); assert.deepEqual(server.log.chat, ["/rtp"]); assert.equal(f.pilot.saved, 1, lines.join()); await stands(bot);
+    assert.ok(lines.some(l => /void at 100 6\d 100, fell from height 70; stood last at 8 65 8/.test(l)), lines.join("\n"));
+    await until(() => bot.entity.position.distanceTo(new Vec3(8.5, 65, 8.5)) < 1, 8000, "home again"); assert.deepEqual(server.log.chat, ["/rtp", "/home"]); assert.deepEqual(server.log.hurt, []); assert.equal(server.log.deaths, 0);
+  });
+  // Its job takes over out there: nobody sends it home.
+  await on({ ...FAR, homeAt: { x: 8, y: 65, z: 8 }, blocks: (x, z) => platform(x, z) || (Math.abs(x + 110) <= 9 && Math.abs(z) <= 9 ? [[60, 64, "end_stone"]] : null), rules: { allowFlight: true, rtp: { x: -109.5, y: 65, z: 0.5 } } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(200); server.teleport({ x: 100.5, y: 70, z: 100.5 }); await until(() => f.pilot.saved, 8000, "out"); await stands(bot); await bot.pathfinder.goto(new goals.GoalNear(-104, 65, 0, 1)); await sleep(5000); assert.deepEqual(server.log.chat, ["/rtp"]);
+  });
+});
+test("no /rtp, and a /home that takes five seconds of standing still: the bot holds still, whoever presses keys", { timeout: 60000 }, () => on({ ...FAR, rules: { allowFlight: true, still: 5000 } }, async ({ server, bot, f }) => {
+  await stands(bot); await sleep(200); server.teleport({ x: 100.5, y: 70, z: 100.5 }); await until(() => f.pilot.flying, 8000, "flies"); const keys = setInterval(() => { if (f.pilot.flying) { bot.setControlState("forward", true); bot.setControlState("jump", true); bot.look(Math.random() * 6, 0, true); } }, 70);
+  try { await until(() => f.pilot.saved === 1, 9500, "home"); } finally { clearInterval(keys); bot.clearControlStates(); } assert.equal(server.log.calledOff || 0, 0); assert.deepEqual(server.log.chat, ["/rtp", "/home"]); await stands(bot); assert.equal(bot.entity.position.y, 65); assert.ok(lines.some(l => /the server said: Unknown command/.test(l)));
+}));
+test("below a floor, round a corner: back to where it stood last, though other ground is nearer", { timeout: 90000 }, async () => {
+  for (const half of [6, 25]) await on({ world: "the_end", size: 5, known: "yes", blocks: (x, z) => Math.abs(x - 8) <= half && Math.abs(z - 8) <= half && !(x === 8 && z === 10) ? [[60, 64, "end_stone"]] : x === 8 && z === 20 + half ? [[50, 52, "end_stone"]] : null, rules: { allowFlight: true } }, async ({ server, bot, f }) => {
+    await stands(bot); await sleep(200); bot.entity.position.z = 10.5; await sleep(500); bot.entity.position.y = Math.min(bot.entity.position.y, 57.5); bot.entity.position.z += half > 10 ? 6 : 4;
+    await until(() => f.pilot.saved === 1, 8000, "saved"); assert.ok(bot.entity.position.distanceTo(new Vec3(8.5, 65, 8.5)) < 1.5, String(bot.entity.position)); assert.deepEqual(server.log.hurt, []);
+  });
+});

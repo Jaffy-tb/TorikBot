@@ -18,13 +18,14 @@ const files = home => ({ data: path.join(home, "data"), logs: path.join(home, "l
 
 // onState(state, detail): "starting", "ready", "restarting", "failed", "stop-asked".
 // web: settings for a dashboard on a port instead of the window's pipe.
+// holdJoin: no bot logs in by itself before join() is called (an update may go in first).
 // edition: its pluginStore and updateKeys say where Get plugins looks and whose signature counts.
-function create({ root, home, name, edition = {}, web = null, onState = () => {} }) {
+function create({ root, home, name, edition = {}, web = null, holdJoin = false, onState = () => {} }) {
   const at = files(home), pipe = newPipe(name), node = WIN ? path.join(root, "runtime", "node.exe") : fs.existsSync(path.join(root, "runtime", "node")) ? path.join(root, "runtime", "node") : "node";
-  let child = null, stopping = null, stopped = () => {}, quickFails = 0, retry = null;
+  let child = null, stopping = null, stopped = () => {}, quickFails = 0, retry = null, held = holdJoin;
   const env = { ...process.env, NODE_ENV: "production", TORIKBOT_EDITION: "windows", TORIKBOT_LOCAL_ONLY: "true", TORIKBOT_SUPERVISED: "true", TORIKBOT_PIPE: pipe,
     TORIKBOT_DATA_DIR: at.data, DB_PATH: path.join(at.data, "storage.db"), MC_AUTH_FOLDER: path.join(at.data, "minecraft-auth"), STOP_STAGGER_MAX_SECONDS: "4" };
-  for (const k of ["TORIKBOT_PLUGIN_STORE", "TORIKBOT_PLUGIN_STORE_KEYS"]) delete env[k];
+  for (const k of ["TORIKBOT_PLUGIN_STORE", "TORIKBOT_PLUGIN_STORE_KEYS", "TORIKBOT_HOLD_JOIN"]) delete env[k];
   if (edition.pluginStore) Object.assign(env, { TORIKBOT_PLUGIN_STORE: edition.pluginStore, TORIKBOT_PLUGIN_STORE_KEYS: (edition.updateKeys || []).join(",") });
   if (!WIN) env.TORIKBOT_EDITION = "linux";
   if (web) { delete env.TORIKBOT_PIPE; Object.assign(env, web); }
@@ -38,7 +39,7 @@ function create({ root, home, name, edition = {}, web = null, onState = () => {}
   function start() {
     retry = null;
     const began = Date.now(), log = openLog();
-    const mine = child = spawn(node, ["--require", path.join(__dirname, "stop-hook.js"), path.join(root, "app", "core", "src", "server.js")], { cwd: home, env, stdio: ["ignore", log, log, "ipc"], windowsHide: true, detached: !WIN });
+    const mine = child = spawn(node, ["--require", path.join(__dirname, "stop-hook.js"), path.join(root, "app", "core", "src", "server.js")], { cwd: home, env: held ? { ...env, TORIKBOT_HOLD_JOIN: "1" } : env, stdio: ["ignore", log, log, "ipc"], windowsHide: true, detached: !WIN });
     fs.closeSync(log);
     let over = false;   // detached: Ctrl+C in a terminal reaches only this program, which then stops it properly
     const ended = code => {
@@ -69,12 +70,13 @@ function create({ root, home, name, edition = {}, web = null, onState = () => {}
       if (child.connected) child.send("stop"); else child.kill();
     });
   }
+  function join() { if (!held) return; held = false; if (child?.connected) child.send("join"); }
   fs.mkdirSync(at.data, { recursive: true }); fs.mkdirSync(at.logs, { recursive: true });
   fs.rmSync(at.stop, { force: true });
   fs.writeFileSync(at.running, JSON.stringify({ pid: process.pid, pipe }));
   // stop.js (the installer and the uninstaller) asks through this file.
   const watch = setInterval(() => { if (fs.existsSync(at.stop)) { fs.rmSync(at.stop, { force: true }); onState("stop-asked"); } }, 1000);
   start();
-  return { pipe, stop, logs: at.logs, get running() { return !!child; } };
+  return { pipe, stop, join, logs: at.logs, get running() { return !!child; } };
 }
 module.exports = { create, files, alive, answers };

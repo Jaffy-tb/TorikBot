@@ -19,7 +19,7 @@ const { createTrips } = require("./trips");
 const { createLoot } = require("./loot");
 const { createBase } = require("./base");
 const { heldByOther } = require("./hold");
-const { LAVA } = require("./cells");
+const { LAVA, WATER } = require("./cells");
 
 const MINUTE = 60000;
 const RETRY_MINUTES = [10, 20, 40, 60];
@@ -71,7 +71,7 @@ function createJob(env) {
     for (const n of carried) secured.add(n);
     const own = target || catalog.resolve(reg, cfg.resources);   // items can arrive before the first look around
     const wanted = new Set(batch ? batch.goals.map(g => g.item) : own.items);
-    return rulesCache = { cfg, wanted, secured, deliver: new Set(batch ? batch.goals.map(g => g.item) : carried), room: env.stockRoom, securedMost };
+    return rulesCache = { cfg, wanted, secured, deliver: new Set(batch ? batch.goals.map(g => g.item) : carried), room: env.stockRoom, raw: name => !!ask(() => others.autoeat()?.isRaw?.(name), false), securedMost };
   }
   const isWanted = n => rules().wanted.has(n) || (!(batch && cfg.onlyWanted) && rules().secured.has(n));
 
@@ -93,8 +93,10 @@ function createJob(env) {
     for (const g of batch.goals) if (g.item === name) g.got += count;
   }
   let activity = 0, gainedAt = Date.now();
-  const loot = createLoot({ bot, run, cfg, goals, legs: { walk: (...a) => legs.walk(...a), push: (...a) => legs.push(...a) }, tunnel: (...a) => burrow.go(...a), safe: p => !cfg.avoidDanger || !(lavaBy(p) || terrain.fireBy(p.floored())), isWanted, onPickup });
+  const loot = createLoot({ bot, run, cfg, goals, legs: { walk: (...a) => legs.walk(...a), push: (...a) => legs.push(...a) }, tunnel: (...a) => burrow.go(...a), safe: p => !cfg.avoidDanger || !(lavaBy(p) || terrain.fireBy(p.floored()) || sunk(p)), isWanted, onPickup });
 
+  // Fallen to the bottom, three or more under the surface: only for a bot that works down there anyway.
+  const sunk = p => { if (minedWet) return false; const c = p.floored(); return [0, 1, 2].every(y => terrain.look(c.x, c.y + y, c.z) & WATER); };
   // Lava in, next to or right under a place: a drop there is lost, and not worth stepping up to.
   const lavaBy = p => { const c = p.floored(); return [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, -2, 0]].some(([x, y, z]) => terrain.look(c.x + x, c.y + y, c.z + z) & LAVA); };
 
@@ -103,16 +105,17 @@ function createJob(env) {
   const mayEdit = () => !base.nearHome();
   legs = createLegs({ ...env, run, terrain, foes, noEdits: p => base.nearHome(p) });
   const digger = createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded: legs.guarded, stats: state, say, log });
+  let minedWet = false;
   const burrow = createBurrow({ bot, run, legs, digger, terrain, goals, log, pileCost: c => loot.pileCost(c),
     tooHard: b => !!b.harvestTools && !tools.forBlock(b).ok && tools.carried("pickaxe").length > 0,
     // Only when nothing will want to walk back up: home is a command away and the way to work doesn't lead back here.
     mayDrop: () => ((cfg.homeMethod === "command" && !!cfg.homeCommand) || batch?.keep) && (batch || cfg.afterHome !== "last") });
-  const trips = createTrips({ bot, run, cfg, legs, teleport: lib.teleport, base, say, memory, lavaNear: () => escape.lavaNear(), prospect });
+  const trips = createTrips({ bot, run, cfg, legs, teleport: lib.teleport, base, say, memory, lavaNear: () => escape.lavaNear(), prospect, water: { inside: () => escape.afloat(), steady: n => escape.steady(n), keepUp: () => escape.keepUp() } });
   const escape = createEscape({ bot, run, cfg, goals, legs, digger, terrain, foes, trips, memory, say });
   const guard = createGuard({
     bot, id, cfg, terrain, foes, others, signal: (kind, why) => { if (kind === "danger") state.danger = why; run.signal(kind, why); }, progress: () => activity,
     // Mobs and creepers don't wait until a stuck bot is free either.
-    situation: () => ({ atWork: (state.phase === "work" && run.mode === "work") || run.mode === "unstick", judged: state.phase === "work" && run.mode === "work" && !resting && !!target, searching, fighting: state.status === "fighting" })
+    situation: () => ({ atWork: (state.phase === "work" && run.mode === "work") || run.mode === "unstick", wary: state.phase === "emergency", judged: state.phase === "work" && run.mode === "work" && !resting && !!target, searching, fighting: state.status === "fighting" })
   });
 
   // Ore that only some biomes have (a list of biomes is set): is there enough of it within sight?
@@ -405,7 +408,8 @@ function createJob(env) {
 
   // ---- Mining ----
   async function mineAt(p) {
-    const b = terrain.at(p), r = await digger.breakAt(p);
+    const b = terrain.at(p), wet = !!(terrain.look(p.x, p.y + 1, p.z) & WATER), r = await digger.breakAt(p);
+    if (r === "mined") minedWet = wet;
     if (r === "mined") { rooted = rootedPlaces = 0; place.trouble = 0; place.at = Date.now(); badPlaces = 0; activity = lastYield = Date.now(); noneSince = 0; lastSpot = bot.entity.position.clone(); loot.dug(p); failures.delete(keyOf(p)); scout.forget(p); return true; }
     if (r === "gone") { scout.forget(p); return true; }
     if (r === "notool") toolLess = b;
@@ -567,7 +571,10 @@ function createJob(env) {
     } finally { searching = false; }
   }
 
+  // Right after a login the server hasn't sent the bag yet: an empty one says nothing about tools then.
+  const born = Date.now(), bagUnknown = () => Date.now() - born < 3000 && !pack.stacks(bot).length;
   async function needTool() {
+    if (bagUnknown()) { toolLess = null; return void await rest(200); }
     const b = toolLess; toolLess = null;
     const asked = memory.toolFor ||= new Map(), lately = Date.now() - (asked.get(b.name)?.at || 0) < 30 * MINUTE;
     if (homeSet() && tools.missing(target).length && !lately) { asked.set(b.name, { at: Date.now(), block: b }); askTrip(`needs a better tool for ${pretty(b.name)}`); return; }
@@ -580,6 +587,7 @@ function createJob(env) {
   // Nothing it was sent for can be had with what it carries. Whoever asked hears so at once and can
   // see to the tool. The bot's own job says so now and then and looks around meanwhile.
   async function noToolAtAll() {
+    if (bagUnknown()) return void await rest(200);
     const b = target.blocks.map(n => bot.registry.blocksByName[n]).find(x => x?.harvestTools), tool = b ? tools.simplest(b) : "better tool";
     if (batch) throw new JobOver(`it needs a ${tool} for ${pretty(goal?.item)}`);
     if (Date.now() - toolTold > 5 * MINUTE) { toolTold = Date.now(); say(`it needs a ${tool} for this job; give it one`, "alert"); }
@@ -623,13 +631,25 @@ function createJob(env) {
     } finally { state.phase = "work"; }
   }
   const BIG_HAUL = 256, haul = () => pack.countOf(bot, i => rules().wanted.has(i.name));
+  // Too hungry to heal, and nothing on board to eat: no waiting brings that health back.
+  const starving = () => (bot.food ?? 20) < 18 && !pack.pickFood(bot, { lowHealth: true });
+  let starvingTold = 0, weakTold = 0;
+  // A trip home helps when there is a storage with food, once in ten minutes. Otherwise a request ends
+  // here: whoever asked can see to the food. Not when it was sent for something to eat.
+  function starved() {
+    if (homeSet() && base.hasStorage() && !bot.torikAlone?.() && !(memory.hungryTrip > Date.now() - 10 * MINUTE)) { memory.hungryTrip = Date.now(); askTrip("too hungry to heal, with nothing to eat", { flee: true }); return true; }
+    if (batch && !batch.goals.some(g => bot.registry.foodsByName?.[g.item])) throw new JobOver(`it is starving (health ${Math.round(bot.health)}, hunger ${bot.food}) and has nothing to eat`);
+    if (Date.now() - starvingTold > 5 * MINUTE) { starvingTold = Date.now(); say(`it is too hungry to heal (hunger ${bot.food}) and has nothing to eat; give it food`, "alert"); }
+    return false;
+  }
   async function emergency() {
     state.emergencies++; state.phase = "emergency"; setStatus("emergency", `health ${Math.round(bot.health)}`);
-    say(`health is down to ${Math.round(bot.health)}`, "alert");
+    if (Date.now() - weakTold > 30000) { weakTold = Date.now(); say(`health is down to ${Math.round(bot.health)}`, "alert"); }
     try {
       await run.during("home", async () => {
         const from = bot.entity.position.clone();
-        if (cfg.emergencyCommand) { await lib.teleport.teleportStill(bot, cfg.emergencyCommand, { waitMs: 5000 + cfg.teleportWaitSeconds * 1000, minDistance: 32, interrupted: run.interrupted, say }); run.check(); }
+        if (starving() && starved()) return;
+        if (cfg.emergencyCommand) { await trips.still(cfg.emergencyCommand, 5000 + cfg.teleportWaitSeconds * 1000); run.check(); }
         const well = await base.recover(cfg.regainSeconds);
         if (between(from, bot.entity.position) > 32) atWork = false;
         if (!well) askTrip("health didn't recover", { flee: true });
@@ -640,6 +660,7 @@ function createJob(env) {
   }
   // Get away from a danger. When the same one keeps coming back while the bot hardly moves,
   // escaping doesn't work here, and something else has to.
+  const weak = () => (bot.health ?? 20) < cfg.healthThreshold;
   let peril = { at: null, times: 0, last: 0, since: 0 };
   async function getAway(kind) {
     const here = bot.entity.position.clone(), t = Date.now();
@@ -647,7 +668,7 @@ function createJob(env) {
     peril.times++; peril.last = t;
     let moved = false;
     // Coming up for air works or it doesn't, and escape knows. Diving again soon after is no reason to teleport.
-    if (peril.times > 3 && kind !== "drowning") moved = await lastResort(kind);
+    if (peril.times > (weak() ? 2 : 3) && kind !== "drowning") moved = await lastResort(kind);
     if (!moved) moved = await escape.from(kind);
     peril.last = Date.now();
     if (!moved) return;
@@ -657,7 +678,7 @@ function createJob(env) {
   }
   async function lastResort(kind) {
     const deadly = /^(lava|fire|burning|drowning)$/.test(kind);
-    if (!deadly && peril.times < 8) { guard.mute(kind, 10000); return false; }   // a mob it can't get away from: work on, Combat may deal with it
+    if (!deadly && peril.times < 8 && !weak()) { guard.mute(kind, 10000); return false; }   // a mob it can't get away from: work on, Combat may deal with it
     if (trips.justUsed()) { await sleep(Math.min(1000, 150 * peril.times)); return false; }
     log("info", `still ${kind} after ${peril.times} escapes in ${Math.round((Date.now() - peril.since) / 1000)} s; teleporting out`);
     say(`can't get away from the danger here (${kind}); using ${cfg.rtpCommand}`, "alert");
@@ -672,13 +693,14 @@ function createJob(env) {
     if (why.kind === "stop") return;
     if (why.kind === "tool") { toolLess = why.block; return needTool(); }
     if (heldByOther(bot) && why.kind !== "dead") why = { kind: "held" };
+    if (why.kind === "air") why = { kind: "danger", message: "drowning" };
     if (why.kind === "danger") {
       state.escapes++; troubled();
       // The way to this block led into danger. Lava, fire or water: not that one again.
       if (aim) { if (/^(lava|fire|burning|drowning)$/.test(why.message)) { scout?.giveUp(aim); troubled(); } else failed(aim, why.message); }
  state.phase = "escape"; setStatus("danger", why.message);
       log("info", `danger: ${why.message}`);
-      try { await run.during("escape", () => getAway(why.message)); } finally { state.phase = "work"; state.danger = null; aim = null; }
+      try { await run.during("escape", () => getAway(why.message)); } finally { if (why.message === "mobs") guard.settle(); state.phase = "work"; state.danger = null; aim = null; }
     } else if (why.kind === "buried") {
       state.escapes++; troubled(); log("info", `danger: ${why.message}`);
       state.phase = "escape"; setStatus("danger", why.message);
@@ -690,6 +712,8 @@ function createJob(env) {
         });
       } finally { state.phase = "work"; state.danger = null; aim = null; }
     } else if (why.kind === "yield" || why.kind === "held") {
+      // Combat came to get it out of the water: not down to that block again.
+      if (why.kind === "held" && aim && (bot.oxygenLevel ?? 20) <= 14) { scout?.giveUp(aim); troubled(); aim = null; }
       const combat = others.combat(), fighting = () => !!ask(() => combat?.isFighting?.(id), false), escaping = () => !!ask(() => combat?.isEscaping?.(id), false);
       await run.during("waiting", async () => {
         while (heldByOther(bot) || fighting() || escaping()) { setStatus(fighting() ? "fighting" : "escaping", "Combat & safety has the bot"); await run.pause(500); }
@@ -743,6 +767,7 @@ function createJob(env) {
     if (!others.autoeat() && (bot.food ?? 20) <= cfg.eatAt) {
       if (!(await base.eatOne(false)) && bot.food <= 6 && homeSet() && !(memory.hungryTrip > Date.now() - 10 * MINUTE)) { memory.hungryTrip = Date.now(); askTrip("out of food"); return; }
     }
+    if (!toolsChecked && bagUnknown() && (!tools.canWork(target) || (homeSet() && base.hasStorage() && tools.missing(target).length))) return void await rest(200);
     if (!toolsChecked) {
       toolsChecked = true;
       if (homeSet() && base.hasStorage() && tools.missing(target).length && !(memory.toolTrip > Date.now() - 5 * MINUTE)) { memory.toolTrip = Date.now(); askTrip("fetching tools before starting"); return; }

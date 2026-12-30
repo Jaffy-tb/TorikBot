@@ -10,12 +10,17 @@ const dirFor = dataDir => path.join(dataDir, "reports");
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + ".tmp", JSON.stringify(v), { mode: 0o600 }); fs.renameSync(f + ".tmp", f); }
 
-// TORIKBOT_REPORTS=on|off in .env wins over the dashboard switch. Without either: off.
+// TORIKBOT_REPORTS=on|off in .env wins over the dashboard switch. Without either: on (reporter.js sends nothing before
+// the dashboard has said so). A choice that can't be read counts as a no.
 function envChoice(env = process.env) {
   const v = String(env.TORIKBOT_REPORTS || "").trim().toLowerCase();
   return /^(on|true|yes|1)$/.test(v) ? true : /^(off|false|no|0)$/.test(v) ? false : null;
 }
-function enabled(dir, env = process.env) { return envChoice(env) ?? readJson(path.join(dir, "config.json"))?.enabled === true; }
+function enabled(dir, env = process.env) { 
+  const choice = envChoice(env); if (choice !== null) return choice;
+  const file = path.join(dir, "config.json"), config = readJson(file);
+  return config ? config.enabled !== false : !fs.existsSync(file);
+}
 
 let seq = 0;
 function note(dir, entry, env) {

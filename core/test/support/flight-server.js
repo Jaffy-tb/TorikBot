@@ -37,8 +37,9 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
     for (const a of [-0.36, 0.36]) for (const b of [-0.36, 0.36]) for (let y = Math.floor(q.y - 0.55); y <= Math.floor(q.y + 1.86); y++) if (at(Math.floor(q.x + a), y, Math.floor(q.z + b))) near = true;
     const floating = dy >= -0.03125 && !near;
     if (floating) log.flew += far;
+    const splash = registry.blocksByStateId[at(Math.floor(q.x), Math.floor(q.y), Math.floor(q.z))]?.name === "water"; if (splash) p.fall = 0;   // water, however shallow, breaks a fall
     // Falling: hurt on landing for every block beyond three; rising wipes it out; so does the right to fly.
-    if (onGround) { if (p.fall > 3 && !p.mayfly) hurt(p, Math.ceil(p.fall - 3), "fall"); p.fall = 0; } else if (dy < 0) p.fall -= dy;
+    if (onGround) { if (p.fall > 3 && !p.mayfly) hurt(p, Math.ceil(p.fall - 3), "fall"); p.fall = 0; } else if (dy < 0 && !splash) p.fall -= dy;
     if (dy > 0) p.fall = 0;
     p.hangs = floating && !p.mayfly;
     if (near && onGround) p.safe = p.pos.clone();
@@ -51,7 +52,7 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
     abilities(p);
     const sendWorld = empty => { for (const [k, was] of chunks) { const chunk = empty ? new Chunk({ minY, worldHeight }) : was; const [x, z] = k.split(",").map(Number); c.write("map_chunk", { x, z, groundUp: true, heightmaps: registry.version[">="]("1.21.5") ? [] : { type: "compound", name: "", value: {} }, chunkData: chunk.dump(), blockEntities: [], ...chunk.dumpLight() }); } };
     // rules.lobby: like a login plugin, it waits in an empty world first, falling, and gets to the real one after that long.
-    sendWorld(!!rules.lobby);
+    p.sendWorld = sendWorld; sendWorld(!!rules.lobby);
     if (rules.lobby) setTimeout(() => { if (p.gone) return; c.write("respawn", { worldState: { ...registry.loginPacket.worldState, ...(end ? { dimension: order.indexOf(world), name: `minecraft:${world}` } : {}) }, copyMetadata: 3 }); setTimeout(() => { if (p.gone) return; sendWorld(false); teleport(spawn, p); c.write("update_health", { health: 20, food: 20, foodSaturation: 5 }); api.arrived = true; }, 300); }, rules.lobby);
     c.write("update_health", { health: 20, food: 20, foodSaturation: 5 });
     teleport(rules.lobby ? { x: 0.5, y: 120, z: 0.5 } : api.rejoin || p.pos, p);
@@ -63,7 +64,13 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
       log.chat.push(m);
       const tell = text => c.write("system_chat", { content: { type: "string", value: text }, isActionBar: false });
       if (m === "/fly") { if (rules.fly === "yes") { p.mayfly = !p.mayfly; p.flying = false; abilities(p); } else tell(rules.fly === "no" ? "You do not have permission to use this command." : "Unknown command. Type \"/help\" for help."); }
-      if (m === "/home") setTimeout(() => teleport(spawn, p), 300);
+      if (m === "/home") {
+        // rules.still: it takes that long, and moving calls it off.
+        if (rules.still) { const from = p.pos.clone(), t0 = Date.now(), t = setInterval(() => { if (p.gone) clearInterval(t); else if (p.pos.distanceTo(from) > 0.05) { clearInterval(t); log.calledOff = (log.calledOff || 0) + 1; tell("Teleport called off: you moved."); } else if (Date.now() - t0 > rules.still) { clearInterval(t); teleport(spawn, p); } }, 50); }
+        else if (rules.home === "never") tell("You have no home here"); else setTimeout(() => teleport(spawn, p), rules.home || 300); }
+      // rules.rtp: a place, in a new world when it says so.
+      if ((m === "/rtp" && !rules.rtp) || m === "/spawn") tell("Unknown command. Type \"/help\" for help.");
+      if (m === "/rtp" && rules.rtp) setTimeout(() => { if (rules.rtp.newWorld) c.write("respawn", { worldState: { ...registry.loginPacket.worldState, ...(end ? { dimension: order.indexOf(world), name: `minecraft:${world}` } : {}) }, copyMetadata: 3 }); setTimeout(() => { if (rules.rtp.newWorld) { sendWorld(false); c.write("update_health", { health: 20, food: 20, foodSaturation: 5 }); } teleport(rules.rtp, p); }, 100); }, 300);
     };
     c.on("chat_command", q => said("/" + q.command)); c.on("chat_command_signed", q => said("/" + q.command)); c.on("chat_message", q => said(q.message));
     // Twenty times a second: too long in the air, the void, lava.
@@ -79,7 +86,9 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
     p.void = 0;
     c.on("end", () => { clearInterval(t); p.gone = true; });
   });
-  const api = { port, version, log, rules, set, at, registry, get player() { return player; }, teleport,
+  // Like a proxy: a login to an empty world of its own, near 0, 0, and later one back to where the bot was.
+  const move = (empty, to) => { player.c.write("login", { ...registry.loginPacket, entityId: 1 }); player.sendWorld(empty); teleport(to); };
+  const api = { park() { player.was = player.pos.clone(); move(true, { x: 0.5, y: 120, z: 0.5 }); }, bringBack() { move(false, player.was); }, port, version, log, rules, set, at, registry, get player() { return player; }, teleport,
     grant(on) { player.mayfly = on; if (!on) player.flying = false; abilities(player); },
     close() { try { server.close(); } catch {} } };
   return api;

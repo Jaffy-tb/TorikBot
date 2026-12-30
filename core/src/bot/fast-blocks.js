@@ -28,6 +28,7 @@
 // like the handlers), or while the setting core_lite_block_changes is off.
 const crypto = require("crypto");
 const switches = require("../utils/core-switches");
+const meter = require("../system/load/meter");
 
 const HANDLER_SHA1 = { block_change: "80ce4e573b29a1a180745f08fdf43a0b0c170f42", multi_block_change: "c8b8b662e8de93434455fb7606ab62d5518da285" };
 // rc.103: blockUpdate listeners that act only when a block's type or name changes.
@@ -59,7 +60,9 @@ function wrapBlockAt(bot) {
   const blockAt = bot.blockAt;
   if (typeof blockAt !== "function" || blockAt.torikFast) return false;
   const st = paintingState(bot);
+  const id = bot.torikId;   // rc.148: a plugin's check that reads blocks around this bot is work for this bot
   const fast = function blockAtNoPainting(point, extraInfos = true) {
+    if (id !== undefined) meter.touch(id);
     if (!extraInfos || st.paintings) return blockAt(point, extraInfos);
     const b = blockAt(point, false);
     if (b) b.painting = undefined;

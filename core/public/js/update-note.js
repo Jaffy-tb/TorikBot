@@ -11,11 +11,11 @@
   function show(s) {
     now = s; if (!s) return;
     const working = s.step === "downloading" || s.step === "installing";
-    line.hidden = !working && (!s.latest || sessionStorage.getItem(LATER) === s.latest);
-    text.textContent = s.step === "downloading" ? `Downloading ${s.latest}: ${s.percent}%` : s.step === "installing" ? "Installing. TorikBot closes and opens again..." : `Version ${s.latest} is ready.${s.failed ? " The last try did not install it." : s.automatic ? " It installs by itself once you aren't using this window." : ""}`;
+    line.hidden = !working && !s.installsAt && (!s.latest || sessionStorage.getItem(LATER) === s.latest);
+    text.textContent = s.step === "downloading" ? `Downloading ${s.latest}: ${s.percent}%${s.first ? ". The bots log in after the update." : ""}` : s.step === "installing" ? "Installing. TorikBot closes and opens again..." : s.installsAt ? `Version ${s.latest} installs within a minute. The bots leave the server and come back after it.` : `Version ${s.latest} is ready.${s.failed ? " The last try did not install it." : ""}${s.automatic ? s.failed ? " It tries again by itself." : " It installs by itself once you stop using this window for 5 minutes, or within half an hour." : ""}`;
     go.hidden = later.hidden = working; go.disabled = false;
   }
-  function look() { clearTimeout(timer); call().then(show, () => {}).finally(() => { if (now) timer = setTimeout(look, line.hidden || now.step === "idle" ? 30000 : 2000); }); }
+  function look() { clearTimeout(timer); call().then(show, () => {}).finally(() => { if (now) timer = setTimeout(look, now.step === "idle" ? 15000 : 2000); }); }
   go.onclick = () => { go.disabled = true; call({ action: "install" }).then(s => { show(s); clearTimeout(timer); timer = setTimeout(look, 1000); }, () => { go.disabled = false; }); };
   later.onclick = () => { sessionStorage.setItem(LATER, now.latest); line.hidden = true; };
   document.addEventListener("visibilitychange", () => { if (!document.hidden && now) look(); });

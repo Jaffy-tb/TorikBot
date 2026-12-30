@@ -11,7 +11,10 @@ const HOME = process.env.TORIKBOT_HOME || path.join(process.env.LOCALAPPDATA || 
 const PROGRAM = path.resolve(process.resourcesPath, "..", ".."), ROOT = linux ? HOME : PROGRAM;   // on Linux the program folder belongs to the system, so TorikBot runs from a copy
 const SAVED = path.join(HOME, "window", "window.json"), ICON = path.join(PROGRAM, linux ? "torikbot.png" : "torikbot.ico");
 const VERSION = (() => { try { return require(path.join(PROGRAM, "app", "package.json")).version; } catch { return "0.0.0"; } })();
-const CHECK_EVERY = 6 * 60 * 60 * 1000;
+const CHECK_EVERY = (edition.updateCheckMinutes || 60) * 60 * 1000;
+// How the window comes back after an update: as it was, never in front of what somebody is doing (updates.js, installer.iss).
+const BACK = { hidden: "--hidden", minimized: "--minimized", behind: "--behind" };
+const how = Object.keys(BACK).find(k => process.argv.includes(BACK[k])) || "shown";
 const HIDDEN_FOR = 10 * 60 * 1000;   // a window hidden this long is closed for real, which frees its memory
 
 fs.mkdirSync(path.join(HOME, "window"), { recursive: true });
@@ -23,7 +26,7 @@ app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND"); app.comm
 if (!app.requestSingleInstanceLock()) app.exit(0); else main();
 
 function main() {
-  let win = null, tray = null, bots = null, bridge = null, state = "starting", detail = "", page = `${ORIGIN}/`, freeing = null, quitting = false, openAgain = false, updates = null, offering = false, offered = "";
+  let win = null, tray = null, bots = null, bridge = null, state = "starting", detail = "", page = `${ORIGIN}/`, freeing = null, quitting = false, openAgain = false, updates = null, offering = false, offered = "", used = Date.now(), readySince = 0, told = null;
   const saved = (() => { try { return JSON.parse(fs.readFileSync(SAVED, "utf8")); } catch { return {}; } })();
   const save = change => { Object.assign(saved, change); try { fs.writeFileSync(SAVED, JSON.stringify(saved)); } catch {} };
   const ours = url => { try { const u = new URL(url); return u.protocol === "https:" && bridge.has(u.host); } catch { return false; } };
@@ -41,17 +44,21 @@ function main() {
     const area = screen.getDisplayMatching(b).workArea;   // the screen it was on may be gone
     return b.x < area.x + area.width - 80 && b.x + b.width > area.x + 80 && b.y >= area.y - 10 && b.y < area.y + area.height - 80 ? b : { width: b.width, height: b.height };
   }
-  function open() {
+  function open(back = "shown") {
     win = new BrowserWindow({ ...place(), minWidth: 480, minHeight: 400, show: false, title: NAME, icon: ICON, backgroundColor: "#0f1412", autoHideMenuBar: true,
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false, spellcheck: false } });
-    const mine = win, wc = win.webContents;
-    if (saved.maximized) win.maximize();
-    win.once("ready-to-show", () => { if (!mine.isDestroyed() && !quitting) mine.show(); });
+    const mine = win, wc = win.webContents; mine.coming = back;   // until it is shown
+    // Maximizing takes the focus, so a window that comes back without it does that once somebody goes to it.
+    let big = !!saved.maximized;
+    if (big && back === "shown") win.maximize(); else if (big) win.once("focus", () => { if (!mine.isDestroyed()) mine.maximize(); });
+    win.on("maximize", () => { big = true; }); win.on("unmaximize", () => { big = false; });
+    win.once("ready-to-show", () => { if (mine.isDestroyed()) return; mine.coming = null; if (quitting || mine.isVisible()) return; if (back === "minimized") mine.minimize(); else if (back === "behind") mine.showInactive(); else mine.show(); });
+    wc.on("input-event", () => { used = Date.now(); });
     win.on("focus", () => offer());
     wc.on("dom-ready", () => { if (ours(wc.getURL())) wc.insertCSS("html{scrollbar-color:#3a4d43 #0f1412}").catch(() => {}); });   // dark scroll bars
     win.on("page-title-updated", e => { e.preventDefault(); });
     win.on("show", () => clearTimeout(freeing));
-    const remember = () => { if (!mine.isDestroyed() && !mine.isMinimized()) save({ maximized: mine.isMaximized(), bounds: mine.getNormalBounds() }); };
+    const remember = win.remember = () => { if (!mine.isDestroyed()) save({ maximized: big, bounds: mine.getNormalBounds() }); };
     win.on("close", e => {
       remember();
       if (quitting) return;
@@ -108,26 +115,32 @@ function main() {
   }
   async function quit() {
     if (quitting) return; quitting = true; menu();
-    if (win && !win.isDestroyed()) win.hide();
+    const updated = updates?.state.step === "installing", back = wayBack();
+    if (win && !win.isDestroyed()) { win.remember(); win.hide(); }
+    if (updated) save({ page });
     await bots?.stop();
-    if (openAgain) app.relaunch();
+    // On Windows the installer starts the new version itself. Starting this one now would keep its files in use.
+    if (updated && linux) app.relaunch({ args: [...process.argv.slice(1).filter(a => !Object.values(BACK).includes(a)), ...(BACK[back] && back !== "behind" && !openAgain ? [BACK[back]] : [])] });   // there somebody has just typed the password, so it may come to the front
+    else if (openAgain && !updated) app.relaunch();
     app.exit(0);
   }
 
   // ---- updates (updates.js)
   const say = (message, detail = "") => { const o = { type: "info", title: NAME, message, detail, buttons: ["OK"], noLink: true }; return win?.isVisible() ? dialog.showMessageBox(win, o) : dialog.showMessageBox(o); };
   const isAutomatic = () => !linux && updating.automatic(saved);   // Linux asks for a password, so never by itself there
-  const automatic = on => { save({ autoUpdate: on }); menu(); if (on) idleUpdate(); };
-  const update = async () => updates.page ? outside(updates.page) : updates.install({ hidden: !win?.isVisible() }).catch(e => say("The update could not be installed", `${e.message}. ${NAME} goes on as it was.`));
+  const automatic = on => { save({ autoUpdate: on }); if (!on) { told = null; updates.set({ installsAt: null }); } menu(); if (on) idleUpdate(); };
+  const inView = () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+  const wayBack = () => !win || win.isDestroyed() ? "hidden" : win.coming ? win.coming : win.isMinimized() ? "minimized" : !win.isVisible() ? "hidden" : win.isFocused() ? "shown" : "behind";
+  const update = async () => updates.page ? outside(updates.page) : updates.install({ how: wayBack() }).catch(e => say("The update could not be installed", `${e.message}. ${NAME} goes on as it was.`));
   async function checkNow() {
     await updates.look();
     if (updates.found) offer(true); else say(updates.state.error ? "Could not check for updates" : `${NAME} ${VERSION} is the newest version`, updates.state.error);
   }
-  // The pop-up: once for each version and start, when the window is in use. With automatic updates on it
-  // only comes for a version that could not be installed by itself.
+  // The pop-up: once for each version and start, when the window is in use. Never by itself with automatic
+  // updates on: those try again on their own, and every page has a line about it (update-note.js).
   async function offer(asked = false) {
     const u = updates?.found;
-    if (!u || offering || quitting || updates.state.step !== "idle" || (!asked && (offered === u.version || (isAutomatic() && !updates.gaveUp) || !win?.isVisible()))) return;
+    if (!u || offering || quitting || updates.state.step !== "idle" || (!asked && (offered === u.version || isAutomatic() || !win?.isVisible()))) return;
     offering = true; offered = u.version;
     const o = { type: "info", title: NAME, message: `${NAME} ${u.version} is available`, detail: `${u.notes ? `${u.notes}\n\n` : ""}You have ${VERSION}. ${updates.page ? "Its page on the website opens, where you can download it." : "The bots leave the server for a minute or two and come back after the update."} Your data stays.`,
       buttons: [updates.page ? "Open the website" : "Update", "Later"], defaultId: 0, cancelId: 1, noLink: true, ...(linux ? {} : { checkboxLabel: "Install updates automatically from now on", checkboxChecked: isAutomatic() }) };
@@ -135,18 +148,46 @@ function main() {
     if (!linux && checkboxChecked !== isAutomatic()) { save({ autoUpdate: checkboxChecked }); menu(); }
     if (response === 0) update();
   }
-  // Automatic: not while someone is using the window.
-  function idleUpdate() { if (isAutomatic() && !quitting && !offering && updates?.mayInstall && !win?.isFocused()) updates.install({ hidden: !win?.isVisible() }).catch(() => {}); }
+  // Automatic: downloads as soon as a version is found, then installs at a good moment (moment() in updates.js).
+  function idleUpdate() {
+    if (!isAutomatic() || quitting || updates.state.step !== "idle" || !updates.due()) return;
+    if (updates.state.ready !== updates.found.version) return void updates.fetch("automatic").then(idleUpdate, () => {});
+    readySince ||= Date.now();
+    const now = Date.now(), what = updating.moment({ now, since: readySince, used, inView: inView(), told });
+    if (what === "wait") { if (told) { told = null; updates.set({ installsAt: null }); } return; }
+    if (what === "notice") { if (!told) { told = now; updates.set({ installsAt: now + updating.NOTICE }); } return; }
+    told = null; updates.install({ how: wayBack(), by: "automatic" }).catch(() => {});
+  }
+  const within = (work, ms) => Promise.race([work, new Promise(ok => { setTimeout(ok, ms); })]);
+  // At every start: looks for a new version and installs it before any bot logs in, whether the window is in
+  // use or not. A website that is slow or can't be reached holds the bots up for 5 seconds at most, a slow
+  // download for 3 minutes; the update then goes in later. justFailed: the installer has only just started this
+  // version again, so trying at once would go round in circles. Without automatic updates (and on Linux) the bots
+  // don't wait: nothing goes in before somebody presses Update.
+  async function updateFirst(justFailed) {
+    const auto = isAutomatic(); if (!auto) bots.join();
+    try {
+      await within(updateSource.ready, 20000);   // some editions can only ask once TorikBot itself runs
+      await within(updates.look(), 5000);
+      if (!auto || !isAutomatic() || justFailed || quitting || !updates.due({ atStart: true })) return;
+      updates.set({ first: true });
+      if (await within(updates.fetch("automatic").then(() => true), 3 * 60000) !== true || quitting || !isAutomatic()) return;
+      await updates.install({ how: wayBack(), by: "automatic" });
+      for (let i = 0; i < 120 && !quitting && updates.state.step === "installing"; i++) await new Promise(ok => setTimeout(ok, 1000));   // the installer asks TorikBot to stop
+    } catch {} finally { updates.set({ first: false }); if (!quitting) bots.join(); }
+  }
   function startUpdates() {
     let shown = "";
-    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, ...(linux ? { system: linux.updates(edition), onInstalled: () => { openAgain = true; quit(); } } : {}), onChange(s) {
+    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, log: line => { try { fs.appendFileSync(path.join(bots.logs, "updates.log"), `${new Date().toISOString()} ${line}\n`); } catch {} }, ...(linux ? { system: linux.updates(edition), onInstalled: () => quit() } : {}), onChange(s) {
       const now = `${s.step} ${s.latest}`; if (now !== shown) { shown = now; menu(); }
       if (win && !win.isDestroyed()) win.setProgressBar(s.step === "downloading" ? s.percent / 100 : -1);
     } });
-    const last = updates.outcome();
+    const at = saved.installing?.at || 0, last = updates.outcome();
     if (last === "installed") tray?.displayBalloon?.({ title: NAME, content: `Updated to ${VERSION}.`, iconType: "info" });
-    const check = async () => { await updates.look(); offer(); idleUpdate(); };
-    setTimeout(check, 60000 + Math.random() * 60000); setInterval(check, CHECK_EVERY); setInterval(idleUpdate, 60000);
+    const again = () => setTimeout(async () => { await updates.look(); done(); }, updates.nextLook(CHECK_EVERY) * (0.9 + Math.random() * 0.2));
+    const done = () => { offer(); idleUpdate(); again(); };
+    updateFirst(last === "failed" && Date.now() - at < 15 * 60000).then(done);
+    setInterval(idleUpdate, 10000);
     const answer = () => Response.json({ ...updates.state, automatic: linux ? null : isAutomatic(), failed: last === "failed" });
     bridge.answer("/window/updates", async request => {
       if (request.method === "POST") {
@@ -160,7 +201,7 @@ function main() {
     menu();
   }
 
-  app.on("second-instance", () => { if (quitting) openAgain = true; else if (app.isReady()) show(); });
+  app.on("second-instance", (_e, args) => { if (args.some(a => Object.values(BACK).includes(a))) return; if (quitting) openAgain = true; else if (app.isReady()) show(); });
   app.on("window-all-closed", () => {});
   app.on("before-quit", e => { if (!quitting) { e.preventDefault(); quit(); } });
   process.on("uncaughtException", e => { try { fs.appendFileSync(path.join(HOME, "logs", "window.log"), `${new Date().toISOString()} ${e.stack}\n`); } catch {} });
@@ -173,7 +214,7 @@ function main() {
     s.setPermissionRequestHandler((_wc, what, done) => done(allowed.has(what)));
     s.setPermissionCheckHandler((_wc, what) => allowed.has(what));
     bridge = createBridge({ session: s });
-    bots = backend.create({ root: ROOT, home: HOME, name: dataFolder.toLowerCase(), edition, onState(now, why = "") {
+    bots = backend.create({ root: ROOT, home: HOME, name: dataFolder.toLowerCase(), edition, holdJoin: true, onState(now, why = "") {
       if (now === "stop-asked") return quit();
       const first = state !== "ready" && now === "ready"; state = now; detail = why;
       // An open page waits for a restart by itself; only the page about starting has to change.
@@ -182,7 +223,8 @@ function main() {
     bridge.open(new URL(ORIGIN).host, bots.pipe);
     try { tray = new Tray(nativeImage.createFromPath(ICON)); tray.on("click", show); menu(); }
     catch { save({ keepRunning: false }); }   // no icon to come back from: closing quits
+    if (saved.page) { if (ours(saved.page)) page = saved.page; save({ page: undefined }); }   // the page that was open before an update
+    if (how !== "hidden" || !tray) open(how === "hidden" ? "shown" : how);
     startUpdates();
-    if (!process.argv.includes("--hidden") || !tray) open();   // --hidden: an update installed while the window was closed
   });
 }

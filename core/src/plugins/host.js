@@ -6,6 +6,7 @@
 // Plugins never require core files directly, so they can live in their own repo.
 const path = require("path");
 const express = require("express");
+const meter = require("../system/load/meter");
 
 const API_VERSION = 1;
 const ROOT = path.resolve(__dirname, "../../..");
@@ -19,7 +20,22 @@ function uses(core, name) {
   });
 }
 
+// rc.148: what a plugin runs (page routes, tasks, checks, listeners) counts as that plugin's share of
+// the processor (system/load/meter.js).
+const VERBS = new Set(["get", "post", "put", "patch", "delete", "all", "use"]);
+const errorHandler = fn => typeof fn === "function" && fn.length === 4;   // Express knows those by their four arguments
+function measuredRouter(router, part) {
+  const outside = new Proxy(router, { get(target, key) {
+    const value = target[key];
+    if (!VERBS.has(key) || typeof value !== "function") return value;
+    return (...args) => { value.apply(target, args.map(a => typeof a !== "function" || a.stack || errorHandler(a) ? a : meter.wrap(part, a))); return outside; };
+  } });
+  return outside;
+}
+
 function createContext(name, core) {
+  const part = meter.plugin(name), mine = fn => meter.wrap(part, fn);
+  for (const e of [core.connection?.events, core.bots?.events, core.queue?.events]) meter.listen(e);
   const { connection, bots, navigation, cancellation, queue, db, log, settings, router, registry, storages = null } = core;
   const tag = { plugin: name };
   // Without the storage plugin no bot is the storage bot: every bot can take a job.
@@ -61,7 +77,7 @@ function createContext(name, core) {
       addStorageHelperVeto: fn => bots?.addStorageHelperVeto?.(fn),
       // fn(mineflayerBot, { id, name }) runs for every new connection of every bot
       // (reconnects too). Attach listeners to that bot object; they end with it.
-      onConnect: fn => bots?.onConnect(fn),
+      onConnect: fn => bots?.onConnect(mine(fn)),
       // Post a line to a bot's dashboard console. kind: "alert" (highlighted) or "info".
       notify: (id, text, kind = "alert") => { if (kind === "alert") try { require("../system/error-log").add({ level: "warn", message: String(text), plugin: name, bot: id, source: "alert" }); } catch {} return bots?.notify(id, text, kind); },
       // fn({ id, name, username }) returns the role(s) this plugin gives that bot, e.g.
@@ -96,6 +112,9 @@ function createContext(name, core) {
     lib: require("../shared"),
     cancellation,
     db,
+    // Between this plugin's copy in the main program and those in threads (threads/hub.js): tell(kind, data),
+    // on(kind, fn); await ask(kind, data, ms) gets what answer(kind, fn) says on the other side, or null.
+    threads: require("../threads/bus").forPlugin(name),
     // More than one storage (storages/index.js): only the storage plugin sets them up. own: this copy
     // of the plugin runs another storage, { shared: its view of TorikBotShared, storage: { id, name, dimension } }.
     ...(name === "storage" ? { storages, own: core.own || null } : {}),
@@ -103,7 +122,7 @@ function createContext(name, core) {
     logScoped: scoped,
     config: Object.freeze({ ...settings, dashboardPassword: undefined }),
     tasks: {
-      register: (type, ...rest) => { (registry.taskOwners ||= {})[type] = name; return queue.register(type, ...rest); }, addGate: queue.addGate, enqueue: queue.enqueue, active: queue.active,
+      register: (type, ...rest) => { (registry.taskOwners ||= {})[type] = name; return queue.register(type, ...rest.map(mine)); }, addGate: queue.addGate, enqueue: queue.enqueue, active: queue.active,
       // enqueue(type, payload, { botId }) pins a task to one bot. register options lanes:'any'
       // and exclusive (rc.65) let storage helpers run a task type. busy(id)/blocker(id): one
       // bot's lane (default the storage bot); anyBusy(); lanes() lists every storage bot's lane.
@@ -112,19 +131,19 @@ function createContext(name, core) {
       automationPaused: queue.automationPaused, pauseAutomation: queue.pauseAutomation, resumeAutomation: queue.resumeAutomation
     },
     // Express router mounted at /api. Route paths are relative to /api.
-    http: router,
+    http: measuredRouter(router, part),
     // Local dashboard commands, matched on the whole lower-cased input (e.g. "scan").
-    commands: { register: (command, handler) => registry.commands.set(command.toLowerCase(), handler) },
+    commands: { register: (command, handler) => registry.commands.set(command.toLowerCase(), mine(handler)) },
     // fn() returns fields merged into /api/status and the socket "status" event.
-    status: { add: fn => registry.status.push(fn) },
+    status: { add: fn => registry.status.push(mine(fn)) },
     // Extra dashboard routes that should serve the single-page app.
     ui: { addPage: route => { registry.pages.push(route); (registry.pagesByPlugin[name] ||= []).push(route); } },
     schedule: {
       // Runs on core's 2-second scheduler, before the queue is polled.
-      tick: fn => registry.ticks.push({ name, fn }),
+      tick: fn => registry.ticks.push({ name, fn: mine(fn) }),
       // Independent interval, cleared on shutdown.
       every: (ms, fn) => {
-        const timer = setInterval(() => { try { const r = fn(); r?.catch?.(e => scoped("warn", "Scheduled job failed", { error: e.message })); } catch (e) { scoped("warn", "Scheduled job failed", { error: e.message }); } }, ms);
+        const run = mine(fn), timer = setInterval(() => { try { const r = run(); r?.catch?.(e => scoped("warn", "Scheduled job failed", { error: e.message })); } catch (e) { scoped("warn", "Scheduled job failed", { error: e.message }); } }, ms);
         timer.unref?.();
         registry.timers.push(timer);
         return timer;
@@ -171,7 +190,8 @@ function loadPlugins(core) {
   const off = disabledSet(core.db);
   for (const dir of discover(core.settings, core.pluginsDir)) {
     let plugin = null, record;
-    try { plugin = require(dir); record = readMeta(dir, plugin); }
+    if (core.skip?.(dir, readMeta(dir, null))) continue;   // a thread with a group of bots (threads/group.js) needs only some
+    try { plugin = meter.forPart(meter.plugin(path.basename(dir)), () => require(dir)); record = readMeta(dir, plugin); }
     catch (e) { records.push({ ...readMeta(dir, null), enabled: true, loaded: false, error: `Could not read plugin: ${e.message}` }); continue; }
     record.enabled = !off.has(record.name);
     record.loaded = false; record.error = null;
@@ -180,7 +200,7 @@ function loadPlugins(core) {
     try {
       if (!plugin?.name || typeof plugin.init !== "function") throw new Error(`must export { name, apiVersion, init(ctx) }`);
       if (plugin.apiVersion !== API_VERSION) throw new Error(`targets plugin API ${plugin.apiVersion}; this core provides ${API_VERSION}`);
-      plugin.init(createContext(plugin.name, core));
+      meter.forPart(meter.plugin(plugin.name), () => plugin.init(createContext(plugin.name, core)));
       record.loaded = true; record.instance = plugin;
       core.log("info", `Plugin loaded: ${plugin.name}`);
     } catch (e) {

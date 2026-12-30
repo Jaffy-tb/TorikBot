@@ -4,11 +4,19 @@ const SAID = { off: "off", permission: "only where the server gives bots permiss
 
 function register(app, { bots, io, log }) {
   const find = bot => bots.list().find(b => bots.get(b.id)?.getBot?.() === bot) || null;
-  const payload = () => ({ ...flight.status(bot => find(bot)?.name || null), names: bots.list().filter(b => b.state?.status === "online").map(b => ({ id: b.id, name: b.name })) });
+  // Every bot that is online. One in another thread shows zeros here; threads/web.js puts in what its own thread says.
+  const payload = () => {
+    const s = flight.status(bot => find(bot)?.name || null), by = new Map(s.bots.map(b => [b.name, b])), names = bots.list().filter(b => b.state?.status === "online").map(b => ({ id: b.id, name: b.name }));
+    return { ...s, names, bots: names.map(b => ({ ability: false, flying: false, flights: 0, blocks: 0, pulls: 0, saved: 0, ...by.get(b.name), ...b })) };
+  };
   const fail = (res, e) => res.status(e.status || 400).json({ error: e.message });
   app.get("/api/settings/flight", (req, res) => res.json(payload()));
   app.put("/api/settings/flight", (req, res) => {
-    try { const c = flight.permit.choose(String(req.body?.choice || ""), req.body?.bots), o = flight.permit.only(); log("info", `Flying: ${SAID[c]}${o ? ` (only bot ${o.join(", ")})` : ""}`); res.json(payload()); } catch (e) { fail(res, e); }
+    try {
+      const { choice, bots: ids, saves, hours } = req.body || {}, p = flight.permit, c = p.choose(String(choice || ""), ids, { saves, hours });
+      const who = l => l.length ? `only bot ${l.join(", ")}` : "no bot", more = c === "off" ? [] : [p.only() && `flying around: ${who(p.only())}`, p.saves() && `saving themselves: ${who(p.saves())}`, p.until() && `flying around ends at ${new Date(p.until()).toISOString()}`].filter(Boolean);
+      log("info", `Flying: ${SAID[c]}${more.length ? ` (${more.join("; ")})` : ""}`); res.json(payload());
+    } catch (e) { fail(res, e); }
   });
   app.post("/api/settings/flight/forget", (req, res) => { flight.permit.forget(); log("info", "Flying: what was found out about this server is forgotten"); res.json(payload()); });
   // One bot tries it now, wherever it stands. Answers when it knows.

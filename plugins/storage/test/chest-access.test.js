@@ -79,3 +79,21 @@ test('a chest whose chunk is still on its way is waited for; a failed walk names
   bot.entity.position=origin.offset(-500.5,0,.5);looks=0;await assert.rejects(access.open(bot,chest),/too far away/);assert.ok(looks<10,'no waiting for a chest far away');
  }finally{bot.blockAt=blockAt;Object.assign(access._chunkWait,old);}
 });
+// 1.29.5: one shut-in bot gave a differently worded error for every chest.
+test('a bot with no way to any chest says so in the same words for each of them',async()=>{
+ const floors=()=>{for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)block(origin.offset(x,-1,z),'stone');};
+ const fail=async()=>{bot.entity.position=origin.offset(-12.5,0,.5);nav=async()=>{throw Error('No path to the goal!');};let m;await assert.rejects(access.open(bot,chest),e=>{m=e.message;return true;});return m;};
+ floors();const a=await fail();block(origin.offset(1,0,0),'cobblestone');block(origin.offset(0,1,0),'chest');const b=await fail();
+ assert.match(a,/^Cannot access Bring-To \(#42, bringto, .*\): the bot finds no way there from /);assert.equal(a,b);
+});
+test('after going home for want of a way it walks to the same chest again, once',async()=>{
+ const home=require('../src/bot/go-home'),real=home.wayBackIn;let trips=0;
+ for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)block(origin.offset(x,-1,z),'stone');
+ bot.entity.position=origin.offset(-12.5,0,.5);nav=async()=>{throw Error('No path to the goal!');};
+ try{
+  home.wayBackIn=async()=>{trips++;return true;};
+  await assert.rejects(access.open(bot,chest),/finds no way there/);assert.equal(trips,1);
+  home.wayBackIn=async b=>{trips++;b.entity.position=origin.offset(-3.5,0,.5);return true;};
+  await access.open(bot,chest);assert.equal(trips,2);assert.ok(opened);
+ }finally{home.wayBackIn=real;}
+});

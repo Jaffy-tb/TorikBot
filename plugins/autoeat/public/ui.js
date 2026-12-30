@@ -47,6 +47,8 @@
         <p class="muted" style="grid-column:1/-1;margin:0">Only plain food (no custom name or lore). The most filling food goes first, the risky ones (marked ⚠) last. Golden apples are never fetched from chests.</p>
         <div style="grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap"><button class="action" type="button" data-act="foods-default">Every safe food</button><button class="action" type="button" data-act="foods-none">Untick all</button></div>
         <div class="ae-foods" style="grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 12px"></div>
+        <label class="inline" style="grid-column:1/-1"><input name="cookRaw" type="checkbox"> <b>Cook raw food</b>: raw meat, fish and potatoes don't count as food to carry. A bot with nothing else cooks them at a free furnace or smoker close by, and eats them raw only when it is hurt or can't get anything cooked</label>
+        <label>With Smelting: cook meat and fish from storage when less food than this is ready to eat (0 = never)<input name="cookStock" type="number" min="0" max="100000"></label>
         ${h3("Where it gets food")}
         <div class="ae-sources" style="grid-column:1/-1;display:grid;gap:6px">${Object.entries(SOURCES).map(([k, [t, d]]) => `<label class="inline"><input type="radio" name="source" value="${k}"> <b>${t}</b>: <span class="muted">${d}</span></label>`).join("")}</div>
         <label class="inline" style="grid-column:1/-1"><input name="useStorage" type="checkbox"> <b>Also take food from the storage network</b>: after the Food chests, bots may take allowed food out of any storage chest that holds it. The bot opens the chest itself and the storage counts are updated straight away.</label>
@@ -67,13 +69,13 @@
       </form>`;
   }
   function renderFoods(sec, chosen) {
-    const risky = new Set(data.risky), golden = new Set(data.golden);
-    sec.querySelector(".ae-foods").innerHTML = data.foods.map(n => `<label class="inline"><input type="checkbox" data-food="${UI.esc(n)}" ${chosen.has(n) ? "checked" : ""}> ${UI.esc(nice(n))}${risky.has(n) ? " ⚠" : ""}${golden.has(n) ? " (low health only)" : ""}</label>`).join("");
+    const risky = new Set(data.risky), golden = new Set(data.golden), raw = new Set(data.raw || []);
+    sec.querySelector(".ae-foods").innerHTML = data.foods.map(n => `<label class="inline"><input type="checkbox" data-food="${UI.esc(n)}" ${chosen.has(n) ? "checked" : ""}> ${UI.esc(nice(n))}${risky.has(n) ? " ⚠" : ""}${golden.has(n) ? " (low health only)" : ""}${raw.has(n) && data.config.cookRaw ? " (cooked first)" : ""}</label>`).join("");
   }
   function fill(sec) {
     const f = sec.querySelector(".ae-form"), c = data.config;
-    for (const k of ["eatAt", "eatHealthAt", "goldenAt", "carry", "walkMax", "homeSearch", "storageRange", "starveAt", "homeCommand", "rtpCommand", "teleportWaitSeconds"]) f[k].value = c[k] ?? "";
-    f.tripWhenOut.checked = !!c.tripWhenOut; f.restAtHome.checked = !!c.restAtHome;
+    for (const k of ["eatAt", "eatHealthAt", "goldenAt", "carry", "walkMax", "homeSearch", "storageRange", "starveAt", "cookStock", "homeCommand", "rtpCommand", "teleportWaitSeconds"]) f[k].value = c[k] ?? "";
+    f.tripWhenOut.checked = !!c.tripWhenOut; f.restAtHome.checked = !!c.restAtHome; f.cookRaw.checked = !!c.cookRaw;
     f.useStorage.checked = !!c.useStorage;
     storageInfo(sec);
     for (const r of f.querySelectorAll("input[name=source]")) r.checked = r.value === c.source;
@@ -123,7 +125,7 @@
         const same = ticked.length === data.defaultFoods.length && ticked.every(n => data.defaultFoods.includes(n));
         const num = k => Number(f[k].value);
         const body = { eatAt: num("eatAt"), eatHealthAt: num("eatHealthAt"), goldenAt: num("goldenAt"), carry: num("carry"), walkMax: num("walkMax"), homeSearch: num("homeSearch"), storageRange: num("storageRange"), starveAt: num("starveAt"), useStorage: f.useStorage.checked,
-          teleportWaitSeconds: num("teleportWaitSeconds"), homeCommand: f.homeCommand.value, rtpCommand: f.rtpCommand.value, tripWhenOut: f.tripWhenOut.checked, restAtHome: f.restAtHome.checked,
+          teleportWaitSeconds: num("teleportWaitSeconds"), homeCommand: f.homeCommand.value, rtpCommand: f.rtpCommand.value, tripWhenOut: f.tripWhenOut.checked, restAtHome: f.restAtHome.checked, cookRaw: f.cookRaw.checked, cookStock: num("cookStock"),
           source: f.querySelector("input[name=source]:checked")?.value || "foodchest", foodChests: f.foodChests.value, foods: same ? [] : ticked };
         try { data = await UI.api("/api/autoeat/config", { method: "PUT", body: JSON.stringify(body) }); fill(sec); renderBots(sec); UI.toast("Auto eat settings saved"); }
         catch (err) { UI.toast(err.message); }

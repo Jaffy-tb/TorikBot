@@ -1,6 +1,7 @@
 // rc.108: the physics tick asks for the column under the bot, not a whole block (tick-check.js);
 // that has to be in place before Mineflayer loads its physics plugin, so it comes first.
 require("./tick-check").install();
+const endReason = require("./end-reason");
 const mineflayer = require("mineflayer");
 // rc.83: physics asked minecraft-data for the version's data 20 times a second per bot.
 require("./mcdata-memo").install();
@@ -23,6 +24,7 @@ const routeFetch = require("./route-fetch");
 const proxies = () => require("./proxies");   // loaded on first use: it needs the database
 const serverAddress = require("./server-address");
 const { lazyTablist } = require("./lazy-tablist");
+const meter = require("../system/load/meter");
 const CHAT_HISTORY_LIMIT = 250;
 
 // One Minecraft account = one session. account: { id, name, username, auth, vpn }.
@@ -106,7 +108,8 @@ function clearChatHistory() { chatHistory.splice(0, chatHistory.length); events.
 
 // rc.65: a connection never belongs to the task that happened to start it (a reconnect after a
 // session reset inside a task), so the new bot's events don't run as that task.
-function connect() { return require("../tasks/context").detach(connectNow); }
+// rc.148: all work that follows from it counts as this bot's (system/load/meter.js).
+function connect() { return require("../tasks/context").detach(() => meter.forBot(account.id, connectNow)); }
 function connectNow() {
   if (!enabled || bot) return;
   if (!account.username) {
@@ -160,6 +163,11 @@ function connectNow() {
   // Through a VPN or proxy: the game connection, and the status request before it that finds the version.
   if (route) options.connect = via.connector(route, target.host, target.port);
   bot = mineflayer.createBot(options);
+  bot.setMaxListeners(40);   // core alone waits for "inject_allowed" in 11 places; Node calls more than 10 a leak
+  // Before anything adds listeners: a plugin's listeners on this bot count as the plugin's work.
+  meter.listen(bot, { bot: account.id, skip: ["end"] });
+  meter.listen(bot._client, { bot: account.id });
+  bot.on("physicsTick", () => meter.claim(meter.PARTS.walking));
   // What the server offers for download (the storage plugin's item icons) comes the same way, never from this computer's own address.
   const open = route && via.open(route);   // null: a free proxy, which carries the game and nothing else
   bot.torikFetch = !route ? globalThis.fetch : open && routeFetch.through(open);
@@ -201,6 +209,9 @@ function connectNow() {
   try { require("./unstick").install(bot, { log: slog, goals }); } catch (e) { slog("warn", `Stuck check not installed: ${e.message}`); }
   // Flying, where the server allows it and Settings says so (flight/). After everything else that wraps the pathfinder.
   try { require("./flight").install(bot, { log: slog, tell: notice, ready: () => bot === session && spawned && authenticated }); } catch (e) { slog("warn", `Flying not set up: ${e.message}`); }
+  // While the server has the bot in an empty waiting world, its jobs wait (waiting-world.js). After everything that wraps the pathfinder.
+  let place = { whenHere: fn => fn() };
+  try { place = require("./waiting-world").install(bot, { id: account.id, names: [account.name, account.username], log: slog }); } catch (e) { slog("warn", `The check for waiting worlds wasn't installed: ${e.message}`); }
   // An idle bot looks at its feet while an enderman is around (enderman-eyes.js).
   require("./enderman-eyes").install(bot, account.id);
   require("./movement-test").install(bot);
@@ -208,6 +219,12 @@ function connectNow() {
   // for BOTH the world spawn and the server's login confirmation, whichever comes last.
   // Both flags belong to this connection only; a reconnect starts from scratch.
   let spawned = false, authenticated = false, loggedIn = false, stuckTimer = null, nextDelay = 15000;
+  // rc.158: the server's words, and the first error, of this connection, and why it ended (end-reason.js).
+  let kick = null, firstError = null, errorAt = 0, asked = null, askedAt = 0;
+  const whyEnded = more => {
+    let latest = null; try { latest = mineflayer.latestSupportedVersion; } catch {}
+    return endReason.describe({ kick, error: firstError, auth: account.auth || "microsoft", username: account.username, route: !!route, asked: Date.now() - askedAt < 300000 ? asked : null, hasPassword: !!account.loginPassword, loggedIn, spawned, latest, ...more });
+  };
   // rc.69: a connection that never logs in and never ends (Microsoft auth failed before any
   // socket opened: "Failed to obtain profile data", 2026-12-19, one bot sat on "connecting" for
   // 20 min) gets dropped and a new one started.
@@ -223,7 +240,9 @@ function connectNow() {
     force.unref?.();
   }, 120000);
   connectWatch.unref?.();
-  const goOnline = () => {
+  // rc.157: and for the blocks around the bot, in a real world.
+  const goOnline = () => place.whenHere(online);
+  const online = () => {
     if (bot !== session || !spawned || !authenticated || state.status === "navigation_error") return;
     state.status = "online"; state.error = null; emitState();
   };
@@ -315,6 +334,7 @@ function connectNow() {
   // avoid rendering the same chat line twice with a UUID instead of a username.
   bot.on("messagestr", (message, position) => {
     const pos = position == null ? "system" : String(position);
+    if (pos !== "chat") { const wants = endReason.asked(message); if (wants && asked !== "register") { asked = wants; askedAt = Date.now(); } }
     if (pos !== "chat") recordChat(message, "server", null, pos);
   });
   const stateTimer = setInterval(emitState, 1000);
@@ -325,7 +345,7 @@ function connectNow() {
     // still holds the old session; that isn't the VPN's fault, and retrying every 5 s through
     // VPN after VPN (13 kicks in a minute, 2026-12-23) only marks good VPNs as failed.
     if (bot === session && /already connected/i.test(plainReason(reason) || "")) ghostKick = true;
-    if(bot!==session)return; state.error = plainReason(reason) || String(reason); slog("warn", "Bot kicked", { reason: state.error });   // rc.72: was "[object Object]" for chat-component reasons
+    if(bot!==session)return; state.error = kick = plainReason(reason); slog("warn", `Bot kicked: ${kick}`);   // rc.72: was "[object Object]" for chat-component reasons
     // "Too many accounts on this IP" (registering or logging in): show it and stop.
     if (autoLogin.ACCOUNT_LIMIT.test(plainReason(reason))) { refuseAccount(session, plainReason(reason)); return; }
     // Through a proxy: a server that bans the bot or doesn't take proxies has said no. Stop there, don't try the next one.
@@ -337,7 +357,8 @@ function connectNow() {
     if (require("./speed").mode() === "fast" && require("./speed").kicked(account.id, plainReason(reason))) notice("Kicked for what looks like an anticheat check; Fast speed slowed this bot down and stays careful for 30 minutes.", "alert");
     emitState();
   });
-  bot.on("error", err => { if(bot!==session)return; state.error = err.message; slog("error", "Minecraft bot error", { error: err.message }); emitState(); });
+  // The first error of a connection is the cause; what comes after it only follows from it.
+  bot.on("error", err => { if(bot!==session)return; const earlier = firstError; if (!earlier) { firstError = String(err?.message || err); errorAt = Date.now(); } if (!kick) state.error = whyEnded(); slog(earlier ? "warn" : "error", "Minecraft bot error", { error: err.message }); emitState(); });
   bot.once("end", reason => {
     clearInterval(stateTimer); clearTimeout(stuckTimer);
     // A newer connection already owns the VPN slot: leave it alone.
@@ -345,12 +366,14 @@ function connectNow() {
     if (bot !== session) return;
     const was = state.status;
     state.status = "offline";
-    if (reason) state.error = String(reason);
+    // rc.158: what the server or an error said before the end stays on the card, with what to do about it.
+    if (spawned && firstError && Date.now() - errorAt > 60000) { if (state.error === whyEnded()) state.error = null; firstError = null; }   // long ago: not the cause
+    state.error = whyEnded({ said: state.error, reason });
     // Never reached the world through this VPN (couldn't connect, kicked during login):
     // on "any available VPN", try another one soon.
     if (ghostKick && !spawned) { nextDelay = 30000; slog("warn", "The server still has this bot's last session; trying again in 30 s"); }
     else if (auto && route && !spawned && !relog && !again && nextDelay !== 3000 && was !== "awaiting_sign_in") { via.markFailed(account.id, route.name); nextDelay = 5000; slog("warn", `${via.KIND} ${route.name} did not get this bot into the server; trying another ${via.KIND}`); }
-    slog("warn", "Minecraft connection ended", { reason: state.error, willReconnect: enabled });
+    slog("warn", `Minecraft connection ended: ${state.error}`, { reason: String(reason || ""), willReconnect: enabled });
     bot = null; emitState();
     if (enabled) {
       clearTimeout(reconnectTimer);
@@ -364,7 +387,8 @@ function plainReason(reason) {
   let r = reason;
   try { if (typeof r === "string" && r.trim().startsWith("{")) r = JSON.parse(r); } catch {}
   const flat = v => v == null ? "" : typeof v === "string" ? v : Array.isArray(v) ? v.map(flat).join("") : typeof v === "object" ? (flat(v.text) + flat(v.translate) + flat(v.extra) + flat(v.with) + (v.value != null ? flat(v.value) : "")) : String(v);
-  return flat(r).replace(/§./g, "").trim() || String(reason);
+  const text = flat(r).replace(/§./g, "").trim();
+  return text || (typeof reason === "string" ? reason : JSON.stringify(reason)) || "no reason given";
 }
 // The server's account-per-IP limit (too many accounts registered or logged in from
 // this IP). Stop for good: no reconnect and no other VPN. The Log in switch turns off

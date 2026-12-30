@@ -10,6 +10,7 @@ const store = require("./src/store");
 const crops = require("./src/crops");
 const { createRunner } = require("./src/runner");
 const clock = require("./src/clock");
+const baseFarms = require("./src/base-farms");
 let stopAll = () => {}, unhook = () => {};
 
 module.exports = {
@@ -19,7 +20,7 @@ module.exports = {
   init(ctx) {
     const s = store.create(ctx.db);
     const live = new Map(), runners = new Map();
-    stopAll = () => { for (const r of runners.values()) r.stop(); runners.clear(); };
+    let endShifts = () => {}; stopAll = () => { endShifts(); for (const r of runners.values()) r.stop(); runners.clear(); };
     const info = id => ctx.bots.list().find(b => b.id === id);
     const online = id => () => info(id)?.state?.status === "online" && !!live.get(id)?.entity;
     const fail = (status, msg) => Object.assign(new Error(msg), { status });
@@ -30,6 +31,15 @@ module.exports = {
       const fid = s.bots()[id], on = Object.entries(s.bots()).filter(([, f]) => f === fid).map(([b]) => Number(b)).sort((a, b) => a - b);
       return { index: Math.max(0, on.indexOf(id)), count: Math.max(1, on.length) };
     };
+
+    // The fields in the base of a crew on its own: the crew looks after them by itself (src/base-farms.js).
+    const has = (fn, id) => { try { return !!fn?.(id); } catch { return false; } };
+    const bases = baseFarms.create({ shared: () => shared, live: id => online(id)() ? live.get(id) : null, on: () => s.bases(), nameOf: id => info(id)?.name || `bot ${id}`, log: (l, t) => ctx.log(l, t),
+      finder: bot => { const F = require("./src/core-lib")("finder"); return Object.assign(o => F.findBlocks(bot, o), { get lastTruncated() { return F.findBlocks.lastTruncated; } }); },
+      busy: id => !!s.bots()[id] || ctx.bots.isStorageBot?.(id) || has(shared.controller?.busy, id) || ["isHiding", "isFleeing", "isEscaping", "isRegearing"].some(k => has(shared.combat?.[k], id)) || Object.entries(shared.jobs || {}).some(([n, j]) => !["farming", "building"].includes(n) && has(j?.has, id)),
+      runner: ({ id, bot, farm, memory, once }) => createRunner({ bot, id, farm, memory, once, online: online(id), goals: ctx.bot.goals, notify: (text, kind) => ctx.bots.notify(id, text, kind), log: (level, msg) => ctx.log(level, `[${info(id)?.name || id}] ${msg}`) }) });
+    endShifts = bases.stop;
+    ctx.schedule?.every?.(30000, () => { try { bases.check(); } catch (e) { ctx.log("warn", `Farming: the fields of a crew: ${e.message}`); } });
 
     const paused = new Set();
     function startRunner(id) {
@@ -52,7 +62,7 @@ module.exports = {
       bot.once("end", () => {
         if (live.get(b.id) !== bot) return;
         live.delete(b.id);
-        runners.get(b.id)?.stop(); runners.delete(b.id);
+        runners.get(b.id)?.stop(); runners.delete(b.id); bases.gone(b.id);
       });
       if (s.bots()[b.id]) startRunner(b.id);
     });
@@ -73,15 +83,15 @@ module.exports = {
     shared.jobs = shared.jobs || {};
     shared.jobs.farming = {
       label: "Farming", kind: "ongoing",
-      has: id => !!s.bots()[id],
-      pause: async id => { paused.add(id); const r = runners.get(id); if (r) { r.stop(); runners.delete(id); await new Promise(res => setTimeout(res, 1000)); } },
-      resume: id => { paused.delete(id); if (s.bots()[id]) startRunner(id); },   // it walks or teleports back to the farm itself
+      has: id => !!s.bots()[id] || bases.has(id),
+      pause: async id => { if (bases.has(id)) return bases.pause(id); paused.add(id); const r = runners.get(id); if (r) { r.stop(); runners.delete(id); await new Promise(res => setTimeout(res, 1000)); } },
+      resume: id => { if (bases.has(id)) return bases.resume(id); paused.delete(id); if (s.bots()[id]) startRunner(id); },   // it walks or teleports back to the farm itself
       requestTrip: id => { const r = runners.get(id); if (!r) return false; r.requestTrip(); return true; },
       dumpTrip: (id, reason) => { const r = runners.get(id); return r ? r.requestTrip(reason) : null; },
       // Plain Drop inventory trips leave seeds with a farmer, so it can replant.
       keep: (item, id) => { const f = s.farm(s.bots()[id]); return !!f && Object.entries(f.crops).some(([n, c]) => c.on && crops.CROPS[n].seed === item.name && crops.CROPS[n].item !== item.name); }
     };
-    shared.farming = { isFarming: id => !!s.bots()[id], crops: () => crops.CROPS };
+    shared.farming = { bases: () => bases.view(), grows: build => bases.grows(build), isFarming: id => !!s.bots()[id] || bases.has(id), crops: () => crops.CROPS };
 
     ctx.bots.addRole?.(b => s.bots()[b.id] ? "farming" : null);
     ctx.bots.addStorageBotVeto?.((from, to) => s.bots()[to] ? "That bot is farming. Stop farming on it first (Farming page)." : null);
@@ -129,7 +139,7 @@ module.exports = {
     }
     const view = () => ({
       crops: Object.fromEntries(Object.entries(crops.CROPS).map(([n, c]) => [n, { label: c.label, item: c.item, seed: c.seed || null, kind: c.kind }])),
-      defaults: store.FARM_DEFAULTS,
+      defaults: store.FARM_DEFAULTS, bases: { on: s.bases(), fields: bases.view().map(f => ({ ...f, by: f.by == null ? null : info(f.by)?.name || `bot ${f.by}` })) },
       plugins: { inventoryDrop: !!shared.homeDump?.run, dropWithCrops: !!shared.homeDump?.supportsDump, storage: !!shared.storage?.totals },
       farms: s.farms().map(f => ({ ...f, missing: store.missing(f), stock: stockView(f), bots: Object.entries(s.bots()).filter(([, x]) => x === f.id).map(([b]) => Number(b)) })),
       bots: ctx.bots.list().map(b => {
@@ -144,7 +154,8 @@ module.exports = {
 
     ctx.http.get("/farming", (req, res) => res.json(view()));
     // 1.1.3: every bot's game clock (from the server's packets), mineflayer's count beside it.
-    ctx.http.get("/farming/clock", (req, res) => res.json([...live.keys()].map(id => ({ id, name: info(id)?.name || null, dimension: live.get(id)?.game?.dimension || null, ...clock.read(id) }))));
+    ctx.http.get("/farming/clock", (req, res) => res.json([...live.keys()].filter(id => info(id)).map(id => ({ id, name: info(id)?.name || null, dimension: live.get(id)?.game?.dimension || null, ...clock.read(id) }))));
+    ctx.http.put("/farming/bases", handle(req => { s.setBases(!!req.body?.on); if (!s.bases()) bases.stop(); }));
     ctx.http.post("/farming/farms", handle(req => s.addFarm(req.body || {})));
     ctx.http.put("/farming/farms/:fid", handle(req => { if (!s.farm(req.params.fid)) throw fail(404, "No such farm"); s.setFarm(req.params.fid, req.body || {}); }));
     ctx.http.delete("/farming/farms/:fid", handle(req => s.removeFarm(req.params.fid)));

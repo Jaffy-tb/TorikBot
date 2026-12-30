@@ -11,11 +11,12 @@ const { Vec3 } = require("vec3");
 const permit = require("./permit");
 const { createPilot } = require("./pilot");
 const { plan, heuristic, isEnd, place, stats } = require("./plan");
-const speed = require("../speed");
+const speed = require("../speed"), bus = require("../../threads/bus");
 const { heldByOther } = require("../../shared/walk-limit");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const FAR = 16;                  // walks shorter than this stay walks
-const HOME_FAR = 100;            // the test stays this far from a bot's home
+const HOME_FAR = 100;            // no closer than this to a bot's home: there it walks, and nothing is tried
+const AFTER_MS = 5000, LOSSES = 2, LOSS_MS = 60 * 60000;   // health lost this long after a flight counts for it
 const PULLS = 3, PULL_MS = 10 * 60000, REST_MS = 2 * 60000, SERVER_REST_MS = 60 * 60000;
 const NOT_FOR_FLYING = /restart|clos(ed|ing)|shut|stopp|timed? ?out|reboot|maintenance|full|already|another location/i;
 const err = (name, message) => Object.assign(new Error(message), { name });
@@ -23,7 +24,21 @@ const changed = () => err("GoalChanged", "The goal was changed before it could b
 const stopped = () => err("PathStopped", "Path was stopped before it could be completed! Thus, the desired goal was not reached.");
 const bots = new Map();          // bot -> its flight, for the bots online now
 let testing = null;              // one bot tries it for all of them
-let recentPulls = [], restUntil = 0;
+let recentPulls = [], restUntil = 0, losses = [];
+// Not allowed any more (a kick, pull-backs, switched off, time's up): whoever is in the air comes down now.
+function groundAll() { for (const f of [...bots.values()]) { try { f.ground(); } catch {} } }
+permit.events.on("change", groundAll);
+// With bots in several threads (threads/hub.js) these count for all of them together; what is saved
+// (the choice, what a server allows, a day of rest) reaches the others through the settings.
+let elsewhereUntil = 0;   // a bot of another thread is trying it
+const count = {
+  pull: at => { recentPulls = recentPulls.filter(t => at - t < PULL_MS); recentPulls.push(at); }, pulls: () => { recentPulls = []; },
+  loss: ({ bot, at }) => { losses = losses.filter(l => at - l.at < LOSS_MS); const l = losses.find(l => l.bot === bot && at - l.at < 10000); if (l) l.at = at; else losses.push({ bot, at }); }, losses: () => { losses = []; },
+  rest: until => { restUntil = until; groundAll(); }, testing: until => { elsewhereUntil = until; }
+};
+const share = (what, v) => { if (what !== "testing") count[what](v); bus.tell("flight", { what, v }); };
+bus.on("flight", m => count[m.what]?.(m.v));
+const trying = () => !!testing || Date.now() < elsewhereUntil;
 
 function install(bot, { log = () => {}, tell = () => {}, goals = null, ready } = {}) {
   if (!bot || bots.has(bot)) return null;
@@ -38,7 +53,7 @@ function setup(bot, { log, tell, ready }) {
   pf.__torikFlight = true;
   const real = { goto: pf.goto, setGoal: pf.setGoal, stop: pf.stop, isMoving: pf.isMoving };
   const combat = () => globalThis.TorikBotShared?.combat || null;
-  let trip = null, waiting = null, restBot = 0, lastFlight = 0, hovering = null, lastHealth = 20;
+  let trip = null, waiting = null, restBot = 0, lastFlight = 0, lastTrip = 0, hovering = null, lastHealth = 20;
   const pilot = createPilot(bot, { permit, log, tell, combat, ready, homeCommand: () => require("../../shared/home").homeCommand(), walker: { halt() { endTrip(changed()); try { real.setGoal.call(pf, null); } catch {} try { bot.clearControlStates(); } catch {} } } });
   const here = () => bot.entity.position;
   const stats_ = { flights: 0, blocks: 0 };
@@ -47,31 +62,62 @@ function setup(bot, { log, tell, ready }) {
   pilot.onPull = how => {
     const now = Date.now(); restBot = now + REST_MS;
     if (testing?.bot === bot) return;
-    recentPulls = recentPulls.filter(t => now - t < PULL_MS); recentPulls.push(now);
+    share("pull", now);
     if (recentPulls.length < PULLS) return;
-    recentPulls = [];
+    share("pulls");
     if (how === "plain") { permit.plainNo("pulled back while flying"); log("warn", "Flying: the server keeps pulling bots back; bots walk again on this server"); }
-    else { restUntil = now + SERVER_REST_MS; log("warn", "Flying: the server keeps pulling bots back; bots walk for the next hour"); }
+    else { share("rest", now + SERVER_REST_MS); log("warn", "Flying: the server keeps pulling bots back; bots walk for the next hour"); }
   };
   bot.on("kicked", reason => {
     const text = typeof reason === "string" ? reason : JSON.stringify(reason) || "";
     if (!pilot.flying && Date.now() - lastFlight > 3000) return;
     if (NOT_FOR_FLYING.test(text) && !/fl(y|ight)|float|hover/i.test(text)) return;
-    if (pilot.how === "ability") { restUntil = Date.now() + 24 * SERVER_REST_MS; return; }
+    if (pilot.how === "ability") { share("rest", Date.now() + 24 * SERVER_REST_MS); return; }
     permit.plainNo("kicked while flying", true);
     log("warn", "Flying: the server kicked a bot that flew; bots walk on this server from now on");
   });
-  bot.on("physicsTick", () => { if (pilot.flying) lastFlight = Date.now(); });
+  bot.on("physicsTick", () => { if (!pilot.flying) return; lastFlight = Date.now(); if (!pilot.saving) lastTrip = lastFlight; });
+
+  // ---- hurt on the way ----
+  // Health lost while getting around by flying, or just after, that no mob or player took: twice within an
+  // hour, whichever bots, and flying around ends for a day. A death ends it at once.
+  let struckAt = 0;
+  bot._client.on("damage_event", p => { if (p.entityId === bot.entity?.id && (p.sourceCauseId || p.sourceDirectId)) struckAt = Date.now(); });
+  bot._client.on("update_health", p => {
+    const was = lastHealth, now = Date.now(); lastHealth = p.health;
+    if (!(p.health < was) || now - lastTrip > AFTER_MS || testing?.bot === bot || permit.resting()) return;
+    if (p.health <= 0) { share("losses"); permit.rest("a bot died while flying around or right after"); log("warn", "Flying: a bot died on the way; no bot flies around for a day"); return; }
+    if (now - struckAt < 1000 || combat()?.isFighting?.(bot.torikId ?? bot.username) || p.food === 0) return;
+    const me = String(bot.torikId ?? bot.username), had = losses.filter(l => now - l.at < LOSS_MS), same = had.some(l => l.bot === me && now - l.at < 10000);
+    share("loss", { bot: me, at: now }); if (same) return;   // still the same one
+    restBot = now + REST_MS;
+    if (losses.length < LOSSES) return log("warn", `Flying: lost health on the way (${was} to ${p.health}), and nobody hit it; it walks for two minutes`);
+    share("losses"); permit.rest("bots lost health while flying around"); log("warn", "Flying: bots lost health on the way again; no bot flies around for a day");
+  });
 
   // ---- getting around ----
-  const wants = () => speed.mode() === "fast" && !bot.torikHold && Date.now() > Math.max(restBot, restUntil) && !speed.status(bot.torikId ?? bot.username).careful;
+  const wants = () => speed.mode() === "fast" && !bot.torikHold && Date.now() > Math.max(restBot, restUntil) && !speed.status(bot.torikId ?? bot.username).careful && !combat()?.isSteering?.(bot.torikId ?? bot.username);
+  // Told to come down: the trip ends at the nearest good place, and the walk goes on from there.
+  const allowed = () => !!pilot.may() && Date.now() > restUntil;
+  function ground() { if (!pilot.flying || pilot.saving || pilot.landingNow() || testing?.bot === bot || allowed()) return; if (hovering) hovering.release(); else pilot.hover(); }
   function worth(goal, min = FAR) {
-    if (!goal || !wants() || !pilot.may() || !bot.entity) return false;
+    if (!goal || !wants() || !pilot.may() || !bot.entity || !far()) return false;
     const d = heuristic(goal, place(...cells(here())));
     return d >= min && d !== Infinity;
   }
   const noWalkOff = [];   // places that turned out to have no way off on foot
   const cells = p => [Math.floor(p.x), Math.floor(p.y + 1e-3), Math.floor(p.z)];
+  const home = () => { try { return require("../../shared/home").homeOf(bot); } catch { return null; } };
+  const far = () => { const h = home(); return !h || Math.hypot(h.x - here().x, h.z - here().z) >= HOME_FAR; };
+  // Does this route come near its home? Seen from above.
+  function nearHome(points) {
+    const h = home(); if (!h) return false;
+    let a = here();
+    return points.some(b => {
+      const dx = b.x - a.x, dz = b.z - a.z, l = dx * dx + dz * dz, s = l ? Math.min(1, Math.max(0, ((h.x - a.x) * dx + (h.z - a.z) * dz) / l)) : 0;
+      const d = Math.hypot(a.x + s * dx - h.x, a.z + s * dz - h.z); a = b; return d < HOME_FAR;
+    });
+  }
   function endTrip(e) { if (!trip) return; const t = trip; trip = null; t.error = e; pilot.hover(); if (pilot.flying) pilot.land().catch(() => {}); }
   const check = t => { if (t.error) throw t.error; if (pilot.over || !bot.entity) throw stopped(); };
   // From a place in the air's reach, can the bot walk away again? Only a search that has seen everything
@@ -106,6 +152,8 @@ function setup(bot, { log, tell, ready }) {
       check(t);
       const r = await ask(goal, { from: here() }); check(t);
       const near = r.end === "goal";
+      if (flew && !allowed()) break;
+      if (nearHome(r.points)) { if (!flew) return false; await pilot.land(); return true; }   // the last part, at home, on foot
       if (!near && !(r.end === "closer" && r.edge && r.from - r.h >= min)) break;
       if (!flew) { if (!wants() || !bot.entity.onGround && !pilot.flying || !await pilot.takeoff(way)) return false; check(t); flew = true; stats_.flights++; }
       const end = r.points[r.points.length - 1], ok = near ? walksOff(end, start) : null, from = here().clone();
@@ -122,7 +170,7 @@ function setup(bot, { log, tell, ready }) {
     // No place there that it can walk away from. Back to where it came from if that's near, else down
     // at the nearest good place, and on foot from there.
     check(t);
-    if (here().distanceTo(start) < 96) { const r = await ask(spot(begin), { over: true }); check(t); if (r.end === "goal" && await pilot.go(r.points) === "arrived") { await pilot.touchdown(); return false; } }
+    if (allowed() && here().distanceTo(start) < 96) { const r = await ask(spot(begin), { over: true }); check(t); if (r.end === "goal" && await pilot.go(r.points) === "arrived") { await pilot.touchdown(); return false; } }
     check(t); await pilot.land(); return true;
   }
   async function down() { hovering?.release(); if (pilot.landingNow()) await pilot.landingNow(); while (pilot.saving && !pilot.over) await sleep(50); }
@@ -203,8 +251,7 @@ function setup(bot, { log, tell, ready }) {
   // Only with the choice "try": low over solid ground, first two seconds, then six (the game's own rule
   // ends a flight after four), a few blocks to the side, and down from six blocks. The first pull-back or
   // kick ends it, and then nobody tries again for a week or a month.
-  const testDue = () => !testing && permit.includes(bot.torikId) && permit.choice() === "try" && permit.plain() === "unknown" && !pilot.mayfly() && Date.now() > Math.max(restBot, restUntil);
-  function far() { try { const h = require("../../shared/home").homeOf(bot); return !h || Math.hypot(h.x - here().x, h.z - here().z) >= HOME_FAR; } catch { return true; } }
+  const testDue = () => !trying() && permit.trips(bot.torikId) && permit.choice() === "try" && permit.plain() === "unknown" && !pilot.mayfly() && Date.now() > Math.max(restBot, restUntil);
   function clearSpot() {
     if (!bot.entity?.onGround) return null;
     const [x, y, z] = cells(here()), a = pilot.air; a.fresh();
@@ -213,13 +260,13 @@ function setup(bot, { log, tell, ready }) {
   }
   async function test({ anywhere = false } = {}) {
     const say = (result, why) => ({ result, why });
-    if (testing) return say("busy", "another bot is trying it right now");
+    if (trying()) return say("busy", "another bot is trying it right now");
     if (!pilot.arrived) return say("later", "the bot is still logging in");
     if (bot.torikHold || bot.currentWindow || bot.targetDigBlock || busyInAir() || bot.vehicle) return say("later", "the bot is busy");
     if (!anywhere && !far()) return say("later", "the bot is near its home");
     for (let i = 0; i < 30 && bot.entity && !bot.entity.onGround; i++) await sleep(100);
-    const base = testing ? null : clearSpot(); if (!base) return say("later", "it needs solid ground three blocks wide with ten blocks of open air above");
-    testing = { bot };
+    const base = trying() ? null : clearSpot(); if (!base) return say("later", "it needs solid ground three blocks wide with ten blocks of open air above");
+    testing = { bot }; share("testing", Date.now() + 60000);
     const pulls = pilot.pulls, health = bot.health, up = n => base.offset(0, n, 0);
     let ended = null; const kicked = r => { ended = typeof r === "string" ? r : JSON.stringify(r); }; bot.on("kicked", kicked);
     const bad = () => ended !== null ? "kicked" : pilot.pulls > pulls ? "pulled" : pilot.over || !bot.entity ? "gone" : bot.torikHold || bot.health < health - 3 ? "disturbed" : null;
@@ -245,16 +292,16 @@ function setup(bot, { log, tell, ready }) {
       if (why) { restBot = Date.now() + REST_MS; return say("later", "something got in between"); }
       if (bot.health < health) { permit.plainNo("landing hurts"); return say("no", "coming down hurt it"); }
       permit.plainYes("tried"); log("info", "Flying works on this server"); return say("yes", "flying works here");
-    } finally { bot.removeListener("kicked", kicked); testing = null; }
+    } finally { bot.removeListener("kicked", kicked); testing = null; share("testing", 0); }
   }
   // Has the server a /fly for its bots? One bot asks, once.
   async function askCommand() {
-    if (testing || !pilot.arrived || !permit.includes(bot.torikId) || permit.choice() === "off" || permit.command() !== "unknown" || pilot.mayfly() || bot.torikHold || !bot.entity) return;
-    testing = { bot };
-    try { const yes = await pilot.askFly("test", 5000); if (pilot.over) return; permit.commandIs(yes); log("info", yes ? "Flying: this server has /fly for bots" : "Flying: no /fly for bots on this server"); } finally { testing = null; }
+    if (trying() || !pilot.arrived || !permit.includes(bot.torikId) || permit.choice() === "off" || permit.command() !== "unknown" || pilot.mayfly() || bot.torikHold || !bot.entity) return;
+    testing = { bot }; share("testing", Date.now() + 15000);
+    try { const yes = await pilot.askFly("test", 5000); if (pilot.over) return; permit.commandIs(yes); log("info", yes ? "Flying: this server has /fly for bots" : "Flying: no /fly for bots on this server"); } finally { testing = null; share("testing", 0); }
   }
 
-  const self = { bot, pilot, leg, hover, test, askCommand, may: () => pilot.may(), can: () => wants() && !!pilot.may(), stats: stats_, busy: busyInAir };
+  const self = { bot, pilot, ground, leg, hover, test, askCommand, may: () => pilot.may(), can: () => wants() && !!pilot.may(), stats: stats_, busy: busyInAir };
   bot.torikFlight = self; bots.set(bot, self);
   bot.once("end", () => { bots.delete(bot); if (testing?.bot === bot && !trip) testing = null; if (trip) { const t = trip; trip = null; t.error = stopped(); } });
   return self;
@@ -265,7 +312,8 @@ let timer = null;
 function watchBots(online, every = 15000) {
   clearInterval(timer);
   timer = setInterval(() => {
-    if (permit.choice() === "off" || permit.command() !== "unknown" || testing) return;
+    if (permit.over() || permit.resting()) groundAll();
+    if (permit.choice() === "off" || permit.command() !== "unknown" || trying()) return;
     for (const f of bots.values()) if (permit.includes(f.bot.torikId) && !f.pilot.mayfly() && online(f.bot)) { f.askCommand().catch(() => {}); return; }
   }, every);
   timer.unref?.();
@@ -277,8 +325,8 @@ const api = {
 };
 function status(nameOf = () => null) {
   const k = permit.known();
-  return { choice: permit.choice(), only: permit.only(), plain: permit.plain(), command: permit.command(), why: k.plain?.why || null, at: k.plain?.at || null, until: k.plain?.until || null, speed: permit.speed("plain"),
+  return { choice: permit.choice(), only: permit.only(), saves: permit.saves(), ends: permit.until(), over: permit.over(), rest: permit.resting(), plain: permit.plain(), command: permit.command(), why: k.plain?.why || null, at: k.plain?.at || null, until: k.plain?.until || null, speed: permit.speed("plain"),
     resting: Date.now() < restUntil, testing: testing ? nameOf(testing.bot) : null,
     bots: [...bots.values()].map(f => ({ name: nameOf(f.bot), ability: f.pilot.mayfly(), flying: f.pilot.flying, flights: f.stats.flights, blocks: Math.round(f.stats.blocks), pulls: f.pilot.pulls, saved: f.pilot.saved })).filter(b => b.name) };
 }
-module.exports = { install, api, of, bots, status, permit, watchBots, planStats: stats, _reset() { testing = null; recentPulls = []; restUntil = 0; bots.clear(); } };
+module.exports = { install, api, of, bots, status, permit, watchBots, planStats: stats, _reset() { testing = null; recentPulls = []; restUntil = 0; losses = []; elsewhereUntil = 0; bots.clear(); } };

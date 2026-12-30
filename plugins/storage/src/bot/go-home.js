@@ -48,4 +48,35 @@ async function ensureHome(bot,report=()=>{}){
  say('back at the storage chests');
  return true;
 }
-module.exports={NEAR,nearest,nearBase,ensureHome,tripConfig};
+// 1.29.6: close to its chests and no way to them (on the roof of the storage room, in a closed hole).
+// Two different chests in a row with no way: the home command brings it back in, at most once in half
+// an hour, since it doesn't help when the chests themselves are walled in. No /rtp: it isn't lost.
+const NO_WAY_CHESTS=2,NO_WAY_AGAIN_MS=30*60000;
+const noWay=new WeakMap();
+const reached=bot=>{noWay.get(bot)?.chests.clear();};
+async function wayBackIn(bot,chestKey,now=Date.now()){
+ let s=noWay.get(bot);if(!s)noWay.set(bot,s={chests:new Set(),last:-Infinity});
+ s.chests.add(chestKey);
+ const cfg=tripConfig(),ctx=bridge.get(),id=ctx.bot?.id?.();
+ if(s.chests.size<NO_WAY_CHESTS||now-s.last<NO_WAY_AGAIN_MS||cfg.tripMethod==='walk'||!cfg.homeCommand||!ctx.lib?.teleport?.homeStill)return false;
+ s.last=now;s.chests.clear();
+ const say=(text,kind='info')=>{try{if(id!=null)ctx.bots?.notify?.(id,`Storage: ${text}`,kind);}catch{}};
+ log('warn',`The storage bot finds no way to its chests from where it stands; trying ${cfg.homeCommand}`);
+ const from=bot.entity.position.clone(),moved=()=>!!bot.entity&&bot.entity.position.distanceTo(from)>=8;
+ const interrupted=()=>{try{cancel.check();return false;}catch{return true;}};
+ await ctx.lib.teleport.homeStill(bot,{homeCommand:cfg.homeCommand,rtpCommand:null,waitMs:(Number(cfg.tripWaitSeconds)||10)*1000+15000,interrupted,say,arrived:moved});
+ cancel.check();if(!moved())return false;
+ for(let k=0;k<20&&!nearBase(bot);k++)await cancel.sleep(500);
+ return nearBase(bot);
+}
+// A base's own storage: its bot belongs into the storage room. From a roof, or from outside the way in,
+// it would only walk about above its chests. Base building knows the way and saves its home in there.
+async function intoRoom(bot,report=()=>{}){
+ const ctx=bridge.get(),go=globalThis.TorikBotShared?.building?.crew?.toRoom,id=ctx.bot?.id?.();
+ if(!ctx.own||typeof go!=='function'||id==null)return false;
+ const interrupted=()=>{try{cancel.check();return false;}catch{return true;}};
+ let there=false;
+ try{there=await go(id,{interrupted,say:stage=>report({stage})});}catch(e){log('warn','Could not get into the storage room',{error:e.message});}
+ cancel.check();return there;
+}
+module.exports={intoRoom,wayBackIn,reached,NO_WAY_AGAIN_MS,NEAR,nearest,nearBase,ensureHome,tripConfig};

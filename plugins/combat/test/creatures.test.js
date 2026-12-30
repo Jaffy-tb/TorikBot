@@ -58,3 +58,15 @@ test("height range", () => {
   assert.ok(may(mob("zombie"), y0)); assert.ok(!may(mob("zombie", {}, 65), y0)); assert.ok(!may(mob("zombie", {}, 63.2), y0));
   assert.ok(may(mob("zombie", {}, 65), { auraYRange: 1 })); assert.ok(may(mob("zombie", {}, 68))); w.close();
 });
+test("a level or health the server writes over a mob is no name tag", () => {
+  const { w, may, mob } = setup();
+  for (const t of ["Lv 6 zombie", "[Lv.12] Zombie", "Level 3 Zombie", "Zombie 18/20", "Zombie \u2764 20", "Zombie", "[7] Zombie"]) assert.ok(may(mob("zombie", { tag: t })), t);
+  for (const t of ["Bob", "Zombie Bob", "Elvis 2", "Night Watcher"]) assert.ok(!may(mob("zombie", { tag: t })), t);
+  for (const t of ["Rex", "Lv 6 Rex", "Rex 18/20"]) assert.ok(!may(mob("zombie", { tag: t }), { auraNeverNames: ["Rex"] }), t);
+  assert.ok(may(mob("zombie", { tag: "Lv 6 T-Rexy" }))); assert.ok(!may(mob("wolf", { tag: "Lv 6 wolf" })), "only hostile mobs"); w.close();
+});
+test("a sweep never reaches calm endermen, unless neutral mobs are fair game", () => {
+  const { w, bot, mob } = setup(), who = { own: () => false, trusted: () => false }, e = mob("enderman");
+  assert.ok(creatures.mustSpare(bot, e, { ...DEFAULTS, auraNeutral: false }, who)); assert.ok(!creatures.mustSpare(bot, e, DEFAULTS, who));
+  creatures.attacked(e); assert.ok(!creatures.mustSpare(bot, e, { ...DEFAULTS, auraNeutral: false }, who)); w.close();
+});

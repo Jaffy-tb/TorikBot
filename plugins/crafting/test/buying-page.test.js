@@ -3,8 +3,8 @@ const test = require("node:test"), assert = require("node:assert"), Database = r
 test("settings, orders for things only the shop has, and what the page shows", async () => {
   const db = new Database(":memory:"); db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE tasks (id INTEGER PRIMARY KEY, status TEXT)");
   const no = () => {}, no2 = async () => ({});
-  const sold = { leather: { sells: true, buyEach: 10, lot: 1, at: Date.now() }, nether_star: { sells: false } };
-  globalThis.TorikBotShared = { storage: { version: 3, deliver() {}, stock: () => 0, totals: () => 0, bringToChests: () => [] }, shop: { version: 1, price: n => sold[n] || null, look: no2, balance: no2, buy: no2, sell: no2, spentToday: () => 0 } };
+  const sold = { flint: { sells: true, buyEach: 1, lot: 1, at: Date.now() }, leather: { sells: true, buyEach: 10, lot: 1, at: Date.now() }, nether_star: { sells: false } };
+  globalThis.TorikBotShared = { storage: { version: 3, deliver() {}, stock: () => 0, totals: () => 0, bringToChests: () => [] }, shop: { version: 1, price: n => sold[n] || null, look: no2, balance: no2, buy: no2, sell: no2, spentToday: () => 0 }, trading: { items: () => ["flint"] } };
   const app = express(), router = express.Router(); app.use(express.json()); app.use(router);
   require("../index").init({ db, log: no, lib: {}, http: router, bot: { goals: {} }, schedule: { every: no }, status: { add: no }, commands: { register: no }, ui: { addPage: no }, tasks: { register: no, addGate: no }, events: { on: no }, bots: { list: () => [{ id: 1, name: "Crafter" }], get: () => null, notify: no, onConnect: no, storageBotId: () => 9 } });
   const srv = app.listen(0, "127.0.0.1"); await new Promise(r => srv.once("listening", r));
@@ -29,5 +29,12 @@ test("settings, orders for things only the shop has, and what the page shows", a
     assert.equal(globalThis.TorikBotShared.crafting.wants("leather", null), true);
     assert.equal(typeof globalThis.TorikBotShared.crafting.orderStatus, "function");
     assert.equal((await call("POST", "/buying/resume")).status, 200);
+    // Flint is sold to villagers: not bought by hand, nor for the trading bots, but for another plugin.
+    assert.deepEqual(v.buying.notFor, ["flint"]);
+    const flint = await call("POST", "/orders", { items: [{ name: "Flint", count: 3 }] }); assert.equal(flint.status, 400); assert.match(flint.error, /for trading with villagers/);
+    const cr = globalThis.TorikBotShared.crafting;
+    assert.throws(() => cr.request("flint", 5, { requester: "trading flint", purpose: "trade" }));
+    assert.deepEqual(JSON.parse(cr.request("flint", 5, { requester: "building" }).rule), { type: "buy" });
+    assert.equal(cr.purposeOf("flint"), "trade"); assert.equal(cr.purposeOf("book"), "book"); assert.equal(cr.wants("flint", null), false); assert.equal(cr.wants("flint", null, "building"), true);
   } finally { srv.close(); }
 });

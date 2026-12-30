@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>TorikBot</title>
   <link rel="stylesheet" href="/css/app.css?v=31">
-  <link rel="stylesheet" href="/css/theme.css?v=7">
+  <link rel="stylesheet" href="/css/theme.css?v=8">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -205,6 +205,12 @@
       </div>
       <p class="muted" data-plugin-off="storage">Automatic eating is part of the Storage plugin. Turn it on in Plugins.</p>
     </section>
+    <section class="panel" id="performance" hidden>
+      <div class="section-head"><div><p class="eyebrow">SYSTEM</p><h2>Performance</h2></div>
+        <label class="pf-range">Show <select id="pf-minutes"><option value="1">the last minute</option><option value="60">the last hour</option><option value="360">the last 6 hours</option><option value="1440">the last day</option></select></label></div>
+      <p class="muted">Which bots and plugins make this computer work hardest, and what held TorikBot up.</p>
+      <div id="pf-body" aria-live="off"><p class="muted">Loading…</p></div>
+    </section>
     <section class="panel" id="get-plugins" hidden>
       <div class="section-head"><div><p class="eyebrow">EXTENSIONS</p><h2>Get plugins</h2></div><div class="bot-actions"><button id="gp-restart" class="button" type="button" hidden>Restart to apply</button><button id="gp-update-all" class="button" type="button" hidden></button><button id="gp-all" class="action" type="button" hidden></button><button id="gp-check" class="action" type="button" hidden>Check again</button></div></div>
       <p id="gp-note" class="muted" aria-live="polite">Loading…</p>
@@ -242,5 +248,5 @@
   </main>
   <div id="toast" class="toast"></div>
   <dialog id="ask-dialog" aria-labelledby="ask-title"><h3 id="ask-title"></h3><p id="ask-text"></p><div class="ask-buttons" id="ask-buttons"></div></dialog>
-  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/flight.js?v=1"></script><script src="/js/settings-vpn.js?v=5"></script><script src="/js/proxies.js?v=1"></script><script src="/js/storages.js?v=1"></script><script src="/js/app.js?v=43"></script><script src="/js/reports.js?v=2"></script><script src="/js/storage-requests.js?v=2"></script><script src="/js/update-note.js?v=1"></script><script src="/js/get-plugins.js?v=1"></script>
+  <script src="/js/copy.js?v=1"></script><script src="/socket.io/socket.io.js"></script><script src="/api/plugins.js"></script><script src="/js/flight.js?v=3"></script><script src="/js/cores.js?v=2"></script><script src="/js/settings-vpn.js?v=6"></script><script src="/js/proxies.js?v=1"></script><script src="/js/storages.js?v=1"></script><script src="/js/app.js?v=44"></script><script src="/js/reports.js?v=4"></script><script src="/js/storage-requests.js?v=2"></script><script src="/js/update-note.js?v=1"></script><script src="/js/get-plugins.js?v=1"></script><script src="/js/performance.js?v=1"></script>
 </body></html>

@@ -62,5 +62,7 @@ return db;
 const db = open(settings.dbPath);
 Object.defineProperty(db, "openAnother", { value: open, configurable: true });
 // rc.90: one setting per core speed-up to switch it off without a restart (utils/core-switches.js).
-{ const switches = require("../utils/core-switches"); switches.start({ read: switches.readerFor(db) }); }
+// The export comes first: a switch that is off at the start is logged at once, and the logger asks for
+// this module. It got an empty one before, and then no log line was saved until the next restart.
 module.exports = db;
+{ const switches = require("../utils/core-switches"); switches.start({ read: switches.readerFor(db) }); }

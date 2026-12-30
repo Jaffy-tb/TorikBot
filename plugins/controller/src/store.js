@@ -33,6 +33,9 @@ function create(db) {
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
 
+  // What it's for, when the asker said so (1.2.0), e.g. "trade": then nothing is bought for it.
+  try { db.exec("ALTER TABLE controller_requests ADD COLUMN purpose TEXT"); } catch {}
+
   const get = key => { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value || "null"); } catch { return null; } };
   const put = (key, v) => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, JSON.stringify(v));
 
@@ -62,14 +65,15 @@ function create(db) {
   const request = id => parse(db.prepare("SELECT * FROM controller_requests WHERE id=?").get(id));
   const requests = (limit = 200) => db.prepare("SELECT * FROM controller_requests ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, id DESC LIMIT ?").all(limit).map(parse);
   const open = () => db.prepare("SELECT * FROM controller_requests WHERE status IN ('queued','running') ORDER BY id").all().map(parse);
-  const openFor = (kind, item) => parse(db.prepare("SELECT * FROM controller_requests WHERE kind=? AND item=? AND status IN ('queued','running') ORDER BY id LIMIT 1").get(kind, item));
+  // purpose given: only one that is for trading too, or one that isn't either.
+  const openFor = (kind, item, purpose) => db.prepare("SELECT * FROM controller_requests WHERE kind=? AND item=? AND status IN ('queued','running') ORDER BY id").all(kind, item).map(parse).find(r => purpose === undefined || (r.purpose === "trade") === (purpose === "trade")) || null;
   // Requests for this item and ref that finished in the last `ms` (their items may still be on
   // the way into storage: the dumpchest, then the storage bot's sort).
   const recentDone = (kind, item, ref, sinceIso) => db.prepare("SELECT * FROM controller_requests WHERE kind=? AND item=? AND status='done' AND updated_at>=? ORDER BY id DESC").all(kind, item, sinceIso).map(parse).filter(r => !ref || r.refs.includes(ref));
   const lastFailed = (kind, item) => parse(db.prepare("SELECT * FROM controller_requests WHERE kind=? AND item=? AND status='failed' ORDER BY id DESC LIMIT 1").get(kind, item));
-  function add({ kind, item, count, origin, ref, chain }) {
-    const r = db.prepare("INSERT INTO controller_requests(kind,item,count,origin,refs,chain,message) VALUES(?,?,?,?,?,?,?)")
-      .run(kind, item, count, origin || null, JSON.stringify(ref ? [ref] : []), JSON.stringify(chain || []), "Waiting for a bot");
+  function add({ kind, item, count, origin, ref, chain, purpose }) {
+    const r = db.prepare("INSERT INTO controller_requests(kind,item,count,origin,refs,chain,message,purpose) VALUES(?,?,?,?,?,?,?,?)")
+      .run(kind, item, count, origin || null, JSON.stringify(ref ? [ref] : []), JSON.stringify(chain || []), "Waiting for a bot", purpose || null);
     return request(r.lastInsertRowid);
   }
   function update(id, fields) {

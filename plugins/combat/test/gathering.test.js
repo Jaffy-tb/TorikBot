@@ -16,6 +16,11 @@ test("a bot that gathers starts protected, any other one doesn't", async () => {
   assert.strictEqual(w.logged(/This bot gathers.*NoFall, Kill Aura/).length, 1);
   w.on.delete(7); await wait(1000); assert.strictEqual((await w.overview(7)).config.noFall, false); assert.strictEqual(w.read("combat_bots"), null); w.close();
 });
+test("so does a bot that builds, but not one whose options were saved with everything off", async () => {
+  const w = createWorld({ settings: { combat_bots: { 8: { ...DEFAULTS, fleeLow: false } } }, jobs: { building: { has: () => true } } }), before = w.read("combat_bots"); w.connect({ at: FAR }); w.connect({ id: 8, at: FAR });
+  const a = await w.overview(7), b = await w.overview(8); for (const k of Object.keys(GATHERING)) assert.strictEqual(a.config[k], GATHERING[k], k);
+  assert.strictEqual(b.config.killAura, false); assert.strictEqual(b.config.rescue, true); assert.strictEqual(b.config.rescueFight, true); assert.deepStrictEqual(w.read("combat_bots"), before); w.close();
+});
 test("a request for another plugin counts as gathering", async () => {
   const w = world({}, []); w.shared.gathering = { onRequest: id => id === 7 }; w.connect({ at: FAR }); assert.strictEqual((await w.overview(7)).config.noFall, true); w.close();
 });

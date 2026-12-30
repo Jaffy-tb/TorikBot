@@ -5,6 +5,7 @@ const { clean } = require("./text");
 const PROTECTED = new Set(["villager", "wandering_trader", "iron_golem", "snow_golem", "copper_golem", "allay", "happy_ghast"]);
 const THINGS = new Set(["armor_stand", "mannequin", "item_frame", "glow_item_frame", "painting", "item", "experience_orb"]);
 const NEUTRAL = new Set(["enderman", "zombified_piglin", "piglin", "wolf", "bee", "llama", "trader_llama", "polar_bear", "goat", "panda", "dolphin", "spider", "cave_spider"]);
+const PACKS = new Set(["enderman", "zombified_piglin", "piglin", "wolf", "bee"]);   // calm until hit, and then all of them
 const HOSTILE_ANYWAY = new Set(["slime", "magma_cube", "ghast", "phantom", "shulker", "hoglin", "zoglin", "ender_dragon"]);
 const ANIMAL_TYPES = new Set(["animal", "water_creature", "passive", "ambient"]);
 const MOUNTS = new Set(["horse", "donkey", "mule", "llama", "trader_llama", "camel", "camel_husk", "skeleton_horse", "zombie_horse"]);
@@ -47,6 +48,15 @@ function meta(bot, entity, key) {
 }
 const present = v => v !== undefined && v !== null && !(typeof v === "object" && "value" in v && v.value == null);
 
+// Some servers write a level or the health over every mob: "Lv 6 Zombie", "[12] Skeleton", "Zombie 18/20".
+// That isn't a name tag someone gave it. Neither is the mob's own name with nothing else.
+const LEVEL = /(^|[^a-z])(lv|lvl|level|stufe|nivel|niveau)[\s.:]*\d+/i, HEALTH = /[\u2764\u2665]|\d\s*\/\s*\d/;
+function madeByServer(tag, name) {
+  if (LEVEL.test(tag) || HEALTH.test(tag)) return true;
+  const words = tag.toLowerCase().replace(/[^\p{L}]+/gu, " ").trim(), own = String(name).replace(/_/g, " ");
+  return words === own;
+}
+
 const known = new WeakMap();   // entity -> facts
 const forget = entity => { if (entity) known.delete(entity); };
 function facts(bot, entity) {
@@ -56,11 +66,13 @@ function facts(bot, entity) {
   f = {
     kind: kindOf(entity),
     tag: entity.type === "player" ? "" : clean(get("custom_name")),
+    byServer: false,
     baby: get("baby") === true,
     owned: present(get("owneruuid")) || present(get("trusted_0")) || present(get("trusted_1"))
       || (PETS.has(name) && (flags & TAME_PET) !== 0) || (MOUNTS.has(name) && (flags & (TAME_MOUNT | SADDLED_MOUNT)) !== 0)
       || !!entity.equipment?.[SADDLE_SLOT]
   };
+  f.byServer = f.kind === "hostile" && !!f.tag && madeByServer(f.tag, name);
   known.set(entity, f);
   return f;
 }
@@ -73,12 +85,18 @@ const HIT_BACK_MS = 30000, attackers = new WeakMap();   // entity -> when
 const attacked = entity => { if (entity && kindOf(entity) === "neutral") attackers.set(entity, Date.now()); };
 const wantsIt = entity => Date.now() - (attackers.get(entity) ?? -Infinity) < HIT_BACK_MS;
 
+// On the list of names never to hit? Under a level or health text, the name on the list is a part of it.
+function onList(f, names) {
+  const t = f.tag.toLowerCase(), words = ` ${t.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  return names.some(n => { const own = n.toLowerCase().trim(); return own && (own === t || (f.byServer && words.includes(` ${own.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `))); });
+}
+
 // May Kill Aura hit it? who: { own(name), trusted(name) }, names in any case.
 function mayHit(bot, entity, options, who) {
   if (!entity || entity === bot.entity || !entity.position) return false;
   const f = facts(bot, entity), isPlayer = f.kind === "player";
-  if (!f.kind || f.kind === "protected" || options.auraIgnore.includes(entity.name)) return false;
-  if (!isPlayer && f.tag) { const t = f.tag.toLowerCase(); if (options.auraNeverNames.some(n => n.toLowerCase() === t)) return false; }
+  if (!f.kind || f.kind === "protected" || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return false;
+  if (!isPlayer && f.tag && onList(f, options.auraNeverNames)) return false;
   if (Number.isFinite(options.auraYRange) && !isPlayer && Math.abs(Math.floor(entity.position.y + 0.01) - Math.floor(bot.entity.position.y + 0.01)) > options.auraYRange) return false;
   const alive = () => { const h = health(bot, entity); return h === null || h > 0; };
   if (options.auraOnly?.length) return !isPlayer && options.auraOnly.includes(entity.name) && alive();
@@ -89,7 +107,7 @@ function mayHit(bot, entity, options, who) {
   }
   if (!options[{ hostile: "auraHostile", neutral: "auraNeutral", animal: "auraAnimals" }[f.kind]] && !(options.auraHitBack && f.kind === "neutral" && wantsIt(entity))) return false;
   if (f.kind !== "hostile" && f.owned) return false;
-  if (options.auraIgnoreNamed && f.tag) return false;
+  if (options.auraIgnoreNamed && f.tag && !f.byServer) return false;
   if (options.auraIgnoreBabies && f.baby && f.kind !== "hostile") return false;
   return alive();
 }
@@ -102,8 +120,9 @@ function mustSpare(bot, entity, options, who) {
   if (!f.kind) return false;
   if (f.kind === "player") return !mayHit(bot, entity, { ...options, auraOnly: null }, who);
   const h = health(bot, entity); if (h !== null && h <= 0) return false;
-  if (f.kind === "protected" || options.auraIgnore.includes(entity.name)) return true;
-  if (f.tag && (options.auraIgnoreNamed || options.auraNeverNames.some(n => n.toLowerCase() === f.tag.toLowerCase()))) return true;
+  if (f.kind === "protected" || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return true;
+  if (f.tag && ((options.auraIgnoreNamed && !f.byServer) || onList(f, options.auraNeverNames))) return true;
+  if (PACKS.has(entity.name) && !options.auraNeutral && !options.auraOnly?.length && !wantsIt(entity)) return true;
   return f.kind !== "hostile" && (f.owned || (options.auraIgnoreBabies && f.baby));
 }
-module.exports = { facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare };
+module.exports = { facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare, madeByServer };

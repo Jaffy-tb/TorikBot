@@ -68,9 +68,36 @@ test("when its last pickaxe breaks on the way, a request ends within seconds", T
   w.slots[36] = null; w.sendSlots(); const t = Date.now(), r = await asked;
   assert.match(r.message, /needs a wooden pickaxe/); assert.ok(Date.now() - t < 15000, `${Date.now() - t} ms`); await end();
 });
+test("a request that comes before the server has sent the bag waits for it", T, async () => {
+  const w = await createWorld({ items: [[36, "stone_pickaxe"]] }), p = loadPlugin({ jobs: { 1: { fortuneCombine: false, homeCommand: "", resources: ["dirt"] } } });
+  const bag = w.slots[36]; await nap(300); w.slots[36] = null; w.sendSlots(); await nap(200); p.join(w.bot);
+  const asked = p.shared.gathering.collect(1, { item: "cobblestone", count: 3, reason: "a test", where: "here", there: true, keep: true, hold: true, timeoutMs: 60000 });
+  await nap(800); w.slots[36] = bag; w.sendSlots();
+  const r = await asked; assert.equal(r.ok, true, r.message); await p.close(); w.close();
+});
 test("goes round ore its pickaxe is too weak for", T, async () => {
   const { w, end } = await begin({ spawn: new Vec3(8, 55, 8), items: [[36, "wooden_pickaxe"], BLOCKS], build: k => {
     k.fill([8, 55, 8], [8, 56, 8], "air"); k.fill([10, 54, 7], [10, 57, 9], "iron_ore"); k.set(13, 55, 8, "coal_ore");
   } }, { resources: ["coal"] });
   await until(() => w.log.broken.includes("coal_ore"), 60000, "the coal"); assert.ok(!w.log.broken.includes("iron_ore")); await end();
+});
+test("a mob hitting a stuck bot that waits for its teleport is still run from", { timeout: 200000 }, async () => {
+  // The first teleport works, the ones after it lead nowhere.
+  const spot = new Vec3(48.5, 65, 48.5); let used = 0;
+  const { w, p, end } = await begin({ size: 5, rtp: () => { used++; return new Vec3(48, 65, 48); } }, { resources: ["diamond"], branchY: 60, where: "rtp", rtpCommand: "/rtp", teleportWaitSeconds: 20 });
+  await until(() => used === 1 && w.bot.entity.position.distanceTo(spot) < 3, 20000, "the first teleport");
+  // Held on the spot until it calls itself stuck.
+  const hold = setInterval(() => { const q = w.bot.entity.position; if (q.distanceTo(spot) > 0.7) { q.update(spot); w.bot.entity.velocity.set(0, 0, 0); } }, 100);
+  await until(() => used > 1, 150000, "the teleport asked for while stuck"); clearInterval(hold);
+  await nap(500);
+  const mob = { id: 900, name: "zombie", type: "hostile", position: w.bot.entity.position.offset(1.2, 0, 0), velocity: new Vec3(0, 0, 0), width: 0.6, height: 1.9, metadata: [] };
+  w.bot.entities[900] = mob; w.bot.emit("entitySpawn", mob);
+  await nap(1000); w.health(14);
+  await until(() => w.bot.entity.position.distanceTo(mob.position) > 6, 9000, `getting away (${JSON.stringify(await p.job()).slice(0, 80)})`);
+  await end();
+});
+test("takes dry sand a little further away before sand under water", T, async () => {
+  const { w, end } = await begin({ build: k => { k.fill([10, 62, 5], [14, 64, 11], "water"); k.fill([10, 61, 5], [14, 61, 11], "sand"); k.fill([-8, 64, 5], [-6, 64, 11], "sand"); } }, { resources: ["sand"], explore: false });
+  await until(() => w.log.broken.filter(n => n === "sand").length >= 15, 60000, "the sand");
+  assert.equal(w.get(12, 61, 8), "sand"); assert.equal(w.get(-7, 64, 8), "air"); await end();
 });

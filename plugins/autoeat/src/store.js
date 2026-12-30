@@ -12,6 +12,8 @@ const DEFAULTS = Object.freeze({
   foodChests: [],         // extra chest positions to take food from ([{x,y,z}])
   tripWhenOut: true,      // out of food and hungry: go and get some, then back to the job
   restAtHome: true,       // a gathering bot doesn't eat by itself near home, unless it's at starveAt or eatHealthAt
+  cookRaw: true,          // raw meat, fish and potatoes: cook them, and eat them raw only when hurt or when nothing cooked can be had
+  cookStock: 256,         // less ready food than this in storage: the Smelting plugin cooks raw meat and fish from storage (0 = never)
   starveAt: 6,            // a busy job that can't pause: at or below this food, take food close by anyway
   homeCommand: "/home",
   rtpCommand: "/rtp",     // used when /home doesn't go through (warm-up cancelled), then /home again
@@ -70,6 +72,8 @@ function validate(input = {}, base = DEFAULTS) {
   if (has("foodChests")) c.foodChests = positions(input.foodChests);
   if (has("tripWhenOut")) c.tripWhenOut = !!input.tripWhenOut;
   if (has("restAtHome")) c.restAtHome = !!input.restAtHome;
+  if (has("cookRaw")) c.cookRaw = !!input.cookRaw;
+  int("cookStock", 0, 100000, "Cooked food to keep in storage");
   if (has("homeCommand")) c.homeCommand = command(input.homeCommand, "Home command");
   if (has("rtpCommand")) c.rtpCommand = command(input.rtpCommand, "Random teleport command", true);
   return c;
@@ -79,9 +83,11 @@ function create(db) {
   const get = key => { try { const r = db.prepare("SELECT value FROM settings WHERE key=?").get(key); return r ? JSON.parse(r.value) : null; } catch { return null; } };
   const put = (key, v) => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, JSON.stringify(v));
   let cache = null, botsCache = null;
+  db.onOtherWrite?.("autoeat_config", () => { cache = null; }); db.onOtherWrite?.("autoeat_bots", () => { botsCache = null; });   // written by another thread
   const config = () => cache || (cache = (() => { try { return validate(get("autoeat_config") || {}); } catch { return { ...DEFAULTS }; } })());
   const bots = () => botsCache || (botsCache = get("autoeat_bots") || {});
   return {
+    read: get, write: put,
     config,
     setConfig(input) { const next = validate(input, config()); put("autoeat_config", next); cache = next; return next; },
     enabled: id => !bots()[id]?.off,

@@ -96,6 +96,7 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
   let going = null;
   const taken = () => !!pf?.goal && pf.goal !== going || (heldByOther(bot) && pf?.goal !== going);
   const halt = (everything = false) => {
+    if (heldByOther(bot)) return;   // whoever holds it has stopped all of this already, and may be digging or swimming now
     if (!everything && taken()) return;
     try { pf?.setGoal(null); } catch {}
     try { bot.stopDigging?.(); } catch {}
@@ -194,6 +195,7 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
       const m = withOthersRules(), b = terrain.at(p) || { position: p };
       return m.exclusionAreasBreak.some(rule => !own.has(rule) && !(ask(() => rule(b), 100) < 100));
     },
+    mayPlace(p) { return !noEdits(p) && !this.guarded(p) && ask(() => withOthersRules().exclusionPlace(terrain.at(p) || { position: p }), 100) < 100; },
     mayEdit: p => !noEdits(p) && ask(() => withOthersRules().exclusionBreak(terrain.at(p)), 100) < 100,
     // Straight at a point with the movement keys, jumping or swimming up: for lava, water and
     // other places the pathfinder won't start from. Stops when arrived() or after ms.
@@ -205,10 +207,10 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
           if (heldByOther(bot)) throw new Interrupt("held", "Combat & safety has the bot");
           await bot.lookAt(new Vec3(p.x + 0.5, p.y + 1.2, p.z + 0.5), true);
           const flat = Math.hypot(p.x + 0.5 - bot.entity.position.x, p.z + 0.5 - bot.entity.position.z);
-          bot.setControlState("forward", flat > 0.25); bot.setControlState("jump", jump); bot.setControlState("sprint", sprint);
+          bot.setControlState("forward", flat > 0.25); bot.setControlState("jump", typeof jump === "function" ? jump() : jump); bot.setControlState("sprint", sprint);
           await run.pause(100);
         }
-      } finally { if (!pf?.goal) try { bot.clearControlStates(); } catch {} }
+      } finally { if (!pf?.goal && !heldByOther(bot)) try { bot.clearControlStates(); } catch {} }
       return arrived();
     },
     // Walk straight along [x, z] with the movement keys, only as far as the caller has said
@@ -218,7 +220,7 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
       const along = () => (bot.entity.position.x - from.x - 0.5) * x + (bot.entity.position.z - from.z - 0.5) * z;
       const aside = () => (bot.entity.position.x - from.x - 0.5) * z + (bot.entity.position.z - from.z - 0.5) * x;
       const yaw = Math.atan2(-x, -z);
-      const release = () => { bot.setControlState("forward", false); bot.setControlState("sneak", false); };
+      const release = () => { if (heldByOther(bot)) return; bot.setControlState("forward", false); bot.setControlState("sneak", false); };
       const tick = () => {
         if (run.interrupted() || heldByOther(bot) || pf?.goal) return stop();
         // Lava may have run in since the way ahead was checked.
@@ -253,7 +255,7 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
           bot.setControlState("sneak", true); bot.setControlState("forward", true);
           await run.pause(30);
         }
-      } finally { if (!pf?.goal) try { bot.clearControlStates(); } catch {} }
+      } finally { if (!pf?.goal && !heldByOther(bot)) try { bot.clearControlStates(); } catch {} }
       await run.pause(100);   // until it has come to rest
       return off() < 0.2;
     },

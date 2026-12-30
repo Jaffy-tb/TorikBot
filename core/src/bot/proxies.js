@@ -17,6 +17,7 @@ const route = require("./route");
 const socks = require("./socks");
 const { ping } = require("./server-ping");
 const vpn = require("./vpn");
+const bus = require("../threads/bus");
 
 const AUTO = "proxy:auto", FREE = "proxy:free";
 const MAX = 1000, MAX_LIST_BYTES = 2 * 1024 * 1024, AT_ONCE = 8, CHECK_MS = 10000;
@@ -44,7 +45,8 @@ const freeOn = () => setting("proxy_free").on === true;
 
 // ---- The list ----
 let cache = null;
-const changed = () => { cache = null; };
+const changed = () => { cache = null; bus.tell("proxies"); };
+bus.on("proxies", () => { cache = null; });   // changed in another thread
 function all() {
   if (cache) return cache;
   const rows = db.prepare("SELECT * FROM proxies ORDER BY id").all(), seen = new Map();

@@ -14,6 +14,8 @@ const store = require("./src/store");
 const food = require("./src/food");
 const { createEater } = require("./src/eater");
 const { createRestock } = require("./src/restock");
+const { createCook } = require("./src/cook");
+const { createKitchen } = require("./src/kitchen");
 const lib = require("./src/core-lib");
 const HOME_BLOCKS = 250;
 let stopAll = () => {};
@@ -31,6 +33,16 @@ module.exports = {
     const nameOf = id => info(id)?.name || `bot ${id}`;
     const fail = (status, msg) => Object.assign(new Error(msg), { status });
     const restocker = createRestock({ db: ctx.db, shared, goals: ctx.bot?.goals, log: (lvl, t) => ctx.log(lvl, `[autoeat] ${t}`) });
+    const cooker = createCook({ goals: ctx.bot?.goals, log: (lvl, t) => ctx.log(lvl, `[autoeat] ${t}`), taken: () => shared().smelting ? s.read("smelting_furnaces") || [] : [] });
+    const kitchen = createKitchen({ config: s.config, shared, read: s.read, write: s.write, foods: () => food.allowedSet(s.config(), [...live.values()].find(b => b?.registry?.foodsByName)), log: (lvl, t) => ctx.log(lvl, `[autoeat] ${t}`) });
+    ctx.schedule?.every?.(60000, () => kitchen.check());
+    // Food from the chests. When there is only raw food, or the bot has nothing else, it is cooked at a furnace close by.
+    async function getFood(bot, cfg, o) {
+      const r = await restocker.restock(bot, cfg, o);
+      if (food.count(bot, cfg) > 0 || !food.rawCount(bot, cfg)) return r;
+      const c = await cooker.cook(bot, cfg, { say: o.say, check: o.check, skip: o.skip });
+      return c.cooked ? { ...r, took: (r.took || 0) + c.cooked, cooked: c.cooked, have: food.count(bot, cfg), message: c.message } : { ...r, message: `${r.message}; ${c.message}` };
+    }
     // Storage bots (the storage bot and its helpers, core rc.65) eat between their storage tasks
     // (storage plugin, with these rules), never in the middle of a transfer.
     const storageBotHere = id => (ctx.bots.isStorageBot ? ctx.bots.isStorageBot(id) : id === ctx.bots.storageBotId()) && !!shared().storage;
@@ -101,7 +113,7 @@ module.exports = {
           if (og) { tell(`pausing ${og.label} to get food`); try { await within(og.j.pause(id), 30000); pausedByMe = og; } catch (e) { ctx.log("warn", `[autoeat] ${nameOf(id)}: pausing ${og.label} failed: ${e.message}`); } }
         }
         tell(`${reason}; getting food`);
-        return await restocker.restock(bot, s.config(), { travel: true, say: tell, check: checkFor(id, bot) });
+        return await getFood(bot, s.config(), { travel: true, say: tell, check: checkFor(id, bot) });
       } finally {
         lease?.release?.();
         if (pausedByMe) { try { if (pausedByMe.j.has(id)) { tell(`back to ${pausedByMe.label}`); pausedByMe.j.resume(id, { back }); } } catch (e) { ctx.log("warn", `[autoeat] resuming ${pausedByMe.label} failed: ${e.message}`); } }
@@ -149,6 +161,14 @@ module.exports = {
       bot.once("end", () => { if (live.get(b.id) !== bot) return; live.delete(b.id); eaters.get(b.id)?.stop(); eaters.delete(b.id); });
     });
 
+    // Whether a storage bot has ready food in its bag or its chests. Asked for every item it looks at, so kept for a while.
+    const ready = new Map();
+    function readyFor(id, bot, cfg) {
+      const c = ready.get(id); if (c && Date.now() < c.until) return c.yes;
+      let yes = false; try { yes = !!bot && (food.count(bot, cfg) > 0 || restocker.storageFood(bot, cfg).length > 0); } catch {}
+      ready.set(id, { yes, until: Date.now() + 30000 }); return yes;
+    }
+
     // ---- Shared API (other plugins look it up when they need it) ----
     const idOf = bot => ids.get(bot);
     const eaterOf = bot => { const id = idOf(bot); return id == null ? null : eaters.get(id); };
@@ -165,14 +185,26 @@ module.exports = {
       isFood: (bot, item) => food.allowed(bot, item, s.config()),
       outOfFood: bot => { const e = eaterOf(bot); return !!e && s.enabled(idOf(bot)) && e.outOfFood(); },
       isEating: id => !!eaters.get(id)?.isEating(),
-      foodCount: bot => food.count(bot, s.config()),
+      foodCount: bot => food.supply(bot, s.config()),
       // Food slots a job keeps when it empties the bot's inventory.
       keepSlots: bot => food.keepSlots(bot, s.config()),
       // Top food up to "food to carry" where the bot is (gathering's home trip). No /home.
-      restock: async (bot, { say: talk, travel = false, check } = {}) => {
+      // Cooks the raw food the bot carries at free furnaces or smokers close by, and takes it back:
+      // { cooked, left, message }. skip: furnaces to leave alone, [[x,y,z], ...] or a function that gives such a list.
+      // For a job to call when it stands still with no window open. Only check()'s own errors are thrown.
+      cook: async (bot, { say: talk, check, skip, range, max } = {}) => {
+        const id = idOf(bot);
+        if (id == null || !s.enabled(id)) return { cooked: 0, left: 0, message: "auto eat is off for this bot" };
+        return cooker.cook(bot, s.config(), { say: talk || say(id), check: check || checkFor(id, bot), skip, range, max });
+      },
+      // Furnaces bots cook their food in right now, [[x,y,z], ...]: for whoever wants to smelt something there.
+      ovens: () => cooker.using(),
+      isRaw: name => food.isRaw(name, s.config()),
+      rawCount: bot => food.rawCount(bot, s.config()),
+      restock: async (bot, { say: talk, travel = false, check, skip } = {}) => {
         const id = idOf(bot);
         if (id == null || !s.enabled(id)) return { took: 0, message: "auto eat is off for this bot" };
-        return restocker.restock(bot, s.config(), { travel, say: talk || say(id), check: check || checkFor(id, bot) });
+        return getFood(bot, s.config(), { travel, say: talk || say(id), check: check || checkFor(id, bot), skip });
       },
       // For jobs that can't pause (crafting, smelting...): call between steps, with no window
       // open. Eats if hungry; out of food -> takes food from chests close by (no /home, no dump).
@@ -182,7 +214,7 @@ module.exports = {
         if (id == null || !e || !s.enabled(id) || storageBotHere(id) || bot.currentWindow) return { ok: true };
         const cfg = s.config(), tell = talk || say(id);
         if (food.count(bot, cfg) === 0 && cfg.carry > 0) {
-          try { const r = await restocker.restock(bot, cfg, { travel, say: tell, check: checkFor(id, bot) }); if (r.took) tell(r.message); else if (food.wants(bot, cfg)) tell(`out of food: ${r.message}`, "alert"); }
+          try { const r = await getFood(bot, cfg, { travel, say: tell, check: checkFor(id, bot) }); if (r.took) tell(r.message); else if (food.wants(bot, cfg)) tell(`out of food: ${r.message}`, "alert"); }
           catch (err) { if (!err.cancelled) tell(`couldn't get food: ${err.message}`, "alert"); }
         }
         if (food.wants(bot, cfg)) await e.eatToFull();
@@ -191,7 +223,10 @@ module.exports = {
       // The storage plugin's auto-eat settings for its bot, from these rules.
       storageSettings: (id = ctx.bots.storageBotId()) => {
         const cfg = s.config(), bot = live.get(id), set = food.allowedSet(cfg, bot);
-        const exclusions = food.allFoods(bot).filter(n => !set.has(n) || food.GOLDEN.has(n));
+        // Raw food too, as long as there is something ready to eat. With nothing else it still eats that, rather
+        // than to stop working.
+        const raw = n => food.isRaw(n, cfg) && readyFor(id, bot, cfg);
+        const exclusions = food.allFoods(bot).filter(n => !set.has(n) || food.GOLDEN.has(n) || raw(n));
         return { enabled: s.enabled(id), threshold: cfg.eatAt, exclusions, useStorage: !!cfg.useStorage, carry: Math.max(1, Math.min(cfg.carry || 16, 64)) };
       }
     };
@@ -209,7 +244,7 @@ module.exports = {
       const anyBot = [...live.values()].find(b => b?.registry?.foodsByName);
       const foods = food.allFoods(anyBot);
       return {
-        config: s.config(), foods, defaultFoods: food.defaultSet(foods), risky: [...food.RISKY], golden: [...food.GOLDEN],
+        config: s.config(), foods, defaultFoods: food.defaultSet(foods), risky: [...food.RISKY], raw: Object.keys(food.COOKED), golden: [...food.GOLDEN],
         storage: storageSummary(anyBot),
         bots: ctx.bots.list().map(b => {
           const e = eaters.get(b.id);

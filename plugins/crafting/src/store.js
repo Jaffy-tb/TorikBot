@@ -23,6 +23,8 @@ function create(db) {
   try { db.exec("ALTER TABLE crafting_orders ADD COLUMN rule TEXT"); } catch {}
   // Orders another plugin asked for (shared.crafting.request), e.g. "librarian".
   try { db.exec("ALTER TABLE crafting_orders ADD COLUMN requester TEXT"); } catch {}
+  // What it's for, when the asker said so (purpose.js), e.g. "trade".
+  try { db.exec("ALTER TABLE crafting_orders ADD COLUMN purpose TEXT"); } catch {}
   // A restart in the middle of an order: it starts again from what was already made.
   db.prepare("UPDATE crafting_orders SET status='queued', message='Restarted; continuing' WHERE status='running'").run();
   // A restart starts the retry timers over: waiting orders re-check and ask again right away
@@ -87,8 +89,8 @@ function create(db) {
   const next = () => db.prepare("SELECT * FROM crafting_orders WHERE status='queued' ORDER BY id LIMIT 1").get();
   const waiting = () => db.prepare("SELECT * FROM crafting_orders WHERE status='waiting' ORDER BY id").all();
   const waitOf = o => { try { return JSON.parse(o?.wait || "null"); } catch { return null; } };
-  function add(item, count, rule = null, requester = null) {
-    const r = db.prepare("INSERT INTO crafting_orders(item,count,rule,requester) VALUES(?,?,?,?)").run(item, count, rule ? JSON.stringify(rule) : null, requester);
+  function add(item, count, rule = null, requester = null, purpose = null) {
+    const r = db.prepare("INSERT INTO crafting_orders(item,count,rule,requester,purpose) VALUES(?,?,?,?,?)").run(item, count, rule ? JSON.stringify(rule) : null, requester, purpose);
     return order(r.lastInsertRowid);
   }
   const ruleOf = o => { try { return JSON.parse(o?.rule || "null"); } catch { return null; } };

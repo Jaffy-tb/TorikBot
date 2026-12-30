@@ -64,8 +64,10 @@ let saveTimer = null;
 function readSetting(key) { try { return db().prepare("SELECT value FROM settings WHERE key=?").get(key)?.value ?? null; } catch { return null; } }
 function writeSetting(key, value) { try { db().prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, value); } catch {} }
 
+let listens = false;
 function mode() {
   if (modeCache) return modeCache;
+  if (!listens) { listens = true; try { db().onOtherWrite?.(KEY_MODE, () => { modeCache = null; }); } catch {} }   // changed in another thread
   const v = readSetting(KEY_MODE);
   if (MODES.includes(v)) return (modeCache = v);
   // First start: carry over the old storage-only speed (storage plugin's Fast switch).
@@ -121,6 +123,7 @@ const jitter = () => 0.9 + Math.random() * 0.4;
 
 // The delay to use now, in ms. base = the delay the code was written with.
 function delay(bot, kind = "wait", base = 0) {
+  if (bot && bot.torikId !== undefined) require("../system/load/meter").touch(bot.torikId);   // rc.148: the caller works for this bot
   base = Math.max(0, Number(base) || 0);
   if (kind === "chat" || mode() === "exact") return base;   // chat spam kicks: never faster than written
   const cat = KIND_CAT[kind] || "wait";

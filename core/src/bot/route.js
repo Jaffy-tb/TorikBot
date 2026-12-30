@@ -1,6 +1,7 @@
 // What VPNs (vpn.js) and SOCKS5 proxies (proxies.js) have in common: choosing one for a bot and
 // handing the game connection to minecraft-protocol. Nothing here opens a connection by itself.
 const dns = require("dns").promises;
+const bus = require("../threads/bus");
 
 // Minecraft servers often publish their real address in an SRV record. When a
 // custom connect function is used, minecraft-protocol skips that lookup, so do it here.
@@ -44,10 +45,14 @@ function say(level, message) { try { require("../utils/logger").log(level, messa
 // them as before (fewest bots), so a server outage doesn't crowd the bots onto one.
 const DOWN_MIN_MS = 60000, DOWN_MAX_MS = 600000, DOWN_FORGET_MS = 30 * 60000;
 function createPicker({ kind, list, cooldownMs = 600000 }) {
+  // Bots in several threads (threads/hub.js) share the routes: each thread hears what the others do.
+  let hearing = false; const tell = (what, ...args) => { if (!hearing) bus.tell("route", { kind, what, args }); };
+  const say_ = (level, message) => { if (!hearing) say(level, message); };
+  bus.on("route", m => { if (m.kind !== kind || !SHARED[m.what]) return; hearing = true; try { SHARED[m.what](...m.args); } finally { hearing = false; } });
   const inUse = new Map();          // botId -> name of the route it is connected through
   const failures = new Map();       // `${botId}|${name}` -> retry-after time
   const down = new Map();           // name -> { until, strikes }
-  function markFailed(botId, name, ms = cooldownMs) { failures.set(`${botId}|${name}`, Date.now() + ms); }
+  function markFailed(botId, name, ms = cooldownMs) { failures.set(`${botId}|${name}`, Date.now() + ms); tell("markFailed", botId, name, ms); }
   function cooling(botId, name) { const t = failures.get(`${botId}|${name}`); return t && t > Date.now() ? t : 0; }
   function markDown(name, now = Date.now(), reason = "") {
     const d = down.get(name);
@@ -55,12 +60,12 @@ function createPicker({ kind, list, cooldownMs = 600000 }) {
     const strikes = d && now - d.until < DOWN_FORGET_MS ? d.strikes + 1 : 1;
     const ms = Math.min(DOWN_MAX_MS, DOWN_MIN_MS * 2 ** (strikes - 1));
     down.set(name, { until: now + ms, strikes });
-    say("warn", `${kind} ${name} looks down${reason ? ` (${reason})` : ""}; every bot skips it for ${ms / 60000} min unless it works sooner`);
+    tell("markDown", name, now, ""); say_("warn", `${kind} ${name} looks down${reason ? ` (${reason})` : ""}; every bot skips it for ${ms / 60000} min unless it works sooner`);
     return ms;
   }
-  function markUp(name) { const d = down.get(name); if (!d) return false; down.delete(name); if (d.until > Date.now()) say("info", `${kind} ${name} works again`); return true; }
+  function markUp(name) { const d = down.get(name); if (!d) return false; down.delete(name); tell("markUp", name); if (d.until > Date.now()) say_("info", `${kind} ${name} works again`); return true; }
   function downUntil(name, now = Date.now()) { const d = down.get(name); return d && d.until > now ? d.until : 0; }
-  function use(botId, name) { if (name) inUse.set(botId, name); else inUse.delete(botId); }
+  function use(botId, name) { if (name) inUse.set(botId, name); else inUse.delete(botId); tell("use", botId, name || null); }
   function users(name, exceptId) { let n = 0; for (const [id, v] of inUse) if (v === name && id !== exceptId) n++; return n; }
   // Bots per route: perVpn = preferred most bots on one (0 = no limit). When every one has that
   // many, overflow decides: true = still use the least busy one, false = wait until a place frees
@@ -90,6 +95,7 @@ function createPicker({ kind, list, cooldownMs = 600000 }) {
     const best = pool.filter(v => users(v.name, botId) === fewest);
     return best[Math.floor(random() * best.length)];
   }
+  const SHARED = { use, markFailed, markDown, markUp };
   return { pick, full, setPolicy, getPolicy, markFailed, cooling, use, users, markDown, markUp, downUntil, _failures: failures, _inUse: inUse, _down: down };
 }
 

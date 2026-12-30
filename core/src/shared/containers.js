@@ -46,4 +46,9 @@ function install(bot, botId) {
     try { emit("closed", { ...info, ...contents(w) }); } catch {}
   });
 }
-module.exports = { install, on: (name, fn) => { hub.on(name, fn); return () => hub.off(name, fn); }, off: (name, fn) => hub.off(name, fn) };
+// Bots of the main base in another thread (threads/group.js): what they close goes to the main program as
+// well, without the bot itself. Only what listeners read of an item.
+const plain = i => ({ slot: i.slot, type: i.type, name: i.name, displayName: i.displayName, count: i.count, metadata: i.metadata, components: i.components, removedComponents: i.removedComponents, nbt: i.nbt, customName: i.customName });
+const forOthers = ({ bot, items, openedItems, ...e }) => ({ ...e, items: (items || []).map(plain), openedItems: (openedItems || []).map(plain) });
+const fromOthers = e => emit("closed", { ...e, bot: null, far: true });
+module.exports = { forOthers, fromOthers, install, on: (name, fn) => { hub.on(name, fn); return () => hub.off(name, fn); }, off: (name, fn) => hub.off(name, fn) };

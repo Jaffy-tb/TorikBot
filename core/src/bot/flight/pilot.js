@@ -7,21 +7,24 @@ const { plan, heuristic, isEnd, place } = require("./plan");
 const TICKS = 20;
 const HOP = 0.06, HOP_AFTER = 2.4;   // the game forgets how far a player has fallen when it rises, however little
 const STANDS = 12, SUPPORT = 5, FAR_STAND = 96;
+const AGAIN_MS = 10 * 60000, SAME = 4, LEDGE_REACH = 24;   // saved again this soon, having stood this near: the same ledge
+const HOVER_MS = 5 * 60000;            // how long it waits for a way home over nothing
 const TELEPORTED = 10;               // a move by the server of more blocks than this is a teleport, not a pull-back
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = null, combat = () => null, homeCommand = () => "/home", ready = () => true, clock = () => Date.now() }) {
   const air = createAir(bot), id = () => bot.torikId ?? bot.username;
   let fly = null;           // { how, speed, wet, points, i, done, sunk, pulls, lost, last }
+  let led = null;           // the next steps of its route when it left the ground
   let abilities = 0, asked = 0, askedWhy = null;
-  let stands = [], cell = "", peak = null, inLava = 0, cushionUntil = null, graceUntil = 0, saving = false, complained = 0, over = false, stood = false;
+  let stands = [], cell = "", peak = null, inLava = 0, cushionUntil = null, graceUntil = 0, saving = false, taken = false, complained = 0, over = false, stood = false;
   const pilot = { air, get ready() { return !!ready(); }, get arrived() { return stood && !!ready(); }, get flying() { return !!fly; }, get saving() { return saving; }, get how() { return fly?.how || null; }, pulls: 0, saved: 0 };
   const me = () => bot.entity?.position;
   const world = () => String(bot.game?.dimension || "");
   const mayfly = () => (abilities & 4) !== 0;
   // stood: it has been on solid ground in this world since it came in. Before that, while it logs in, a
   // server often holds a bot in an empty waiting world, where it seems to fall into the void.
-  const elsewhere = () => { stood = false; peak = null; cell = ""; };
+  const elsewhere = () => { stood = false; peak = null; cell = ""; if (fly) { if (saving) taken = true; leave("moved"); } };
 
   // ---- what the server says ----
   function onAbilities(p) {
@@ -37,9 +40,10 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
 
   // cushionUntil: just joined, perhaps in the air. graceUntil: a flight of its own just ended in the air.
   // How this bot may fly now, or null. guess: it dies otherwise, so not having tried yet is no reason not to.
-  function how({ guess = false } = {}) {
+  // rescue: to save itself; else to get around, which may be for fewer bots.
+  function how({ guess = false, rescue = false } = {}) {
     const c = permit.choice();
-    if (c === "off" || !ready() || !permit.includes(id()) || !bot.entity || bot.vehicle || combat()?.isFlying?.(id())) return null;
+    if (c === "off" || !ready() || !(rescue ? permit.rescues(id()) : permit.trips(id())) || !bot.entity || bot.vehicle || combat()?.isFlying?.(id())) return null;
     if (mayfly()) return "ability";
     if (permit.command() === "yes" && !require("../../shared/commands").missing(bot, "/fly") && clock() - asked > 60000) return "command";
     if (c === "try" && (permit.plain() === "yes" || (guess && permit.plain() === "unknown"))) return "plain";
@@ -86,7 +90,8 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     const p = me(); air.fresh();
     bot.entity.velocity.set(0, 0, 0); bot.entity.onGround = false;
     if (combat()?.isFlying?.(id())) return leave("ended");   // the Flight switch of Combat & safety took over
-    if (!fly.points) { fly.last = p.clone(); return; }
+    // Holding still means exactly still, whoever presses keys: a server calls a teleport off for a bot that moves.
+    if (!fly.points) { p.x = fly.last.x; p.y = fly.last.y; p.z = fly.last.z; if (Object.values(bot.controlState || {}).some(Boolean)) { try { bot.clearControlStates(); } catch {} } return; }
     let left = (fly.pace || fly.speed) / TICKS;
     const next = p.clone(), low = p.y;
     while (left > 1e-6 && fly.i < fly.points.length) {
@@ -131,21 +136,29 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     return null;
   }
   const kept = (x, y, z) => { const rules = bot.pathfinder?.movements?.exclusionAreasStep || []; let c = 0; for (const r of rules) { try { c += Number(r({ position: new Vec3(x, y, z), name: "air", type: 0, shapes: [] })) || 0; } catch {} } return c; };
-  const anywhere = from => ({ heuristic: p => 0.2 * Math.hypot(p.x - from.x, p.z - from.z), isEnd: () => true });
-  let landing = null;
+  // To the nearest of these; any place to stand on the way will do, unless only these count.
+  const toward = (list, exact) => { const keys = new Set(list.map(s => `${s.x},${s.y},${s.z}`)); return { heuristic: p => { let d = Infinity; for (const s of list) d = Math.min(d, Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z)); return d; }, isEnd: p => !exact || keys.has(`${p.x},${p.y},${p.z}`) }; };
+  let landing = null, shun = null;   // shun(spot): not there, it has only just fallen from it
   // The nearest place to stand, and down onto it. One landing at a time; true when it stands.
   function land() { return landing ||= down().finally(() => { landing = null; }); }
   async function down() {
     if (!fly) return true;
     fly.landing = true;
+    const since = clock(); let bare = 0;   // until then: nothing around, as just seen
     for (let tries = 0; fly && tries < 8 && !over; tries++) {
       let way = straightDown();
-      if (!way) { const r = await plan({ air, from: me(), goal: anywhere(me()), over: true, rule: kept, stop: () => !fly || over }); if (r.end === "goal") way = r.points; }
+      if (!way) {
+        const near = clock() < bare ? [] : await air.spots(me(), 60, s => kept(s.x, s.y, s.z) < 40 && !shun?.(s), () => !fly || over);   // none: no need to look for a way
+        if (!fly) break;
+        if (!near.length && clock() >= bare) bare = clock() + 10000;
+        const r = near.length ? await plan({ air, from: me(), goal: toward(near, !!shun), over: true, urgent: saving, rule: kept, stop: () => !fly || over }) : null; if (r?.end === "goal") way = r.points;
+      }
       if (!fly) break;
       if (!way) {
         const u = air.under(me());
         if (u.kind === "ground" || u.kind === "water") { await go([me().clone(), new Vec3(me().x, u.y, me().z)]); return touchdown().then(() => true); }
         if (await noGround()) return true;
+        if (clock() - since < HOVER_MS) tries--;   // letting go would kill it
         continue;
       }
       const r = await go(way);
@@ -156,12 +169,41 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     graceUntil = clock() + 10000;
     return !!bot.entity?.onGround;
   }
-  // Nothing to stand on anywhere near: hover, and ask for the way home.
-  let sentHome = 0;
+  // Nothing to stand on anywhere near: hover, and ask for a way out. /rtp first: it mostly goes at once, while
+  // /home often takes seconds of standing still, and some servers kick a player that hangs in the air for four.
+  // Then /home, then /spawn, and round again once a minute. What the server doesn't have is skipped at once.
+  const ASK = [0, 7000, 19000], ROUND = 60000;
+  let round = -Infinity, asks = 0, asked_ = null;
   async function noGround() {
-    if (clock() - sentHome > 60000) { sentHome = clock(); const c = homeCommand(); log("warn", `Flying: nothing to land on here, so it hovers and sends ${c}`); require("../../shared/commands").send(bot, c); }
-    for (const end = Date.now() + 8000; Date.now() < end && fly && !over;) await sleep(100);
+    if (clock() - round >= ROUND) { round = clock(); asks = 0; asked_ = null; }
+    const commands = require("../../shared/commands"), list = ["/rtp", homeCommand(), "/spawn"], skip = () => asks < ASK.length && commands.missing(bot, list[asks]);
+    if (asked_ && asks < ASK.length && commands.missing(bot, asked_)) { round = clock() - ASK[asks]; asked_ = null; }
+    while (skip()) { asks++; if (asks < ASK.length) round = Math.min(round, clock() - ASK[asks]); }
+    if (asks < ASK.length && clock() >= round + ASK[asks]) {
+      const c = asked_ = list[asks++]; if (c === "/rtp") sentAway = clock();
+      log("warn", `Flying: nothing to land on here, so it hovers and sends ${c}`); commands.send(bot, c); listen();
+    }
+    for (const end = Date.now() + 500; Date.now() < end && fly && !over;) await sleep(50);
     return !fly;
+  }
+  // /rtp got it out, so it stands somewhere far away: home from there, unless its job or somebody else is at it already.
+  let sentAway = -Infinity;
+  async function homeAgain() {
+    const calm = () => !over && !saving && !fly && bot.entity?.onGround && !bot.torikHold;
+    const far = () => { try { const h = require("../../shared/home").homeOf(bot), p = me(); return !h || Math.hypot(h.x - p.x, h.z - p.z) > 100; } catch { return true; } };
+    for (const end = Date.now() + 15000; Date.now() < end && !over && !bot.entity?.onGround;) await sleep(200);
+    for (const after of [3000, 12000]) {
+      const p = me()?.clone(); await sleep(after);
+      if (!calm() || !far() || !p || p.distanceTo(me()) > 3 || bot.pathfinder?.goal || bot.targetDigBlock || bot.currentWindow) return;
+      log("info", `Flying: /rtp got it out, now ${homeCommand()}`); require("../../shared/commands").send(bot, homeCommand());
+    }
+  }
+  // What the server says to that, for the log on this computer.
+  let hears = null;
+  function listen() {
+    hears?.(); let left = 4; if (typeof bot.on !== "function") return;
+    const hear = (text, position) => { if (String(position) === "chat" || !String(text).trim() || left-- <= 0) return; log("info", `Flying: the server said: ${String(text).trim().slice(0, 160)}`); };
+    const t = setTimeout(() => hears?.(), 8000); t.unref?.(); hears = () => { clearTimeout(t); bot.removeListener("messagestr", hear); hears = null; }; bot.on("messagestr", hear);
   }
 
   // ---- saving its life ----
@@ -191,27 +233,62 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     const e = bot.entity, p = e.position;
     if (!ready()) { inLava = 0; cushionUntil = null; peak = e.onGround || peak === null ? p.y : Math.max(peak, p.y); return; }
     if (e.isInLava) { if (++inLava >= 3) return danger("lava"); } else inLava = 0;
-    if (e.onGround || e.isInWater || e.elytraFlying || bot.vehicle) { peak = p.y; if (e.onGround) { stood = true; cushionUntil = graceUntil = 0; remember(); } return; }
+    if (e.onGround || e.isInWater || e.elytraFlying || bot.vehicle) { peak = p.y; if (e.onGround) { stood = true; cushionUntil = graceUntil = 0; remember(); } led = null; return; }
+    if (!led) { try { led = bot.torikWalking?.ahead?.() || []; } catch { led = []; } }   // first moment off the ground: the next step is the one that led over the edge
     if (peak === null || p.y > peak) peak = p.y;
     const fallen = peak - p.y;
     if (fallen < 3 || e.velocity.y > -0.3) return;
     air.fresh();
+    if (air.wades(p)) { peak = p.y; return; }   // any water breaks a fall
     const u = air.under(p);
     if (u.kind === "void") return stood && (fallen >= 5 || p.y < air.bottom()) ? danger("void") : undefined;
     if (u.kind === "lava") return danger("lava");
     if (u.kind !== "ground") return;
-    const hurt = Math.ceil(peak - u.y - 3), kills = hurt >= (bot.health ?? 20), soft = !kills && hurt > 0 && (clock() < graceUntil || (clock() < cushionUntil && !!how()));
+    const hurt = Math.ceil(peak - u.y - 3), kills = hurt >= (bot.health ?? 20), soft = !kills && hurt > 0 && (clock() < graceUntil || (clock() < cushionUntil && !!how({ rescue: true })));
     if (!soft && (!kills || combat()?.hasNoFall?.(id()))) return;
     danger(soft ? "end of a flight" : "deadly fall");
   }
   function danger(what) {
     if (saving || bot.isAlive === false || (bot.health ?? 20) <= 0) return;
-    const way = how({ guess: true });
-    if (!way && (what !== "end of a flight" || clock() >= graceUntil)) { if (clock() - complained > 30000) { complained = clock(); log("warn", `${what === "void" ? "Falling into the void" : what === "lava" ? "In or above lava" : "A deadly fall"}: can't fly out of it, ${permit.choice() === "off" ? "flying is switched off" : "flying isn't known to be allowed on this server"}`); } return; }
-    save(what, way || "plain").catch(e => log("warn", `Flying to safety failed: ${e.message}`)).finally(() => { saving = false; });
+    // One at a time: Combat & safety leads a bot out of lava on foot. It can't do anything about a fall.
+    if (what === "lava" && combat()?.isSteering?.(id())) return;
+    const way = how({ guess: true, rescue: true });
+    if (!way && (what !== "end of a flight" || clock() >= graceUntil)) { if (clock() - complained > 30000) { complained = clock(); log("warn", `${what === "void" ? "Falling into the void" : what === "lava" ? "In or above lava" : "A deadly fall"}: can't fly out of it, ${permit.choice() === "off" || !permit.rescues(id()) ? "flying is switched off" : "flying isn't known to be allowed on this server"}`); } return; }
+    save(what, way || "plain").catch(e => log("warn", `Flying to safety failed: ${e.message}`)).finally(() => { saving = bot.torikSaving = false; });
+  }
+  // Saved from the same ledge again: { x, y, z, world, n, at, told }. The walker is told not to go that way, and if that
+  // doesn't help either, it isn't put back there any more.
+  let ledges = [];
+  function ledge() {
+    const s = stands.find(s => s.world === world()), t = clock(); if (!s) return null;
+    ledges = ledges.filter(l => t - l.at < AGAIN_MS); let l = ledges.find(l => l.world === s.world && Math.hypot(l.x - s.x, l.y - s.y, l.z - s.z) <= SAME);
+    if (!l) ledges.push(l = { x: s.x, y: s.y, z: s.z, world: s.world, n: 0 });
+    l.n++; l.at = t;
+    // Once more a little further along the same edge counts as well: there the walk found the next place to go down.
+    if (l.n >= 2 || ledges.some(o => o.told && o.world === l.world && Math.hypot(o.x - l.x, o.y - l.y, o.z - l.z) <= LEDGE_REACH + 8)) {
+      l.told = true; try { bot.torikWalking?.fell?.({ step: led?.[0] || null, from: s, reach: LEDGE_REACH, ms: AGAIN_MS }); } catch {}
+      log("info", `Flying: saved from the same ledge again (${l.n} at this place); ${led?.length ? "its walks go another way for a while" : "it wasn't on a walk"}${l.n > 2 ? ", and it isn't put back there" : ""}`);
+    }
+    return l;
+  }
+  // Where and how it fell, to find the mistake behind it. "info" on purpose: only warnings and errors can go
+  // into an error report, and places must not.
+  function details(what) {
+    try {
+      const at = v => `${Math.floor(v.x)} ${Math.floor(v.y)} ${Math.floor(v.z)}`, known = back(), last = stands.find(s => s.world === world()), goal = bot.pathfinder?.goal, keys = ["forward", "back", "left", "right", "jump", "sprint", "sneak"].filter(k => bot.controlState?.[k]);
+      log("info", `Flying: ${what} at ${at(me())}, fell from height ${Math.round(peak ?? me().y)}; stood last at ${last ? at(last) : "no known place"}, ${known.length} of ${stands.length} places still there, ${known.some(wayBack) ? "with" : "without"} a straight way back; ${goal ? `was walking to ${goal.constructor?.name || "a goal"}${Number.isFinite(goal.x) && Number.isFinite(goal.z) ? ` ${at({ x: goal.x, y: goal.y ?? 0, z: goal.z })}` : ""}` : "had no walk"}${keys.length ? `, keys ${keys.join(" ")}` : ""}${bot.targetDigBlock ? ", digging" : ""}`);
+      const steps = (led || []).map((n, i) => { const from = i ? led[i - 1] : last, deep = from ? Math.floor(from.y) - Math.floor(n.y) : 0; return `${at(n)}${n.kind ? ` ${n.kind}` : ""}${n.digs ? " digging" : ""}${n.places ? " placing" : ""}${deep > 1 ? ` ${deep} down` : ""}`; }), u = air.under(me());
+      log("info", `Flying: its next steps were ${steps.join(", ") || "none"}; under it ${u.kind}${Number.isFinite(u.y) ? ` at ${u.y}` : ""}, health ${Math.round(bot.health ?? 20)}`);
+    } catch {}
   }
   async function save(what, way) {
-    saving = true;
+    saving = bot.torikSaving = true; taken = false;
+    details(what);
+    const edge = what === "end of a flight" ? null : ledge(), near = s => Math.hypot(s.x - edge.x, s.y - edge.y, s.z - edge.z) <= SAME;
+    shun = edge?.n > 2 ? near : null;
+    // Where it may go back to. Not to a ledge that keeps failing: after a fall down to the ground there instead, over
+    // the void or lava to another place it knows, if there is one.
+    const places = () => { const all = back(); if (!shun) return all; const rest = all.filter(s => !near(s)); return what === "deadly fall" ? [] : rest.length ? rest : all; };
     // Whatever moves the bot stops; its job tries again once it stands.
     walker?.halt();
     try { bot.stopDigging?.(); } catch {}
@@ -221,12 +298,20 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     let ok = false;
     for (let tries = 0; fly && tries < 12 && !over && bot.isAlive !== false; tries++) {
       let points = null;
-      if (what !== "end of a flight") for (const s of back()) if ((points = wayBack(s))) break;
+      if (what !== "end of a flight") for (const s of places()) if ((points = wayBack(s))) break;
       if (!points) {
         // No straight way back: up while there is room, then the search finds one.
         const u = air.under(me());
         if (u.kind === "void" && me().y < air.bottom() + 2) await go([me().clone(), new Vec3(me().x, Math.max(air.bottom() + 2, me().y + 4), me().z)]);
-        fly && (fly.wet = !!bot.entity.isInLava);
+        if (!fly) break;
+        fly.wet = !!bot.entity.isInLava;
+        // Not straight, but perhaps round a corner: to where it stood last, before any other ground.
+        const known = what !== "end of a flight" && tries < 3 ? places() : [];
+        if (known.length) {
+          const w = await plan({ air, from: me(), goal: toward(known, true), over: true, urgent: saving, rule: kept, stop: () => !fly || over });
+          if (!fly) break;
+          if (w.end === "goal") { const res = await go(w.points); if (res === "arrived") { await touchdown(); ok = true; break; } if (res === "ended" || res === "moved") break; if (res === "lost") fly.lost = false; if (fly && fly.pulls >= 5) break; continue; }
+        }
         ok = await land(); break;
       }
       const r = await go(points);
@@ -236,8 +321,15 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
       if (fly && fly.pulls >= 5) break;
     }
     if (fly) leave();
+    shun = null;
+    if (edge?.told && ok) { try { bot.torikWalking?.replan?.(); } catch {} }
     const p = me();
-    if (ok) {
+    if (taken) {   // a death never says so; a new world makes isAlive false for a moment
+      // Teleported away meanwhile (/home, /rtp, another plugin): it is out of there.
+      ok = true; pilot.saved++;
+      if (clock() - sentAway < 15000) { sentAway = -Infinity; setTimeout(() => homeAgain().catch(() => {}), 0); }
+      log("info", `${what === "void" ? "Fell into the void" : what === "lava" ? "In lava" : what === "deadly fall" ? "A deadly fall" : "Flight ended in the air"}: it held on in the air until a teleport got it out${guess ? "; flying had not been tried on this server before" : ""}`);
+    } else if (ok) {
       pilot.saved++;
       const text = what === "void" ? "Fell into the void and flew back up" : what === "lava" ? "Got out of lava by flying" : what === "deadly fall" ? "Broke a deadly fall by flying" : "Flight ended in the air; came down safely";
       log("info", `${text}${p ? ` (from height ${Math.round(from.y)} to ${Math.round(p.y)})` : ""}${guess ? "; flying had not been tried on this server before" : ""}`); if (what !== "end of a flight") tell(`${text}.`, "info");
@@ -252,12 +344,12 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     const was = fly?.last; peak = p.y; cell = "";
     if (!fly) return;
     const d = was ? was.distanceTo(p) : 0;
-    if (d > TELEPORTED || !was) { fly.sunk = 0; const f = fly; leave("moved"); if (f.how === "plain") graceUntil = clock() + 10000; return; }
+    if (d > TELEPORTED || !was) { fly.sunk = 0; const f = fly; if (saving) taken = true; leave("moved"); if (f.how === "plain") graceUntil = clock() + 10000; return; }
     fly.last = p.clone(); fly.sunk = 0; fly.pulls++; pilot.pulls++; permit.pulledBack(fly.how); pilot.onPull?.(fly.how);
     settle("pulled");
   }
   const onDeath = () => { if (fly) leave("ended"); peak = null; stands = []; };
-  const onEnd = () => { over = true; if (fly) { settle("ended"); fly = null; bot.torikFlying = false; } };
+  const onEnd = () => { over = true; hears?.(); if (fly) { settle("ended"); fly = null; bot.torikFlying = false; } };
   bot._client.on("abilities", onAbilities); bot._client.on("respawn", elsewhere); bot._client.on("login", elsewhere);
   bot.on("physicsTick", onTick); bot.on("forcedMove", onForced); bot.on("death", onDeath); bot.once("end", onEnd);
 

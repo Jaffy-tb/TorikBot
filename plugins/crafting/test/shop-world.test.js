@@ -3,6 +3,8 @@
 // Base building plugins' test helpers beside this plugin.
 const test = require("node:test"), assert = require("node:assert/strict"), path = require("node:path"), fs = require("node:fs");
 const root = path.join(__dirname, "../.."), there = ["shop/test/support/shop.js", "building/test/support/world.js", "building/test/support/benches.js", "controller/src/controller.js"].every(f => fs.existsSync(path.join(root, f)));
+// The made-up shop where the menu names no amount and one click brings 64 (Shop 1.0.6).
+const unsaid = there && /unsaid/.test(fs.readFileSync(path.join(root, "shop/test/support/shop.js"), "utf8"));
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 async function setup(o = {}, { blocks = 1200, extra = {}, buy = {}, bag = {} } = {}) {
@@ -55,7 +57,15 @@ const one = (name, shop, opts, n, check) => cases.push([name, async () => { cons
 one("whole lots of 16", { lotSize: 16 }, {}, 3, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.inDump("leather"), 16); assert.equal(s.shop.sold.diamond_block, 3); });
 one("money taken and nothing given: paid once, then it stops", { lose: true }, {}, 5, async (s, o) => { assert.equal(o.status, "failed"); assert.match(o.message, /isn't clear|Resume/); assert.equal(s.shop.paid, 15); const again = s.store.add("book", 1); await s.until(() => s.store.order(again.id).status === "failed"); assert.equal(s.shop.paid, 15); });
 one("goods that come late are bought once", { slow: 6000, silent: true }, {}, 1, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.shop.paid, 15); assert.equal(s.inDump("leather"), 1); });
-one("dearer than the menu says: it works out the money again", { lie: 2 }, {}, 6, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.inDump("leather"), 6); assert.equal(s.shop.paid, 180); assert.ok(s.shop.sold.diamond_block <= 3, JSON.stringify(s.shop.sold)); });
+one("much dearer than the menu says: buying stops after the first", { lie: 2 }, {}, 6, (s, o) => { assert.equal(o.status, "failed"); assert.match(o.message, /1 Leather for 15 were asked for, but 1 came for 30/); assert.equal(s.inDump("leather"), 1); assert.equal(s.shop.paid, 30); });
+if (unsaid) one("one click brings 64: it counts, and buying stops", { unsaid: true, money: 5000 }, {}, 1, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.inDump("leather"), 64); assert.equal(s.shop.paid, 960); assert.match(o.message, /Bought 64 Leather for 960; 1 was ordered.*stopped/); assert.ok(s.worker.buying.view().stopped); });
+if (unsaid) one("one click brings 64, and that doesn't fit the limit: no click", { unsaid: true, money: 5000 }, { buy: { daily: 2 } }, 1, (s, o) => { assert.equal(o.status, "waiting"); assert.match(o.message, /too low a limit/); assert.equal(s.shop.paid, 0); assert.deepEqual(s.shop.sold, {}); });
+// Combat takes the bot right after the click that buys, and lets it go again later.
+const taken = (name, slow, ms) => cases.push([name, async () => {
+  const s = await setup({ unsaid: true, screen: "setter", money: 5000, slow, silent: slow > 15000 }); let seen = 0; const eye = setInterval(() => { if (s.shop.paid > seen) { seen = s.shop.paid; let go; s.bot.torikHold = new Promise(r => { go = r; }); setTimeout(() => { s.bot.torikHold = null; go(); }, ms); } }, 5);
+  try { const o = s.store.add("leather", 23, { type: "buy" }); await s.until(() => over(s.store.order(o.id).status)); const r = s.store.order(o.id); assert.equal(r.status, "done", r.message); assert.equal(s.shop.paid, 345); assert.deepEqual(s.shop.bought, { leather: 23 }); assert.equal(s.inDump("leather"), 23); assert.equal(s.worker.buying.view().stopped, null); assert.equal(s.shared.shop.stopped(1), null); assert.equal(s.shared.shop.spentToday("crafting"), 345); } finally { clearInterval(eye); await s.close(); }
+}]);
+if (unsaid) { taken("Combat takes the bot right after the click: bought once, and counted", 500, 3000); taken("the same, and the goods come very late: it finds out first, and buys once", 18000, 22000); }
 one("no /sell hand: sold in the menu", { sellHand: false }, {}, 6, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.shop.sold.diamond_block, 1); });
 one("no way to see the balance", { balance: false }, {}, 20, (s, o) => { assert.equal(o.status, "done", o.message); assert.equal(s.shop.sold.diamond_block, 3); });
 one("the daily limit", {}, { buy: { daily: 1 } }, 20, (s, o) => { assert.equal(o.status, "waiting"); assert.match(o.message, /limit is reached/); assert.equal(s.shop.sold.diamond_block, 1); assert.equal(s.shop.paid, 90); assert.equal(s.inDump("leather"), 6); });

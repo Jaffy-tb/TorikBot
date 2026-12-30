@@ -44,6 +44,11 @@ test("only what was asked for goes home, also with settings from before that rul
   // A request for coal while 30 raw iron of the bot's own job were on board: those go home, more don't.
   assert.deepEqual(kinds({ ...old, wanted: new Set(["coal"]), secured: new Set(["raw_iron"]), securedMost: () => 30 }).slice(2, 11), ["haul", "junk", "keep", "junk", "keep", "keep", "key", "secured", "junk"]);
 });
+test("raw food that gets cooked goes home once the bot has something ready to eat", () => {
+  const list = [[9, "potato", 64], [10, "potato", 64], [11, "potato", 64], [12, "potato", 38], [13, "beef", 3]], raw = n => ["potato", "beef"].includes(n), kinds = (l, more) => [...pack.sortOut(bag(l), rules({ onlyWanted: true }, ["diamond"], more))].sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  assert.deepEqual(kinds([...list, [14, "cooked_beef", 32]], { raw }), ["haul", "haul", "haul", "haul", "haul", "keep"]);
+  assert.deepEqual(kinds(list, { raw }), Array(5).fill("keep"), "nothing else to eat"); assert.deepEqual(kinds([...list, [14, "cooked_beef", 32]]), Array(6).fill("keep"), "without Auto eat's cooking");
+});
 test("of picked-up gear only the best ordinary piece stays, and nothing special goes", () => {
   const worn = [{ type: "damage", data: 40 }], bot = bag([[9, "bow", 1, { components: worn }], [10, "bow", 1], [11, "bow", 1, { components: worn }], [12, "golden_sword", 1], [13, "diamond_sword", 1], [14, "iron_sword", 1, { customName: "Old Friend" }],
     [15, "iron_helmet", 1], [16, "crossbow", 1], [17, "stone_pickaxe", 1], [18, "stone_pickaxe", 1], [19, "golden_boots", 1], [20, "iron_boots", 1], [21, "bow", 1, { components: [{ type: "enchantments", data: {} }] }], [22, "fishing_rod", 1]]);

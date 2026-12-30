@@ -18,12 +18,17 @@ function createHomes(saved, now = Date.now) {
     for (const [from, read] of choices) { const spot = spotOf(read()); if (spot) return { ...spot, from }; }
     return null;
   }
+  // Every place that is a base: the bot's home, and the main one, whoever the bot is.
+  function bases(id) {
+    const main = [saved.table("inventory_drop_config").homeSpot, saved.rows("SELECT x,y,z FROM chests WHERE role='dropoff' AND enabled=1 ORDER BY id LIMIT 1")[0]];
+    return [of(id), ...main.map(spotOf)].filter(Boolean);
+  }
   function of(id) {
     let k = kept.get(id);
     if (!k || now() - k.at >= KEEP_MS) kept.set(id, k = { at: now(), home: find(id) });
     return k.home;
   }
   const away = (home, p) => Math.hypot(p.x - home.x, p.z - home.z);
-  return { of, away, forget: id => kept.delete(id) };
+  return { of, bases, away, forget: id => kept.delete(id) };
 }
 module.exports = { createHomes };

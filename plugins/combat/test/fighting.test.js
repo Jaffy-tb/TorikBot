@@ -134,7 +134,7 @@ test("overrides: the plugin that came last decides, and unknown fields are ignor
   w.close();
 });
 test("with everything off a bot has no work on the game tick", async () => {
-  const { w, bot } = start({}, {});
+  const { w, bot } = start({ rescue: false, rescueFight: false }, {});
   await wait(1000); assert.strictEqual(bot.listenerCount("physicsTick"), 0);
   await w.request("PUT", "/combat/:id/config", 7, { killAura: true }); assert.strictEqual(bot.listenerCount("physicsTick"), 1);
   await w.request("PUT", "/combat/:id/config", 7, { killAura: false }); assert.strictEqual(bot.listenerCount("physicsTick"), 0);

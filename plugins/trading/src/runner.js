@@ -143,18 +143,23 @@ async function runCycle(opts) {
   // stopped the run instead of crafting.
   // 1.4.19: counts remembered for up to 2 s (src/memo.js); forgotten after every take and unpack.
   const counts = require("./memo").memoFor(2000);
-  const stock = name => counts.get(`s:${name}`, () => {
+  // 1.4.22: what was bought or made for something else (a build, books) stays there: sold to
+  // villagers, it would only be bought again (Crafting 1.9.0).
+  const held = name => { try { return opts.crafting?.heldBack?.(name) || 0; } catch { return 0; } };
+  const spare = name => { try { const a = api(); return a ? Math.max(0, (typeof a.stock === "function" ? a.stock(name) || 0 : loose(name)) - held(name)) : 0; } catch { return 0; } };
+  const stock = name => held(name) ? Math.min(loose(name), Math.max(spare(name), 0)) : loose(name);
+  const loose = name => counts.get(`s:${name}`, () => {
     try {
       const a = api(); if (!a) return 0;
       if (typeof a.sources === "function") return a.sources(name, { plain: true }).reduce((n, r) => n + (r.count || 0), 0);
       return a.stock(name) || 0;
     } catch { return 0; }
   });
-  const boxed = name => counts.get(`b:${name}`, () => { try { const a = api(); return a ? Math.max(0, (a.stock(name) || 0) - stock(name)) : 0; } catch { return 0; } });
+  const boxed = name => counts.get(`b:${name}`, () => { return Math.max(0, spare(name) - stock(name)); });
   async function fromNetwork(name, need) {
     if (!api() || need <= 0 || stock(name) <= 0) return 0;
     let r;
-    try { r = await chests.takeFromNetwork(bot, { api: api(), item: name, need, goals, walk, say, check, by: "trading", alsoHold: i => i.name === name || hold(i), keepFree: cfg.freeSlots }); }
+    try { r = await chests.takeFromNetwork(bot, { api: api(), item: name, need: Math.min(need, stock(name)), exact: held(name) > 0, goals, walk, say, check, by: "trading", alsoHold: i => i.name === name || hold(i), keepFree: cfg.freeSlots }); }
     finally { counts.forget(); }
     r.problems.forEach(problem);
     return r.got || 0;
@@ -166,7 +171,7 @@ async function runCycle(opts) {
     const a = api();
     if (!a || typeof a.unpack !== "function" || need <= 0 || stock(name) >= need || boxed(name) <= 0) return false;
     let u;
-    try { u = a.unpack(name, Math.min(stock(name) + need, stock(name) + boxed(name)), { plain: true, requester: "trading" }); }
+    try { u = a.unpack(name, loose(name) + Math.min(need, boxed(name)), { plain: true, requester: "trading" }); }
     catch (e) { problem(`couldn't ask the storage bot to unpack ${name}: ${e.message}`); return false; }
     if (!u?.task) return false;
     say(`asked the storage bot to unpack shulker boxes of ${name} (${boxed(name)} packed); waiting`, "info");
@@ -202,7 +207,7 @@ async function runCycle(opts) {
     if (!c?.request) { problem(`no ${item} anywhere, and the crafting plugin isn't running to make some`); return; }
     const n = 27 * stackSize();   // a shulker box worth
     let o;
-    try { o = c.request(item, n, { requester: `trading ${cfg.label || item}`.slice(0, 40) }); }
+    try { o = c.request(item, n, { requester: `trading ${cfg.label || item}`.slice(0, 40), purpose: "trade" }); }
     catch (e) { problem(`couldn't ask crafting for ${item}: ${e.message}`); return; }
     result.crafting = `${o.count} ${item} (order #${o.id})`;
     say(`no ${item} in the supply chests or storage; crafting order #${o.id} for ${o.count} ${item} is ${o.status}`, "info");

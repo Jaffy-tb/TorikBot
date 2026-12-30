@@ -96,6 +96,7 @@
         <div class="section-head"><div><p class="eyebrow">PLUGIN</p><h2>Farming</h2></div></div>
         <p class="muted">Pick a farm, set its two corners and crops, then start bots on it. Bots on the same farm use its settings and split the area between them. Farming carries on after reconnects and restarts until you press Stop.</p>
         <p class="plugin-error fm-warn" hidden></p>
+        <div class="fm-bases"></div>
         <div class="bot-form" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
           <label>Farm <select id="fm-farm"></select></label>
           <button class="button secondary" type="button" data-act="new-farm">New farm</button>
@@ -130,6 +131,7 @@
           if (act === "safe-here") { await saveForm(); await api(`/farms/${fid}/safe-here`, "POST", { bot: Number(bid) }); form().dataset.dirty = "0"; draw(); TorikUI.toast("Night safe spot set"); return; }
           if (act === "chest-here") { await saveForm(); await api(`/farms/${fid}/chest-here`, "POST", { bot: Number(bid) }); form().dataset.dirty = "0"; draw(); TorikUI.toast("Chest added"); return; }
           if (act === "start") { await saveForm(); await api(`/${bid}/start`, "POST", { farm: fid }); TorikUI.toast("Farming started"); return; }
+          if (act === "bases") { await api("/bases", "PUT", { on: !data.bases.on }); TorikUI.toast(data.bases.on ? "Crews look after their own fields" : "Crews leave their fields alone"); return; }
           if (act === "stop") { await api(`/${bid}/stop`); TorikUI.toast("Farming stopped"); return; }
           if (act === "deliver") { await api(`/${bid}/deliver`); TorikUI.toast("Delivering the crops, then back to the farm"); return; }
         } catch (err) { TorikUI.toast(err.message); }
@@ -143,6 +145,12 @@
           data.plugins.inventoryDrop && !data.plugins.dropWithCrops && "Update Drop inventory to 1.6.2 or newer: older ones keep food on home trips, and crops are food.",
           !data.plugins.storage && "Stock targets for the storage network need the storage plugin."].filter(Boolean);
         const w = section.querySelector(".fm-warn"); w.hidden = !warn.length; w.textContent = warn.join(" ");
+        // The crop farms in the bases of crews on their own (Base building).
+        const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; }, B = data.bases;
+        section.querySelector(".fm-bases").innerHTML = !B?.fields.length ? "" : `<div class="bot-card" style="margin-bottom:12px"><div class="bot-main"><div class="bot-title"><b>Fields in your crews' bases</b></div>
+          <p class="muted">${B.on ? "The crew looks after these by itself: when enough is ripe, the bot closest by harvests, plants again, brings the crops to the crew's storage and goes back to work." : "Off: nobody harvests these."}</p>
+          ${B.fields.map(x => `<p>${esc(x.name)}: ${x.plants == null ? "not seen yet" : `${x.ripe} of ${x.plants} ripe`}${x.by ? ` · ${esc(x.by)} is harvesting` : x.last ? ` · last harvest ${ago(x.last)}${x.said ? ` (${esc(x.said)})` : ""}` : ""}${!x.by && x.why ? ` · ${esc(x.why)}` : ""}</p>`).join("")}</div>
+          <div class="bot-actions"><button class="button secondary" type="button" data-act="bases">${B.on ? "Turn off" : "Turn on"}</button></div></div>`;
         const keepF = farmPick.value;
         farmPick.innerHTML = data.farms.map(f => `<option value="${f.id}">${esc(f.name)}${f.bots.length ? ` · ${f.bots.length} bot${f.bots.length > 1 ? "s" : ""}` : ""}</option>`).join("");
         farmPick.value = keepF && data.farms.some(f => String(f.id) === keepF) ? keepF : String(data.farms[0]?.id ?? "");

@@ -129,6 +129,8 @@ module.exports = {
         if (x.died) throw new Error("the bot died; this run stops (it goes home after respawning)");
         if (combat()?.isEscaping?.(id)) throw new Error("Combat & safety is escaping from a player");
       };
+      // 1.4.37: in the server's waiting world (core rc.157) it is near 0, 0 and nothing is there.
+      while (bot.torikParked || bot.torikWaiting) { try { check(); } catch (e) { x.running = false; throw e; } await new Promise(r => setTimeout(r, 250)); }
       if (!(await waitPlaced(bot))) {
         x.running = false;
         throw fail(409, "The server hasn't sent where the bot stands yet (it just joined). Try again in a moment.");

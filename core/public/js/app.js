@@ -111,8 +111,8 @@ $("scan-registered").addEventListener("click",async()=>{try{await api("/api/scan
 // ---- Pages and routing ----
 // Global pages:       /  (pick a bot), /bots, /logs, /plugins
 // Pages of one bot:   /bot/<id>/<page>, depending on the bot's role.
-const pageTitles={home:'All bots',bots:'Manage bots',logs:'Activity Log',errors:'Errors',plugins:'Plugins','get-plugins':'Get plugins',overview:'Overview',storage:'Storage',chests:'Chest Manager','bot-control':'Bot Control',tasks:'Task Queue',settings:'Food & Settings'};
-const globalPages=['home','bots','logs','errors','plugins','get-plugins',...(pluginOn('storage')?['storage']:[])];
+const pageTitles={home:'All bots',bots:'Manage bots',logs:'Activity Log',errors:'Errors',performance:'Performance',plugins:'Plugins','get-plugins':'Get plugins',overview:'Overview',storage:'Storage',chests:'Chest Manager','bot-control':'Bot Control',tasks:'Task Queue',settings:'Food & Settings'};
+const globalPages=['home','bots','logs','errors','performance','plugins','get-plugins',...(pluginOn('storage')?['storage']:[])];
 // Every bot gets these pages.
 const basePages=['bot-control'];
 // Roles add pages to a bot's menu. A role needs its plugin running. To add a role
@@ -177,6 +177,7 @@ function showPage(){
  if(sectionNav[page])renderSectionHub(page);
  if(page==='plugins')loadPlugins().catch(e=>toast(e.message));
  if(page==='get-plugins')window.TorikGetPlugins?.show();
+ window.TorikPerformance?.[page==='performance'?'show':'hide']();
  if(page==='errors')openErrorsPage();
  updateErrorScope();
  if(page==='bots'){loadVpns().catch(e=>toast(e.message));loadStagger().catch(()=>{});loadGen().catch(()=>{});}
@@ -186,9 +187,9 @@ const ICON={home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',bots:'M16 
  logs:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',getplugins:'M12 3v12M7 10l5 5 5-5M4 20h16',plugins:'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',jobs:'M3 7h18v13H3zM8 7V4h8v3M3 13h18',utility:'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z',
  config:'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6','bot-control':'M4 17l6-6-6-6M12 19h8',overview:'M3 3v18h18M7 15l4-4 3 3 6-6',storage:'M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8',
  chests:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',tasks:'M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9',settings:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.9H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
- search:'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',chev:'M9 6l6 6-6 6',dot:'M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',bolt:'M13 2L3 14h9l-1 8 10-12h-9z',user:'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',errors:'M12 3l10 18H2zM12 10v5M12 18h.01'};
+ search:'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',chev:'M9 6l6 6-6 6',dot:'M12 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',bolt:'M13 2L3 14h9l-1 8 10-12h-9z',user:'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',errors:'M12 3l10 18H2zM12 10v5M12 18h.01',performance:'M3 12h4l3-8 4 16 3-8h4'};
 const icon=k=>`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]||ICON.dot}"/></svg>`;
-const navIcon={home:'home',bots:'bots',logs:'logs',errors:'errors',plugins:'plugins','get-plugins':'getplugins',jobs:'jobs',utility:'utility',config:'config','bot-control':'bot-control',overview:'overview',storage:'storage',chests:'chests',tasks:'tasks',settings:'settings'};
+const navIcon={home:'home',bots:'bots',logs:'logs',errors:'errors',performance:'performance',plugins:'plugins','get-plugins':'getplugins',jobs:'jobs',utility:'utility',config:'config','bot-control':'bot-control',overview:'overview',storage:'storage',chests:'chests',tasks:'tasks',settings:'settings'};
 function crumbs(list){return `<nav class="crumbs" aria-label="Breadcrumb">${list.map(([h,l])=>`<a href="${h}">${esc(l)}</a><span aria-hidden="true">›</span>`).join('')}</nav>`;}
 const openGroups=new Set(JSON.parse(localStorage.getItem('torik-nav-open')||'[]'));
 function sideLink(h,l,active,k,sub){return `<a href="${h}" class="${active?'active':''}${sub?' sub':''}" ${active?'aria-current="page"':''}>${sub?'':icon(navIcon[k]||'dot')}<span>${esc(l)}</span></a>`;}
@@ -201,7 +202,7 @@ function renderSidebar(page){
  const extras=extraGlobalNav.map(([h,l,k])=>sideLink(h,l,act(k),k)).join('');
  $('global-nav').innerHTML=`${pluginOn('storage')?sideLink('/storage','Storage',act('storage'),'storage'):''}${topNav.map(([h,l,k])=>sideLink(h,l,act(k),k)).join('')}<p class="nav-label">Bots</p>${sideLink('/','All bots',act('home'),'home')}${sideLink('/bots','Manage bots',act('bots'),'bots')}
   ${sections.filter(([k])=>k!=='config').length?`<p class="nav-label">Work</p>${sections.filter(([k])=>k!=='config').map(group).join('')}`:''}
-  <p class="nav-label">System</p>${sections.filter(([k])=>k==='config').map(group).join('')}${extras}${sideLink('/plugins','Plugins',act('plugins'),'plugins')}${sideLink('/get-plugins','Get plugins',act('get-plugins'),'get-plugins')}${sideLink('/logs','Activity Log',act('logs'),'logs')}${sideLink('/errors','Errors',act('errors'),'errors')}`;
+  <p class="nav-label">System</p>${sections.filter(([k])=>k==='config').map(group).join('')}${extras}${sideLink('/plugins','Plugins',act('plugins'),'plugins')}${sideLink('/get-plugins','Get plugins',act('get-plugins'),'get-plugins')}${sideLink('/logs','Activity Log',act('logs'),'logs')}${sideLink('/errors','Errors',act('errors'),'errors')}${sideLink('/performance','Performance',act('performance'),'performance')}`;
  $('bot-nav-wrap').hidden=!workspaceBot;
  if(workspaceBot){
   const others=botsState.bots;
@@ -309,7 +310,7 @@ function renderSectionHub(key){
  $(key).querySelector('[data-hub]').innerHTML=sectionNav[key].map(([h,l,k])=>{const d=pluginPageDefs[k];const blurb=d?.description||defaultBlurb[k]||'';
   return `<div class="home-card hub-card"><a class="home-link" href="${h}"><span class="hub-icon">${esc(String(l).slice(0,1).toUpperCase())}</span><div class="bot-title"><b>${esc(l)}</b></div>${blurb?`<small class="muted">${esc(blurb)}</small>`:''}</a></div>`;}).join('');
 }
-function globalNav(){return [...(pluginOn('storage')?[['/storage','Storage','storage']]:[]),...topNav,['/','All bots','home'],['/bots','Manage bots','bots'],...extraGlobalNav,['/logs','Activity Log','logs'],['/errors','Errors','errors'],['/plugins','Plugins','plugins'],['/get-plugins','Get plugins','get-plugins']];}
+function globalNav(){return [...(pluginOn('storage')?[['/storage','Storage','storage']]:[]),...topNav,['/','All bots','home'],['/bots','Manage bots','bots'],...extraGlobalNav,['/logs','Activity Log','logs'],['/errors','Errors','errors'],['/performance','Performance','performance'],['/plugins','Plugins','plugins'],['/get-plugins','Get plugins','get-plugins']];}
 function registerPluginPage(def){
  if(!def||!/^[a-z][a-z0-9-]{1,40}$/.test(def.id||'')||pageTitles[def.id]){console.warn('TorikUI: bad or duplicate page id',def?.id);return;}
  const sec=document.createElement('section');sec.className='panel';sec.id=def.id;sec.hidden=true;sec.dataset.pluginPage=def.plugin||'1';

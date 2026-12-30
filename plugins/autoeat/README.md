@@ -36,5 +36,25 @@ walking), without /home. `safePoint(bot, { travel })`.
 `starveAt` food or `eatHealthAt` health, and gathering's own calls (healing, taking food along)
 work as before, so a bot that comes home hungry takes food and eats it once it is out again.
 
+1.5.0: raw meat, fish and potatoes are cooked instead of eaten (`cookRaw`, on). They don't count as
+food to carry, are only fetched when nothing ready is left, and are eaten raw only at `starveAt`
+food or `eatHealthAt` health; raw chicken (unless ticked) only at 2 food. `src/cook.js`: a bot with nothing else
+cooks what it carries at up to 4 empty furnaces or smokers within 24 blocks, never at those the
+Smelting plugin works with. `src/kitchen.js`: with less than `cookStock` (256) ready food in
+storage, Smelting gets an order for the difference, never for potatoes. The storage bot leaves raw
+food alone while there is anything ready to eat.
+`shared.autoeat.cook(bot, { say, check, skip, range = 24, max = 64 })` -> `{ cooked, left, message }`;
+`skip` = `[[x, y, z], ...]` or a function that gives such a list. It throws only what `check` throws, after
+emptying its furnaces. `shared.autoeat.rawCount(bot)` = raw food it could cook, `isRaw(name)` = food that is cooked first.
+
+1.5.2: a bot that can't get anything cooked eats raw food as before, at `eatAt`: a bot on its own
+(`bot.torikAlone()`), and for 3 minutes any bot whose food trip brought nothing, whose trips are off or
+that has been hungry with only raw food for 5 minutes. A job's own `eatNow` for a hurt bot takes it too.
+Whoever cooks for a bot on its own sets `bot.torikCooking = true` meanwhile, so it waits for the meal;
+`cook()` does that itself. `foodCount(bot)` counts raw food for a bot that eats it.
+
+1.5.4: `shared.autoeat.ovens()` = the furnaces bots cook in right now, `[[x, y, z], ...]`, so another job leaves
+them alone. `restock()` takes `skip` too, and `skip` is asked again before each furnace.
+
 1.3.4: `src/hand.js` (food into the hand with a number-key swap) written anew. It reports kept
 and ignored clicks to the speed service.

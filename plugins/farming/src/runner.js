@@ -14,10 +14,12 @@ const TILLABLE = /^(dirt|grass_block|dirt_path|coarse_dirt|rooted_dirt)$/;
 const plainItem = i => { try { return lib("clicks").plain(i); } catch { return !i?.customName; } };
 
 // opts: { bot, id, farm() -> farm settings, slice() -> { index, count }, online(), notify, log, goals,
-//         saveChestCount(key, counts), chestCounts() -> { key: { item: n } } }
+//         saveChestCount(key, counts), chestCounts() -> { key: { item: n } },
+//         once({ ok, message }): a short shift. It harvests and replants what is ripe, delivers it all and
+//         ends there (farm().keep = { item: count } of its own it doesn't deliver), memory: what grew where }
 function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notify, log = () => {}, goals,
   saveChestCount = () => {}, chestCounts = () => ({}), shared = () => globalThis.TorikBotShared || {}, napScale = 1,
-  clock = null, watchMs = 2000 }) {
+  clock = null, watchMs = 2000, once = null, memory = new Map() }) {
   let active = false, tripWanted = null, waiters = [], lastNote = "";
   const naps = new Set(), rests = new Set();
   const nap = ms => new Promise(res => { const t = setTimeout(done, ms * napScale); function done() { clearTimeout(t); naps.delete(done); rests.delete(done); res(); } naps.add(done); });
@@ -25,7 +27,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
   const rest = ms => { const p = nap(ms); rests.add([...naps].pop()); return p; };
   const state = { status: "starting", detail: "", harvested: 0, planted: 0, picked: 0, delivered: 0, trips: 0, since: Date.now(),
     stock: {}, seen: {}, noSeeds: [], lastDelivery: null };
-  const memory = new Map();   // soil "x,y,z" -> crop that grew there
+  // memory: soil "x,y,z" -> crop that grew there
   const settle = r => { const w = waiters; waiters = []; for (const done of w) done(r); };
   const check = () => { if (!active) throw Object.assign(new Error("farming stopped"), { cancelled: true }); };
 
@@ -90,16 +92,21 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
     return reach(p);
   }
 
+  let last = false, misses = 0;
   // ---- Inventory: farm items to deliver (seeds for replanting stay, up to keepSeeds of each).
   function plan(f) {
     const on = Object.entries(f.crops).filter(([, c]) => c.on).map(([n]) => n);
     const deliverable = crops.allItems();
     const neededSeeds = new Set(on.map(n => CROPS[n].seed).filter(Boolean));
-    const keepSlots = new Set();
-    for (const s of neededSeeds) {
-      let kept = 0;
+    const keepSlots = new Set(), leaving = !!once && last;   // the end of a shift: only what was its own stays with it
+    const quota = new Map([...neededSeeds].map(s => [s, leaving ? 0 : f.keepSeeds])); for (const [n, c] of Object.entries(f.keep || {})) quota.set(n, Math.max(c, quota.get(n) || 0));
+    // Only whole stacks stay or go. With something else to eat it doesn't hold a full stack back for the few it had.
+    const foods = bot.registry?.foodsByName || {}, fed = bot.inventory.items().reduce((n, i) => n + (foods[i.name] && !deliverable.has(i.name) ? i.count : 0), 0) >= 8;
+    if (leaving) for (const [n, c] of quota) if (c && (fed || !foods[n]) && bot.inventory.items().some(i => i.name === n && i.count > c + 16)) quota.set(n, 0);
+    for (const [s, most] of quota) {
+      let kept = 0; if (!most) continue;
       for (const it of bot.inventory.items().filter(i => i.name === s && plainItem(i)).sort((a, b) => b.count - a.count)) {
-        if (kept >= f.keepSeeds) break;
+        if (kept >= most || leaving && kept + it.count > most && kept) break;
         keepSlots.add(it.slot); kept += it.count;
       }
     }
@@ -281,7 +288,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
       const drops = Object.values(bot.entities || {}).filter(e => e && e !== bot.entity && e.name === "item" && e.position && !tried.has(e.id)
         && area.insideFlat(e.position) && e.position.y >= area.lo.y - 1 && e.position.y <= area.hi.y + 2 && e.position.distanceTo(me) < 24)
         .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
-      if (!drops.length) return;
+      if (!drops.length) return false;
       if (isNight()) return;
       const e = drops[0]; tried.add(e.id);
       if (full(farmOf())) return;
@@ -289,6 +296,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
       try { await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 8000); } catch (err) { if (!active) return; }
       await nap(speedDelay(bot, "wait", 150));
     }
+    return active;   // there may be more
   }
 
   async function work(jobs, f, area) {
@@ -418,6 +426,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
           if (crop) sow.push({ ...j, crop }); else noSeed(j.crop);
         }
         const jobs = [...ripe, ...sow];
+        if (!jobs.length && once) { for (let n = 0; n < 4 && active && !full(f) && await collect(area); n++); if (!active) break; last = true; const left = plan(f); if (carried(left)) await deliver(f, "the field is done"); return finish({ ok: true, message: `harvested ${state.harvested}, planted ${state.planted}, delivered ${state.delivered}` }); }
         if (!jobs.length) {
           if (carried(dump) >= f.deliverIdleAt) { await deliver(f, "nothing ripe right now"); continue; }
           const capped = [...enabled].filter(n => !want(n)).map(label);
@@ -427,16 +436,20 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
         const harvests = jobs.filter(j => j.type !== "plant").length, plants = jobs.length - harvests;
         set("farming", `${harvests ? `${harvests} ripe` : ""}${harvests && plants ? ", " : ""}${plants ? `${plants} to plant` : ""}`, state.status !== "farming" ? "info" : undefined);
         const done = await work(ripe.length ? ripe.slice(0, 64) : sow.slice(0, 64), f, area);
+        if (!done && once && ++misses > 2) { last = true; if (carried(plan(f))) await deliver(f, "nothing more to reach"); return finish({ ok: false, message: `couldn't reach ${jobs.length} spots` }); }
         if (!done) { set("waiting", `couldn't reach or work any of the ${jobs.length} spots; trying again in ${f.idleSeconds}s${state.noSeeds.length ? ` (no seeds for ${state.noSeeds.map(label).join(", ")})` : ""}`); await rest(f.idleSeconds * 1000); }
       } catch (e) {
         if (!active) break;
         if (e.night) { await nap(200); continue; }   // the night watch stopped a walk: the night branch takes over
+        if (once && ++misses > 2) return finish({ ok: false, message: e.message });
         set("paused", `${e.message}; trying again in 30s`, "alert");
         log("warn", `Farming: ${e.message}`);
         await rest(30000);
       }
     }
   }
+
+  function finish(r) { stop(); once(r); }
 
   // 1.1.3: the night watch runs on its own timer, so no harvest pass, walk or wait holds it up.
   // At nightfall (or an untrusted clock, or a mob at the farm) it stops the walk and the digging

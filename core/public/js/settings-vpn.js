@@ -23,6 +23,7 @@
   <div style="margin-top:8px"><button class="action" type="button" data-speed-reset>Forget learned pace</button></div>
 </div>
 <div class="set-block" id="sv-fly"></div>
+<div class="set-block" id="sv-cores"></div>
 <div class="set-block">
   <h3>Minecraft server</h3>
   <p class="muted">The server every bot connects to. A change applies to each bot the next time it connects (switch it off and on to reconnect now).</p>
@@ -262,7 +263,7 @@
     const box = document.createElement("div"); box.className = "set-block";
     box.innerHTML = `<h3>Updates</h3><p id="sv-update-note" role="status"></p>
 <label class="inline"><input type="checkbox" id="sv-update-auto"> Install updates automatically</label>
-<p class="muted">The bots leave the server for a minute or two and come back after the update. It waits until you aren't using this window.</p>
+<p class="muted">The bots leave the server for a minute or two and come back after the update. TorikBot looks for one every time it starts, before the bots log in, and from time to time while it runs. Then it waits until you haven't used this window for 5 minutes, half an hour at most.</p>
 <div style="margin-top:8px"><button class="action" type="button" id="sv-update-go"></button></div>`;
     sec.append(box);
     const auto = $s(box, "#sv-update-auto"), go = $s(box, "#sv-update-go"), note = $s(box, "#sv-update-note");
@@ -279,7 +280,7 @@
     show(now); setInterval(() => { if (!sec.hidden) call().then(show, () => {}); }, 2000);
   }
   function mountGeneral(sec) {
-    mountSpeed(sec); window.torikFlight?.mount(sec);
+    mountSpeed(sec); window.torikFlight?.mount(sec); window.torikCores?.mount(sec);
     if (window.torikPlugins?.localOnly) mountUpdates(sec);
     try { $s(sec, "#sv-tz").innerHTML = (Intl.supportedValuesOf?.("timeZone") || []).map(z => `<option value="${z}">`).join(""); } catch {}
     $s(sec, "#sv-server").onsubmit = e => { e.preventDefault(); const f = e.target; send(sec, "/api/settings/server", "PUT", { host: f.host.value, port: f.port.value }, "Server saved. Bots use it on their next connection"); document.activeElement?.blur(); };
@@ -323,12 +324,12 @@
     mount: sec => mount(sec, id),
     async onShow(sec) {
       schedDirty = false;
-      if (id === "general") { loadSpeed(sec); window.torikFlight?.load(sec); }
+      if (id === "general") { loadSpeed(sec); window.torikFlight?.load(sec); window.torikCores?.load(sec); }
       try { await load(sec); } catch (e) { ui().toast(e.message); }
       if (id === "vpn" && !locs) ui().api("/api/settings/windscribe/locations").then(l => { locs = l; drawLocations(sec); }).catch(e => { $s(sec, "#sv-loc-note").textContent = "Could not load Windscribe locations: " + e.message; });
       else if (id === "vpn" && !$s(sec, "#sv-add").region.options.length) drawLocations(sec);
       clearInterval(timer);
-      timer = setInterval(() => { if (sec.hidden) { clearInterval(timer); return; } ui().api("/api/settings/vpn").then(d => { data = d; draw(sec); }).catch(() => {}); if (id === "general") { loadSpeed(sec); window.torikFlight?.load(sec); } }, 5000);
+      timer = setInterval(() => { if (sec.hidden) { clearInterval(timer); return; } ui().api("/api/settings/vpn").then(d => { data = d; draw(sec); }).catch(() => {}); if (id === "general") { loadSpeed(sec); window.torikFlight?.load(sec); window.torikCores?.load(sec); } }, 5000);
     }
   });
   page("general", "General", "Bot speed (Vanilla or Fast), the Minecraft server your bots connect to, and log in / log out times.");

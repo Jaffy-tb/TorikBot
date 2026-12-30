@@ -20,8 +20,8 @@ function init(ctx) {
   const teleport = lib("teleport");   // says so when core is too old
   if (!teleport?.teleportStill) throw new Error("this plugin needs TorikBot core rc.27 or newer");
   const shared = () => globalThis.TorikBotShared ||= {};
-  // Gathering its own list or for a request. Without the Gathering plugin no bot does.
-  const gathers = id => { try { return !!shared().jobs?.gathering?.has?.(id) || !!shared().gathering?.onRequest?.(id); } catch { return false; } };
+  // Out in the wild for its job: gathering (its own list or a request) or building.
+  const gathers = id => { try { return !!shared().jobs?.gathering?.has?.(id) || !!shared().gathering?.onRequest?.(id) || !!shared().jobs?.building?.has?.(id); } catch { return false; } };
   const saved = createSaved(ctx.db, { gathers }), homes = createHomes(saved), overrides = createOverrides();
   const guards = new Map();           // bot id -> guard of its connection
   const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -73,6 +73,8 @@ function init(ctx) {
     isEscaping: id => ask(id, g => g.escape.isEscaping(), false),
     isFlying: id => ask(id, g => !!g.options.flight, false),
     isNearHome: id => ask(id, g => saved.options(id).homeSafe && g.nearHome(), false),
+    isRescuing: id => ask(id, g => g.rescue.active(), false),
+    isSteering: id => ask(id, g => g.rescue.steers(), false),   // moves the bot by itself right now
     isResting: id => ask(id, g => g.atBase(), false),
     isHiding: id => !!saved.hiding.get(id),
     isFleeing: id => !!saved.fleeing.get(id),

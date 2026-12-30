@@ -388,6 +388,17 @@ test("supply chests empty: takes the trade item from the storage network (counts
   assert.equal(r.trades, 2, JSON.stringify(r));
 });
 
+test("what was bought or made for something else stays in storage", async () => {
+  const net = { items: [...Array(3)].map(() => ({ name: "wheat", count: 64, type: 1, stackSize: 64 })).concat(Array(24).fill(null)), title: "Wheat storage" };
+  const vs = [{ at: [10, 64, 0], profession: 5, offers: [{ input: "wheat", price: 20, uses: 0, max: 2 }] }];
+  const s = store.create(db()), left = () => net.items.filter(i => i?.name === "wheat").reduce((m, i) => m + i.count, 0);
+  s.setConfig({ inputItem: "wheat", profession: "farmer", supplyChests: [], freeSlots: 1, emeraldTarget: "chest", returnLeftovers: false, autoFindSupply: false });
+  const storage = { stock: n => n === "wheat" ? left() : 0, sources: n => n === "wheat" && left() ? [{ chest: { id: 1, x: 5, y: 64, z: 5, name: "Wheat storage" }, count: left() }] : [], reportContents() {}, unpack() { throw new Error("nothing is boxed"); } };
+  const bot = world({ chests: { "5,64,5": net }, villagers: vs });
+  await runCycle({ bot, cfg: s.tradeConfig("main"), storage, crafting: { heldBack: n => n === "wheat" ? 128 : 0 }, goals, walk: walkOf(bot), say: () => {}, check: () => {}, store: s });
+  assert.equal(left(), 128);
+});
+
 test("none in storage either: asks the crafting bot for a shulker box worth", async () => {
   const supply = { items: [{ name: "wheat", count: 30, type: 1, stackSize: 64 }].concat(Array(26).fill(null)), title: "Wheat" };
   const vs = [{ at: [10, 64, 0], profession: 5, offers: [{ input: "wheat", price: 20, uses: 0, max: 1 }] }];
@@ -395,10 +406,10 @@ test("none in storage either: asks the crafting bot for a shulker box worth", as
   const s = store.create(db());
   s.setConfig({ inputItem: "wheat", profession: "farmer", supplyChests: [{ x: 0, y: 64, z: 5 }], freeSlots: 1, emeraldTarget: "chest", returnLeftovers: false, whenOut: "request" });
   const asked = [];
-  const crafting = { request: (item, n, o) => { asked.push([item, n, o.requester]); return { id: 7, item, count: n, status: "queued" }; }, orderStatus: () => ({ status: "queued", made: 0, count: 1728 }) };
+  const crafting = { request: (item, n, o) => { asked.push([item, n, o.requester, o.purpose]); return { id: 7, item, count: n, status: "queued" }; }, orderStatus: () => ({ status: "queued", made: 0, count: 1728 }) };
   const storage = { stock: () => 0, sources: () => [], reportContents() {} };
   const r = await runCycle({ bot, cfg: s.tradeConfig("main"), storage, crafting, goals, walk: walkOf(bot), say: () => {}, check: () => {}, store: s });
-  assert.deepEqual(asked[0].slice(0, 2), ["wheat", 1728]);
+  assert.deepEqual(asked[0].slice(0, 2), ["wheat", 1728]); assert.equal(asked[0][3], "trade", "nothing is bought for it");
   assert.match(r.message, /crafting asked for 1728 wheat \(order #7\)/);
 });
 

@@ -18,12 +18,13 @@ Two ongoing jobs never share a bot. Emerald trading and Librarian can't be pause
 - **Gathering bots** that take requests: Auto bots whose job is Gathering, or Auto bots with "Gathering requests" ticked. They mine the item (after /rtp by default, or at their own Gathering spot), take it home to the dumpchest, then go back to what they were doing.
 
 - **Buying** (1.1.0): what neither can get is bought from the server's shop by the crafting bot, if you switched that on on the Crafting page (Crafting 1.8.0). Its limits are there too.
+- **What it's for** (1.2.0): a request may carry a `purpose`. For `"trade"` (to be sold to villagers) nothing is ever bought, nor anything further down its chain.
 
 Loop guards: an item already in a request's chain is never asked for again in that chain; a chain is at most 3 long (setting); an open request for the same item is shared; an item whose request failed isn't asked for again for 10 minutes (setting).
 
 ## Shared API (`globalThis.TorikBotShared.controller`, version 1)
 
-`allows(id, job)`, `mode(id)`, `jobsOf(id)`, `acquire(id, owner, {reason, dump})` → lease with `release()`, `busy(id)`, `hold(id, job)`, `request({kind, item, count, from, ref, chain})`, `supply({from, ref, items, chain})`, `need({kind: "fuel"|"input", item, count, ref})`, `status(ids)`, `routeFor(item)` ("gather", "smelt", "buy" or null), `gets(item)` (the same without "buy"), `dropBuys(ref)`.
+`allows(id, job)`, `mode(id)`, `jobsOf(id)`, `acquire(id, owner, {reason, dump})` → lease with `release()`, `busy(id)`, `hold(id, job)`, `request({kind, item, count, from, ref, chain, purpose})`, `supply({from, ref, items, chain, purpose})`, `need({kind: "fuel"|"input", item, count, ref})`, `status(ids)`, `routeFor(item, purpose)` ("gather", "smelt", "buy" or null), `gets(item)` (the same without "buy"), `dropBuys(ref)`.
 
 Job plugins register `TorikBotShared.jobs[name] = { label, kind: "ongoing"|"on-demand", has(id), pause?(id), resume?(id, {back}) }`.
 

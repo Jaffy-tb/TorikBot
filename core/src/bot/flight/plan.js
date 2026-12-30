@@ -4,6 +4,7 @@
 // bots together. The result is pulled straight afterwards.
 //   plan(ctx) -> { end: "goal" | "closer" | "none", points: [Vec3], h, edge }
 // ctx: { air, from, goal, over: may it fly over the void, lands: must the end be a place to stand,
+//        urgent: it hangs over the void, so no queue and longer slices,
 //        rule(x, y, z): cost of a place for walking (100 = keep out), refuse(x, y, z): not here, stop() }
 const { Vec3 } = require("vec3");
 const SLICE_MS = 6, REST_MS = 4, MAX_NODES = 12000, MAX_MS = 800, KEEP_OUT = 40, WEIGHT = 1.6, LOW = 3;
@@ -26,6 +27,7 @@ class Heap {
 let line = Promise.resolve();
 const stats = { plans: 0, nodes: 0, ms: 0, goal: 0, closer: 0, none: 0, across: 0 };
 function plan(ctx) {
+  if (ctx.urgent) return search(ctx);   // a bot over the void doesn't wait for others, nor rests as much
   const mine = line.then(() => search(ctx));
   line = mine.catch(() => {});
   return mine;
@@ -99,7 +101,7 @@ function across({ air, from, goal, over = false, rule = null }, t) {
   }
   return null;
 }
-async function find({ air, from, goal, over = false, lands = true, rule = null, refuse = null, stop = () => false }) {
+async function find({ air, from, goal, over = false, lands = true, rule = null, refuse = null, stop = () => false, urgent = false }) {
   const t0 = Date.now(), none = { end: "none", points: [], h: Infinity, edge: false };
   const sx = Math.floor(from.x), sy = Math.floor(from.y + 1e-3), sz = Math.floor(from.z);
   air.fresh();
@@ -146,7 +148,7 @@ async function find({ air, from, goal, over = false, lands = true, rule = null, 
     const n = heap.pop();
     if (n.g > best.get(id(n.x, n.y, n.z))) continue;
     if (++nodes > MAX_NODES || busy > MAX_MS) break;
-    if ((nodes & 31) === 0 && Date.now() - slice > SLICE_MS) { busy += Date.now() - slice; await wait(REST_MS); if (stop()) return none; air.fresh(); slice = Date.now(); }
+    if ((nodes & 31) === 0 && Date.now() - slice > (urgent ? 3 * SLICE_MS : SLICE_MS)) { busy += Date.now() - slice; await wait(urgent ? 0 : REST_MS); if (stop()) return none; air.fresh(); slice = Date.now(); }
     if (n.h < nearest.h) nearest = n;
     if (stand(n) && ends(goal, place(n.x, n.y, n.z))) { found = n; break; }
     for (const [dx, dy, dz, d] of MOVES) {

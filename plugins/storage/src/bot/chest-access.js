@@ -103,7 +103,7 @@ function reachHit(bot,blocks){
  return best;
 }
 const CHUNK_NEAR=96,CHUNK_WAIT={tries:20,ms:250};
-async function approach(bot,chest){
+async function approach(bot,chest,again=false){
  if(chest.y<storageMinY)throw Error(`Container excluded below Y ${storageMinY}`);
  cancel.activity('Checking chest access',{target:label(chest)});
  await ready(bot);require('../config/speed').applyMovement(bot);cancel.navigationCheck();const p=new Vec3(chest.x,chest.y,chest.z);
@@ -145,7 +145,13 @@ async function approach(bot,chest){
  // Last resort: an open side of the chest within reach. The server allows the click
  // without a clear view of it (a player's own client opens such chests).
  hit=reachHit(bot,targets());if(hit){log('warn','Opening a container without a clear line of sight to it',{chestId:chest.id,name:label(chest),face:key(hit.direction),distance:hit.distance.toFixed(2)});return hit;}
- if(last==='No unobstructed standing position'||!candidates.length)try{last=blockedReason(bot,targets())+(last!=='No unobstructed standing position'?`; last walk: ${last}`:'')+`; the bot ended at ${key(bot.entity.position.floored())}${lastSpot?` (in the spot ${key(lastSpot)})`:''}`;}catch{}
+ // 1.29.5: free spots see the chest and there is no way to them: the bot is shut in (or the chest is).
+ // What surrounds the chest doesn't matter then, and made every chest a problem of its own in the reports.
+ const shutIn=/no path/i.test(last)&&standingCandidates(bot,targets()).length>0;
+ if(shutIn){
+  if(!again&&await require('./go-home').wayBackIn(bot,ck))return approach(bot,chest,true);
+  log('info','No way to the container',{chestId:chest.id,name:label(chest),reason:blockedReason(bot,targets())});last=`the bot finds no way there from ${key(bot.entity.position.floored())}. Is it shut in, or is a door or wall in between?`;}
+ else if(last==='No unobstructed standing position'||!candidates.length)try{last=blockedReason(bot,targets())+(last!=='No unobstructed standing position'?`; last walk: ${last}`:'')+`; the bot ended at ${key(bot.entity.position.floored())}${lastSpot?` (in the spot ${key(lastSpot)})`:''}`;}catch{}
  throw Error(`Cannot access ${label(chest)} (#${chest.id??'?'}, ${chest.role||'unknown role'}, ${key(p)}): ${last}`);
 }
 // Both halves of a double chest open the same inventory. If the other half has its
@@ -162,7 +168,7 @@ async function open(bot,chest){
  const leases=require('../storage/leases'),lk=leaseKey(bot,chest);
  try{
   const w=await openLeased(bot,chest,lk);
-  leases.bind(bot,lk,w);return w;
+  leases.bind(bot,lk,w);require('./go-home').reached(bot);return w;
  }catch(e){leases.release(bot,lk);throw e;}
 }
 async function openLeased(bot,chest,lk){

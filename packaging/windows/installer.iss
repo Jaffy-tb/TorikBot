@@ -128,9 +128,10 @@ begin
   How := ExpandConstant('{param:relaunch|}');
   if (How = '') or not FolderKnown then
     Exit;
+  // As it was: without a window, minimised, or behind the window somebody is using.
   Param := '';
-  if How = 'hidden' then
-    Param := '--hidden';
+  if (How = 'hidden') or (How = 'minimized') or (How = 'behind') then
+    Param := '--' + How;
   Exec(ExpandConstant('{app}\window\{#AppName}.exe'), Param, ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
 end;
 

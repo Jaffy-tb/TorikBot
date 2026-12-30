@@ -81,26 +81,43 @@ async function site(answers = []) {
 }
 const make = (o = {}) => reporter.create({ dataDir: o.dataDir || tmp(), core: "1.0.0-rc.1", env: {}, bots: () => [{ name: "Main Bot", username: "Digger_99" }], plugins: () => [{ name: "storage", version: "1.2.3" }], settings: { reportUrl: o.url }, ...o });
 
-test("off by default: nothing is kept or sent; the preview still works", async () => {
-  const s = await site(), r = make({ url: s.url });
-  r.onEntry(entry("boom"));
-  assert.equal((await r.send()).sent, 0); assert.equal(s.got.length, 0);
-  assert.equal(r.status().enabled, false); assert.equal(r.status().asked, false); assert.equal(r._entries.size, 0);
-  assert.equal(r.preview([entry("[Digger_99] boom")])[0].message, "[<bot>] boom");
-  await s.close();
-});
-test("the server's address goes in its own field, only after a yes to it", async () => {
+test("on by default, but nothing goes out before the notice was shown and five minutes went by", async () => {
   let t = 1e12; const s = await site(), dataDir = tmp();
   const o = { url: s.url, dataDir, now: () => t, server: () => ({ host: "play.example.org", port: 25570 }), hosts: () => ["play.example.org"] };
-  let r = make(o); r.setEnabled(true);
-  assert.equal(r.status().server, null, "a yes to reports alone doesn't cover the address");
+  let r = make(o); r.onEntry(entry("boom"));
+  assert.equal(r.status().enabled, true); assert.equal(r.status().server, true); assert.equal(r.status().notice, "all"); assert.equal(r.status().waitsForNotice, true);
+  t += 86400000; assert.equal((await r.send()).sent, 0); assert.equal(s.got.length, 0, "never shown: never sent");
+  const lines = []; const st = make({ ...o, log: (l, m) => lines.push(m) }).start(); st.stop(); assert.match(lines.join("\n"), /TORIKBOT_REPORTS=off/); assert.equal(st.status().waitsForNotice, true, "the line in the log isn't the notice"); r = make(o); r.onEntry(entry("boom"));
+  r.setTold(); t += 4 * 60000; r.setTold(); assert.equal((await r.send()).sent, 0); assert.equal(s.got.length, 0);
+  t += 60000; assert.equal((await r.send()).sent, 1, "seeing it twice doesn't start the time again");
+  assert.equal(s.got[0].reports[0].context.server, "play.example.org:25570");
+  assert.equal(r.status().notice, "all", "it stays until someone answers"); assert.equal(make(o).status().waitsForNotice, false, "remembered");
+  await s.close();
+});
+test("a no from before stays a no, for the reports and for the address", async () => {
+  const s = await site(), dataDir = tmp(), dir = spool.dirFor(dataDir); fs.mkdirSync(dir, { recursive: true });
+  spool.writeJson(path.join(dir, "config.json"), { enabled: false });
+  let r = make({ url: s.url, dataDir }); r.setTold(); r.onEntry(entry("boom"));
+  assert.equal(r.status().enabled, false); assert.equal(r.status().notice, null); assert.equal(r._entries.size, 0);
+  assert.equal(spool.note(dir, { kind: "startup", message: "no" }, {}), false); assert.equal((await r.send()).sent, 0);
+  assert.equal(r.preview([entry("[Digger_99] boom")])[0].message, "[<bot>] boom");
+  fs.writeFileSync(path.join(dir, "config.json"), "{ half"); assert.equal(spool.enabled(dir, {}), false, "a choice that can't be read");
+  spool.writeJson(path.join(dir, "config.json"), { enabled: true, server: false });
+  r = make({ url: s.url, dataDir, server: () => ({ host: "play.example.org" }) }); r.onEntry(entry("boom")); await r.send();
+  assert.equal(r.status().notice, null); assert.equal(s.got.length, 1); assert.ok(!JSON.stringify(s.got[0]).includes("example.org"));
+  await s.close();
+});
+test("who chose reports before the address was part of them is told first", async () => {
+  let t = 1e12; const s = await site(), dataDir = tmp();
+  const o = { url: s.url, dataDir, now: () => t, server: () => ({ host: "play.example.org", port: 25570 }), hosts: () => ["play.example.org"] };
+  const r = make(o); r.setEnabled(true); assert.equal(r.status().notice, "server");
   r.onEntry(entry("lost play.example.org one")); await r.send();
-  assert.ok(!JSON.stringify(s.got[0]).includes("example.org"));
-  r.setServer(true); r.onEntry(entry("lost play.example.org two")); await r.send();
+  assert.equal(s.got.length, 1); assert.ok(!JSON.stringify(s.got[0]).includes("example.org"));
+  r.setTold(); t += 5 * 60000; r.onEntry(entry("lost play.example.org two")); await r.send();
   assert.equal(s.got[1].reports[0].context.server, "play.example.org:25570");
   assert.equal(s.got[1].reports[0].message, "lost <server> two");
   assert.equal(JSON.stringify(s.got[1]).split("example.org").length, 2, "only in its own field");
-  assert.equal(make(o).status().server, true, "remembered");
+  r.setServer(true); assert.equal(make(o).status().notice, null, "answered");
   r.onEntry(entry("three things")); r.setServer(false); await r.send();
   assert.ok(!JSON.stringify(s.got[2]).includes("example.org")); assert.equal(r.previewServer(), null);
   await s.close();
@@ -172,7 +189,6 @@ test("only https, or this machine", async () => {
 });
 test("notes from a failed start and a killed run are sent by the next run", async () => {
   const dataDir = tmp(), dir = spool.dirFor(dataDir), s = await site();
-  assert.equal(spool.note(dir, { kind: "startup", message: "no" }, {}), false, "nothing kept before a yes");
   let r = make({ url: s.url, dataDir }); r.setEnabled(true);
   spool.writeJson(path.join(dir, "running.json"), { core: "1.0.0-rc.0", at: "2026-01-01T00:00:00.000Z", uptimeSec: 9, rssMb: 7 });
   assert.equal(spool.note(dir, { kind: "startup", component: "core", version: "1.0.0-rc.0", message: "failed at 1, 2, 3", stack: "Error: x\n    at a (/app/core/src/app.js:1:1)" }, {}), true);
@@ -184,7 +200,8 @@ test("notes from a failed start and a killed run are sent by the next run", asyn
 });
 test(".env wins over the switch, and a no clears what was waiting", () => {
   const on = make({ env: { TORIKBOT_REPORTS: "on" } }); assert.equal(on.status().enabled, true); assert.throws(() => on.setEnabled(false), /\.env/);
-  const r = make(); r.setEnabled(true); r.onEntry(entry("boom")); assert.equal(r.status().waiting, 1); r.setEnabled(false); assert.equal(r.status().waiting, 0); assert.equal(r.status().asked, true);
+  const r = make(); r.setEnabled(true); r.onEntry(entry("boom")); assert.equal(r.status().waiting, 1); r.setEnabled(false); assert.equal(r.status().waiting, 0); assert.equal(r.status().notice, null);
+  const off = make({ env: { TORIKBOT_REPORTS: "off" } }); assert.equal(off.status().enabled, false); assert.equal(off.status().notice, null);
 });
 test("a dropped connection and a console word kept out of the chat are not reported", () => {
   const seen = m => make().preview([entry(m)]).length;

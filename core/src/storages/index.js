@@ -23,6 +23,7 @@ const fs = require("fs");
 const path = require("path");
 const { EventEmitter } = require("events");
 const context = require("../tasks/context");
+const place = require("../threads/place");
 const { createQueue } = require("../tasks/queue");
 const { freshCopy } = require("../plugins/fresh-copy");
 const { halves } = require("../shared/open");
@@ -43,6 +44,14 @@ function createStorages({ core, host, dir, pluginDir }) {
   const events = new EventEmitter(), running = new Map();   // id -> the storage at work
   const mainShared = () => (globalThis.TorikBotShared = globalThis.TorikBotShared || {});
   let saved = null;
+  // With bots in several threads (threads/hub.js) each storage is at work in one of them. Another thread's
+  // changes to the list are taken over into the records that are in use here.
+  const elsewhere = id => !place.storageHere(id);
+  db.onOtherWrite?.(KEY, () => {
+    if (!saved) return; const old = saved.list; saved = null; read();
+    saved.list = saved.list.map(r => { const was = old.find(o => o.id === r.id); return was ? Object.assign(was, r) : r; });
+    for (const r of saved.list) running.get(r.id)?.meetAll(); bots.rolesChanged?.(); events.emit("changed");
+  });
   function read() {
     if (saved) return saved;
     let v = null; try { v = JSON.parse(db.prepare("SELECT value FROM settings WHERE key=?").get(KEY)?.value || "null"); } catch {}
@@ -100,8 +109,8 @@ function createStorages({ core, host, dir, pluginDir }) {
     st.shared.jobs = {};
     routes(st);
     st.plugin = freshCopy(pluginDir);
-    st.plugin.init(host.createContext("storage", { ...core, connection: conn, bots: view, queue, db: own, log: say, router, registry, storageOff: false, storages: null,
-      own: { shared: st.shared, trip: () => { let c = {}; try { c = JSON.parse(db.prepare("SELECT value FROM settings WHERE key='inventory_drop_config'").get()?.value || "{}"); } catch {} return { homeCommand: c.homeCommand, rtpCommand: c.rtpCommand, tripWaitSeconds: c.tripWaitSeconds }; }, storage: { id: rec.id, name: rec.name, dimension: rec.dimension } } }));
+    require("../system/load/meter").forPart("plugin:storage", () => st.plugin.init(host.createContext("storage", { ...core, connection: conn, bots: view, queue, db: own, log: say, router, registry, storageOff: false, storages: null,
+      own: { shared: st.shared, trip: () => { let c = {}; try { c = JSON.parse(db.prepare("SELECT value FROM settings WHERE key='inventory_drop_config'").get()?.value || "{}"); } catch {} return { homeCommand: c.homeCommand, rtpCommand: c.rtpCommand, tripWaitSeconds: c.tripWaitSeconds }; }, storage: { id: rec.id, name: rec.name, dimension: rec.dimension } } })));
     st.api = st.shared.storage;
     for (const [from, to] of [["changed", "task"], ["progress", "progress"]]) queue.events.on(from, t => events.emit(to, { ...t, storage: rec.id }));
     running.set(rec.id, st);
@@ -110,7 +119,7 @@ function createStorages({ core, host, dir, pluginDir }) {
   const plainWorld = d => String(d || "").replace(/^minecraft:/, "").replace(/^the_/, "") || null;
   function start() {
     if (!pluginDir) return;
-    for (const rec of records()) if (!running.has(rec.id)) try { open(rec); } catch (e) { log("error", `The storage "${rec.name}" could not be started: ${e.message}`, { stack: String(e.stack || "").split("\n").slice(0, 8).join("\n") }); }
+    for (const rec of records()) if (!running.has(rec.id) && !elsewhere(rec.id)) try { open(rec); } catch (e) { log("error", `The storage "${rec.name}" could not be started: ${e.message}`, { stack: String(e.stack || "").split("\n").slice(0, 8).join("\n") }); }
   }
 
   // ---- the dashboard's routes of one storage (web pages send its number along) ----
@@ -239,7 +248,8 @@ function createStorages({ core, host, dir, pluginDir }) {
   bots.onConnect?.((bot, { id }) => { botIds.set(bot, id); const r = recordOf(id); if (r) running.get(r.id)?.met(bot, id); });
 
   return {
-    ...api, api, events, start, middleware, make, join, leave, setStorageBot, setReady, rename, remove, isStorageBot, forTask, get: id => running.get(Number(id)) || null,
+    ...api, api, events, start, elsewhere, closeOne: id => { const st = running.get(Number(id)); if (st) { running.delete(st.rec.id); close(st); } },
+    commands: () => [...running.values()].flatMap(st => [...st.registry.commands.keys()]), middleware, make, join, leave, setStorageBot, setReady, rename, remove, isStorageBot, forTask, get: id => running.get(Number(id)) || null,
     // One storage's storage bot by its id (null: it isn't one).
     workerFor: id => isStorageBot(id) ? running.get(recordOf(id).id) || null : null,
     forBuild: build => records().find(r => r.build != null && r.build === build)?.id ?? null,

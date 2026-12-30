@@ -63,14 +63,16 @@ module.exports = {
     // Red matter counts as makeable once the Matter Condenser's position is set.
     const canMake = (reg, name) => recipes.recipesFor(reg).has(name) || (name === condenser.KEY && !!store.config().condenser);
     // Not to be made, but the shop may have it (1.8.0). An order for it is a purchase.
-    const toBuy = (reg, name) => worker.buying.itself(reg, name);
+    // what: what it's for (src/purpose.js).
+    const purposeOf = (name, requester = null, purpose = null) => worker.purpose.of({ item: name, requester, purpose });
+    const toBuy = (reg, name, what = purposeOf(name)) => worker.buying.itself(reg, name, undefined, what);
     // Leather can also be made from rabbit hide: with that in storage it's crafted.
-    const addOrder = (reg, name, n, requester = null) => {
+    const addOrder = (reg, name, n, requester = null, purpose = null) => {
       const api = worker.storageApi();
-      const buy = toBuy(reg, name) && !(canMake(reg, name) && api && !recipes.plan(reg, [{ name, count: n }], x => api.stock(x, { plain: true })).missing.size);
-      return store.add(name, n, buy ? { type: "buy" } : null, requester);
+      const buy = toBuy(reg, name, purposeOf(name, requester, purpose)) && !(canMake(reg, name) && api && !recipes.plan(reg, [{ name, count: n }], x => api.stock(x, { plain: true })).missing.size);
+      return store.add(name, n, buy ? { type: "buy" } : null, requester, purpose);
     };
-    const canGet = (reg, name) => canMake(reg, name) || toBuy(reg, name);
+    const canGet = (reg, name, what = purposeOf(name)) => canMake(reg, name) || toBuy(reg, name, what);
     const noRecipe = (reg, name) => name === condenser.KEY ? "Red Matter is made in the Matter Condenser: set its position in Settings on the Crafting page first" : `${recipes.nameLabel(reg, name)} has no crafting recipe`;
     function parseItems(body) {
       const list = Array.isArray(body?.items) ? body.items : body?.item ? [{ name: body.item, count: body.count }] : [];
@@ -81,7 +83,7 @@ module.exports = {
         const name = itemName(x.name);
         const count = Math.floor(Number(x.count));
         if (!Number.isSafeInteger(count) || count < 1 || count > 100000) throw err(400, `How many ${name}? (1 to 100000)`);
-        if (!canGet(reg, name)) { const why = worker.buying.whyNot(name); throw err(400, `${noRecipe(reg, name)}${why ? `, and ${why}` : ""}`); }
+        if (!canGet(reg, name)) { const why = worker.buying.whyNot(name, purposeOf(name)); throw err(400, `${noRecipe(reg, name)}${why ? `, and ${why}` : ""}`); }
         return { name, count };
       });
     }
@@ -147,7 +149,7 @@ module.exports = {
       const api = worker.storageApi(); if (!api) throw err(409, "Needs the storage plugin 1.17.0 or newer");
       const reg = registry();
       const red = items.filter(x => x.name === condenser.KEY).reduce((n, x) => n + x.count, 0), rest = items.filter(x => x.name !== condenser.KEY);
-      const p = recipes.plan(reg, rest, n => api.stock(n, { plain: true }), worker.planOpts());
+      const p = recipes.plan(reg, rest, n => api.stock(n, { plain: true }), worker.planOpts(rest.length === 1 ? purposeOf(rest[0].name) : "order"));
       if (red) {
         const need = Math.ceil(red / condenser.MAKES) * condenser.PER, spare = Math.max(0, api.stock(condenser.BLOCK, { plain: true }) - store.config().condenserKeepBlocks), have = Math.min(need, spare);
         if (have) p.take.set(condenser.BLOCK, (p.take.get(condenser.BLOCK) || 0) + have);
@@ -225,14 +227,15 @@ module.exports = {
     // for items (librarian) can use a different Bring-To chest when there is one.
     // request(): other plugins queue an order (librarian asks for books when it runs low).
     // An open order for the same item from the same requester is reused, not doubled.
-    function request(item, count, { requester = "plugin" } = {}) {
+    // purpose: "trade" for what is sold to villagers, so nothing is bought for it. Else it's for that item itself.
+    function request(item, count, { requester = "plugin", purpose = null } = {}) {
       const name = itemName(item), n = Math.floor(Number(count));
       if (!Number.isSafeInteger(n) || n < 1 || n > 100000) throw err(400, "count must be 1 to 100000");
-      if (!canGet(registry(), name)) throw err(400, noRecipe(registry(), name));
+      if (!canGet(registry(), name, purposeOf(name, requester, purpose))) throw err(400, noRecipe(registry(), name));
       if (store.config().botId == null) throw err(409, "no crafting bot is set (Jobs → Crafting)");
       const open = store.active().find(o => o.item === name && o.requester === requester);
       if (open) return open;
-      const o = addOrder(registry(), name, n, String(requester).slice(0, 40));
+      const o = addOrder(registry(), name, n, String(requester).slice(0, 40), purpose);
       ctx.log("info", `[crafting] ${requester} asked for ${n} ${name} (order #${o.id})`);
       setTimeout(() => worker.tick().catch(e => ctx.log("warn", `[crafting] ${e.message}`)), 50);
       return o;
@@ -262,10 +265,10 @@ module.exports = {
     // held: amounts of items the asker takes from storage itself. { made: [items with a recipe], take, missing }.
     function preview(items, held = {}) {
       const reg = registry(), api = worker.storageApi(), able = items.filter(i => canMake(reg, i.name));
-      const p = recipes.plan(reg, able, n => Math.max(0, (api?.stock?.(n, { plain: true }) || 0) - (held[n] || 0)), worker.planOpts());
+      const p = recipes.plan(reg, able, n => Math.max(0, (api?.stock?.(n, { plain: true }) || 0) - (held[n] || 0)), worker.planOpts(able.length === 1 ? able[0].name : "build"));
       return { made: able.map(i => i.name), take: Object.fromEntries(p.take), missing: Object.fromEntries(p.missing) };
     }
-    sharedAll.crafting = { ...require("./src/buy-api").create({ store, worker, registry, log: ctx.log }), consumes, preview, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
+    sharedAll.crafting = { ...require("./src/buy-api").create({ store, worker, registry, log: ctx.log }), consumes, preview, heldBack: worker.purpose.heldBack, supplyChestId: () => { const v = store.config().supplyChestId; return v == null ? null : Number(v); }, busyOn,
       request };
 
     ctx.status.add?.(() => ({ crafting: worker.status() }));

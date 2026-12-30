@@ -65,6 +65,18 @@ program, Electron and the better-sqlite3 Linux build, each checked against a fix
 `dist/`. The window is the same code as on Windows (`packaging/windows/window`); `packaging/linux/window` holds what
 differs.
 
+## Error reports
+
+When something goes wrong, TorikBot sends a report to its website (toriknet.workers.dev), so the bug can be fixed.
+It holds the error text, where in the code it happened, version numbers, a random id for your install and the address
+of the Minecraft server your bots play on. Bot names, coordinates and logins are taken out first, and so are the names
+of players TorikBot has seen online. Addresses in a home network are never sent.
+
+The dashboard shows a notice about it first, and nothing is sent before someone has seen it. You can switch off the
+reports, or only the server's address, in that notice or on the Errors page, where you can also see what would be sent.
+`TORIKBOT_REPORTS=off` in the `.env` file switches the reports off as well. If you said no in an earlier version, it
+stays off.
+
 ## License
 
 GPL-3.0 (`LICENSE`). Other people's software: `THIRD_PARTY_NOTICES.md`. Many servers don't allow bots, so check your server's rules.

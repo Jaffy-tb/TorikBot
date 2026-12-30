@@ -131,6 +131,8 @@ function create(db) {
     if (ctrl) return bots()[id] ? null : ctrl.allows(id, "farming");
     return jobElsewhere(id, "farming");
   };
-  return { farms, farm, setFarm, addFarm, removeFarm, bots, setBot, chestCounts, setChestCount, otherJob };
+  // Crews on their own look after the fields of their base by themselves (base-farms.js), unless this is off.
+  const bases = () => get("farming_bases")?.on !== false, setBases = on => put("farming_bases", { on });
+  return { bases, setBases, farms, farm, setFarm, addFarm, removeFarm, bots, setBot, chestCounts, setChestCount, otherJob };
 }
 module.exports = { create, validate, missing, FARM_DEFAULTS };

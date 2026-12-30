@@ -59,6 +59,23 @@ Every bot belongs to one storage: the main one, unless it is a member of another
 
 A job that only works with the main storage calls `ctx.bots.mainStorageOnly?.(botId)` where it refuses the storage bot. Dashboard requests say which storage they mean with the header `X-Torik-Storage`; without it that is the main one (`core/public/js/storages.js` sends it).
 
+## Several cores
+
+The bots of a base with a storage of its own can run in a worker thread (`core/src/threads/`, setting `core_threads`, off by default, counts from the next start). Every plugin is then loaded twice: in the main program and in that thread, each with its own bots. Most plugins need nothing for this. What to know:
+
+- `ctx.bots.list()` still names every bot. `onConnect` gives only the bots of the same thread, so work that starts from a live bot is done once.
+- Work that goes through a saved list instead (builds, orders, areas) runs in both. Ask `TorikBotShared.otherThreads?.bot(id)` and `.build(id)` and skip what is `true`.
+- Settings are shared: a write in one thread is read in the other at once, and two writes of one JSON list are put together by key or `id`. A plugin that keeps its settings in memory for good drops them in `ctx.db.onOtherWrite?.("its_key", () => { ... })`, or keeps them only while `ctx.db.settingsVersion` stays the same.
+- Requests such as `/api/<plugin>/<botId>` and `/api/<plugin>/bots/<botId>` are answered by the thread that has the bot. In the answer to `GET /api/<plugin>`, the entries of `bots` and `builds` come from the thread that runs them.
+- Plugins that only work with the main storage aren't loaded in such a thread. A plugin that looks after all bots at once can ask for the same with `"torikbot": { "mainThreadOnly": true }` in its `package.json`.
+
+A second switch (`core_threads_jobs`, off by default) moves bots of the main base into a thread called "Gathering": those whose only job says `ownThread: true` in `TorikBotShared.jobs`, unless they are Auto bots, storage bots or part of another storage. The main storage, the Controller, the anvil and the kits stay in the main program. A bot that gets another job moves back by itself.
+
+- Set `ownThread: true` only on a job that needs nothing of the main program besides what the plugins below offer, and that remembers its work in the settings.
+- A plugin that stays in the main program can leave a part in that thread: `remote(ctx)` next to `init(ctx)`. It is called in the thread instead of `init` and puts there what other plugins look for in `TorikBotShared`. Storage (`shared.storage`, with `fromAfar: true`: looking things up and `reportContents`, no orders), Auto anvil (`makeOn`, `busyAtAnvil`, `combineReady`) and Kits (`claims`, `openOrders`) do.
+- `ctx.threads` lets the two copies of a plugin talk: `tell(kind, data)` and `on(kind, fn)` for notices, `await ask(kind, data, ms)` and `answer(kind, fn)` for questions (`null` when no answer came in time). `several` is false when there are no threads, `inThread` says which copy this is. Only plain data gets across, no bots, items or functions.
+- Whoever listens to `TorikBotLib.containers.on("closed", ...)` in the main program also hears of chests a bot in that thread closed: then `far` is true, `bot` is `null` and the items are plain copies.
+
 ## Walking
 
 Core fixes the pathfinder for every bot (`core/src/bot/walking.js`): blocks the server refuses, steps it takes back, building straight up, edges, long ways. A plugin calls `bot.pathfinder.goto(goal)` or `setGoal(goal)` with its own `Movements` as always, and needs no fixes of its own. `goto` ends with "No path to the goal!" when there is no way with those rules. The setting `core_walking` = `off` gives the old walking back.
@@ -67,12 +84,22 @@ It also adds steps the pathfinder doesn't know (`core/src/bot/ways.js`): one ste
 
 ## Flying
 
-Where the server allows it and Settings → General says so (off from the start), core flies a bot back up from the void, lava or a deadly fall, and with Fast speed it turns longer walks into flights. A plugin does nothing for that: it calls `bot.pathfinder.goto(goal)` as always. No job may need flying: every walk has to work on foot. For a place that is hard to reach on foot there is `globalThis.TorikBotShared.flight` (it may be missing in an older core):
+Where the server allows it and Settings → General says so (off from the start), core flies a bot back up from the void, lava or a deadly fall, and with Fast speed it turns longer walks into flights. A plugin does nothing for that: it calls `bot.pathfinder.goto(goal)` as always. No job may need flying: every walk has to work on foot, and within 100 blocks of its home a bot always walks. `bot.torikFlying` is true while core moves the bot through the air: leave its keys alone then. `bot.torikSaving` is true while it gets a bot out of a fall or lava, which can take a minute over nothing: start nothing with it then, no command either. Over nothing it sends `/rtp`, and `/home` once it stands somewhere, unless a job walks it first. For a place that is hard to reach on foot there is `globalThis.TorikBotShared.flight` (it may be missing in an older core):
 
 | Call | What it does |
 |---|---|
 | `can(bot)` | May this bot fly right now? |
-| `hover(bot, { x, y, z })` | Flies there and holds still. `{ ok, why, holding, release() }`. `release()` brings it down safely; a new walk does that too. When `ok` is false, go on foot. |
+| `hover(bot, { x, y, z })` | Flies there and holds still. `{ ok, why, holding, release() }`. `release()` brings it down safely; a new walk does that too. When `ok` is false, go on foot. `holding` turns false when flying is switched off or refused: the bot then comes down by itself. |
+
+## Performance
+
+All bots and plugins share one processor core, so one slow plugin makes every bot late. System → Performance shows how much of that core each bot and each plugin uses, and what was running whenever everything stood still for a quarter of a second or longer. Look there after changing a plugin.
+
+- Nothing has to be added to a plugin. What it sets up through `ctx` (tasks, page routes, `schedule`, `onConnect`) and its own timers count as that plugin's work, and so do its listeners on a bot.
+- One check for many bots counts for the bot whose blocks it reads (`bot.blockAt`), whose way it searches or whose pace it asks for (`ctx.speed`). Until then it is shown as "Not for one bot".
+- A job's loop needs a real pause (`ctx.speed.wait` or a timer) in every round. Awaiting something that is already there lets nobody else run.
+
+The numbers come from `core/src/system/load`. Setting `core_load_watch` = off stops the measuring.
 
 ## Running
 

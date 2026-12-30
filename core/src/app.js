@@ -4,6 +4,8 @@ const path = require("path");
 const { Server } = require("socket.io");
 const settings = require("./config/settings");
 const db = require("./database/database");
+// Bots of a base with its own storage, and gathering bots, can run in threads of their own (threads/hub.js); off unless switched on.
+const threads = require("./threads/hub").prepare(db, { supported: part => { const h = require("./plugins/host"), dir = h.uses({ db, settings }, "storage") && h.discover(settings).find(d => require("path").basename(d) === "storage" || h.readMeta(d).name === "torikbot-storage"); return !!dir && typeof require(dir)[part] === "function"; } });
 const bot = require("./bot/connection");
 const bots = require("./bot/bots");
 const vpn = require("./bot/vpn");
@@ -11,7 +13,6 @@ const proxies = require("./bot/proxies");
 const navigation = require("./bot/navigation");
 const cancellation = require("./tasks/cancellation");
 const queue = require("./tasks/queue");
-const botCommands = require("./bot/commands");
 const { log, events: logEvents } = require("./utils/logger");
 const pluginHost = require("./plugins/host");
 const errorLog = require("./system/error-log");
@@ -19,11 +20,14 @@ errorLog.hookConsole();
 // rc.64: event-loop delay, slow database queries, task/log housekeeping (system/health.js).
 const health = require("./system/health");
 health.start({ db, dbPath: settings.dbPath, log, others: fn => storages.prune(fn) });
+// rc.148: whose work uses the processor, from here on (system/load). Before plugins load, so theirs is counted from the start.
+const load = require("./system/load").start();
 errorLog.configure({ bots: () => bots.list().map(b => ({ id: b.id, name: b.name, username: b.username })) });
-logEvents.on("log", e => { if (e.level === "error" || e.level === "warn") errorLog.add({ level: e.level, message: e.message, details: e.details, plugin: e.meta?.plugin, bot: e.meta?.bot }); });
+logEvents.on("log", e => { if (e.level === "error" || e.level === "warn") errorLog.add({ level: e.level, message: e.message, details: e.details, plugin: e.meta?.plugin, bot: e.meta?.bot, away: e.meta?.away }); });
 
 const app = express();
 const server = http.createServer(app);
+load.watchServer(server);
 const localOnly = settings.localOnly ? require("./web/local-only") : null;
 // Other websites open in the same browser can't use the dashboard, with or without a password.
 const guard = localOnly || require("./web/own-pages");
@@ -67,8 +71,10 @@ const pluginCore = { connection: bot, bots, navigation, cancellation, queue, db,
 const storages = pluginCore.storages = require("./storages").createStorages({ core: pluginCore, host: pluginHost,
   dir: path.dirname(settings.dbPath), pluginDir: standalone.on.chests ? null : pluginHost.discover(settings).find(d => pluginHost.readMeta(d).name === "storage" || path.basename(d) === "storage") || null });
 globalThis.TorikBotShared.storages = storages.api;
+if (threads.on) globalThis.TorikBotShared.otherThreads = threads.elsewhere;
 const plugins = pluginHost.loadPlugins(pluginCore);
 storages.start();
+threads.start({ bots, storages, log, errorLog, io, app });
 app.use("/api", storages.middleware);   // a page that shows another storage says so with a header
 require("./storages/routes").register(app, { storages, bots, io, log });
 require("./standalone").routes(app, { ...standalone, bots, goals: bot.goals, log });
@@ -145,36 +151,7 @@ app.get("/api/bot/chat", (req, res) => res.json(bot.getChatHistory()));
 app.delete("/api/bot/chat", (req, res) => { bot.clearChatHistory(); res.json({ ok: true }); });
 // Dashboard console input for one bot. Plugin commands (scan, sort) and the
 // task-queue movement guard only apply to the storage bot.
-async function runCommand(session, isStorageBot, req, res) {
-  try {
-    const command = String(req.body?.command || "").trim();
-    if (!command) return res.status(400).json({ ok: false, error: "Enter an application control command." });
-    // Slash-prefixed input is always forwarded to Minecraft, never interpreted locally.
-    if (command.startsWith("/")) {
-      const entry = session.sendChat(command);
-      return res.json({ ok: true, message: "Minecraft command sent to the server.", entry });
-    }
-    const normalized = command.toLowerCase();
-    // Commands added by plugins (e.g. storage's "scan" and "sort").
-    const other = storages.workerFor(session.id);   // the storage bot of another storage: scan and sort mean that one
-    const pluginCommand = (other?.registry || registry).commands.get(normalized);
-    if (pluginCommand) {
-      if (!isStorageBot && !other) return res.status(409).json({ ok: false, error: `"${normalized}" runs on the storage bot. Switch to it, or make this bot the storage bot on the Bots page.` });
-      try { return res.json({ ok: true, ...(await pluginCommand(command)) }); }
-      catch (err) { return res.status(err.status || 400).json({ ok: false, error: err.message }); }
-    }
-    const appControls = /^(help|status|stop|halt|come|say|goto)(\s|$)/i;
-    if (!appControls.test(command)) {
-      const entry = session.sendChat(command);
-      return res.json({ ok: true, message: "Chat message sent to the Minecraft server.", entry });
-    }
-    if ((isStorageBot || other) && ((other?.queue || queue).busy() || require("./bot/movement-test").busy()) && /^(goto|come|stop|halt)(\s|$)/i.test(command)) throw new Error("Wait for the active task before issuing movement commands.");
-    const result = await botCommands.execute(command, session);
-    res.json({ ok: true, ...result });
-  } catch (err) {
-    res.status(400).json({ ok: false, error: err.message });
-  }
-}
+const runCommand = require("./web/run-command")({ storages, registry, queue });
 app.post("/api/bot/command", (req,res) => runCommand(bot, true, req, res));
 
 // ---- Bots and VPNs ---------------------------------------------------------
@@ -237,6 +214,7 @@ app.get("/api/vpns", async (req,res) => {
 app.delete("/api/tasks/:id", (req,res) => res.json(queue.cancel(Number(req.params.id))));
 app.get("/api/tasks", (req,res) => res.json(queue.list()));
 app.post('/api/automation/resume',(req,res)=>{queue.resumeAutomation();res.json({ok:true});});
+require("./web/load-routes").register(app, { load, bots, plugins, log, dataDir: path.dirname(settings.dbPath) });
 app.get("/api/system/health", (req, res) => res.json(health.status(db, settings.dbPath)));
 app.get("/api/logs", (req,res) => res.json(db.prepare("SELECT * FROM logs ORDER BY id DESC LIMIT 100").all()));
 
@@ -365,14 +343,14 @@ function reportCoreUpdate() {
 }
 reportCoreUpdate();
 // ---- Error reports to the website (system/reporter.js) ---------------------
-// Off until the owner says yes on the Errors page or with TORIKBOT_REPORTS=on.
+// On unless the owner switches it off, in the notice, on the Errors page or with TORIKBOT_REPORTS=off.
 const reportDataDir = process.env.TORIKBOT_DATA_DIR || path.resolve(__dirname, "../../data");
 const savedOwner = () => { try { return require("./bot/owner").get(); } catch { return ""; } };   // older cores have no owner.js
 const trustedNames = () => { try { return db.prepare("SELECT name FROM trusted_players").all().map(r => r.name); } catch { return []; } };   // the trusted-players plugin's table
 const reporter = require("./system/reporter").create({
   dataDir: reportDataDir, core: require("../package.json").version, settings, log,
   bots: () => bots.list().map(b => ({ name: b.name, username: b.username })),
-  players: () => [settings.owner, savedOwner(), ...trustedNames(), ...bots.list().flatMap(b => Object.keys(bots.get(b.id)?.getBot?.()?.players || {}))].filter(Boolean),
+  players: () => [settings.owner, savedOwner(), ...trustedNames(), ...threads.players(), ...bots.list().flatMap(b => Object.keys(bots.get(b.id)?.getBot?.()?.players || {}))].filter(Boolean),
   hosts: () => { const s = require("./bot/server-address").get(); return [s.host, s.defaults?.host, settings.host]; },
   server: () => require("./bot/server-address").get(),
   vpns: () => [...vpn.list().flatMap(v => [v.host, v.name]), ...proxies.words()],
@@ -428,7 +406,7 @@ app.post("/api/system/restart", (req,res) => {
 
 // Plugin routes live under /api too, so the rc.18 dashboard URLs keep working.
 app.use("/api", pluginRouter);
-app.get(['/overview','/bot-control','/tasks','/logs','/errors','/settings','/plugins','/get-plugins','/your-chests',...registry.pages],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
+app.get(['/overview','/bot-control','/tasks','/logs','/errors','/performance','/settings','/plugins','/get-plugins','/your-chests',...registry.pages],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
 // Any other single-segment page (e.g. /storage while its plugin is off) opens the
 // dashboard, which falls back to Overview.
 app.get(['/bot/:id','/bot/:id/:page'],(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
@@ -477,7 +455,8 @@ server.listen(settings.webPipe ? { path: settings.webPipe } : { port: settings.w
   log("info", `TorikBot dashboard ${settings.webPipe ? "ready for its window" : `listening on ${settings.webHost}:${settings.webPort}`} (core ${require("../package.json").version}, build ${runningBuild || "?"})`);
   // The dashboard is up: a just-installed core update passes its trial in 15 seconds.
   require("./system/core-guard").ready();
-  bot.autoStart().catch(e => log("error", "Auto start failed", { error: e.message }));
+  // Windows and Linux: the window may hold the bots back for a moment, while it looks for an update.
+  Promise.resolve(process.torikbotMayJoin).then(() => shuttingDown ? null : bot.autoStart()).catch(e => log("error", "Auto start failed", { error: e.message }));
 });
 
 // Last-resort watchdog: never start a second job while an abandoned async handler
@@ -514,13 +493,13 @@ async function shutdown() {
   setTimeout(() => process.exit(0), stopStaggerMs() + 15000).unref();
   // The running task stops at its next safe point first (at most 10 s) and resumes after the
   // restart (rc.60). Then plugins shut down and the bots leave.
-  try { const ms = Math.min(10000, stopStaggerMs()); await Promise.all([queue.stop(ms), storages.stop(ms)]); } catch {}
+  try { const ms = Math.min(10000, stopStaggerMs()); await Promise.all([queue.stop(ms), storages.stop(ms), threads.quiet(ms)]); } catch {}
   try { await pluginHost.shutdownPlugins(plugins, registry); } catch {}
   try { standalone.stop(); } catch {}
   storages.close();
   await bot.disconnect({ staggered: true, maxTotalMs: Math.max(0, stopStaggerMs() - (Date.now() - started)) });
   await new Promise(r => setTimeout(r, 500));
-  io.close(); server.close(() => process.exit(0));
+  io.close(); await threads.end(); server.close(() => process.exit(0));
 }
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
@@ -592,7 +571,7 @@ try {
     }, 5000);
   `, { eval: true, workerData: { sab: beat.buffer, t0, url: inspectorUrl, spool: require.resolve("./system/report-spool"), dataDir: reportDataDir, core: require("../package.json").version } });
   w.unref();
-  setInterval(() => { const m = process.memoryUsage(); if (m.heapUsed > 1.5 * 1024 ** 3) console.error(`[memory] heap ${Math.round(m.heapUsed / 1048576)} MB, rss ${Math.round(m.rss / 1048576)} MB`); }, 60000).unref();
+  require("./system/memory-watch").start();
 } catch (e) { console.error("Freeze detector not started:", e.message); }
 process.on("uncaughtException", err => survive("uncaughtException", err));
 process.on("unhandledRejection", err => survive("unhandledRejection", err));

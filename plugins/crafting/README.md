@@ -46,11 +46,18 @@ Off until you tick it in Settings on the Crafting page. Needs the Shop plugin (w
 What no bot can gather, smelt or craft (leather, for example) is then bought for orders and keep-in-stock rules. The crafting bot takes just enough of one item (diamond blocks unless you choose another) out of storage, sells it, buys what is missing, and puts it in the Drop-Off chest; the order goes on once it's sorted in. Craft-all rules never buy. You can also order such an item itself, or keep it in stock.
 
 - **Always keep** (1,024): never sells below this many in storage. It's lower than what the Matter Condenser leaves (1,728), so the condenser can't use up everything purchases need.
-- **A day** (64): sells at most this many a day, and spends at most what they are worth, also when the bot has money already. What's left waits until tomorrow, or until you raise the limit.
+- **A day** (64): sells at most this many a day, and spends at most what they are worth. All money counts, also what the bot already had. Before every purchase the bot checks the worst that click could cost: until it has seen what a click does, that's a full stack. If that doesn't fit in what is left of the limit, it doesn't click, and the order says how high the limit has to be.
 - **Even if a bot could get them** and **Never**: lists of item names.
 - Storage comes first: loose items, shulker boxes and what waits in a Drop-Off chest are all counted before anything is bought.
-- If it can't tell whether something was paid for, buying stops until you press Resume on the page. It never tries again by itself.
+- **Trading with villagers:** what the Trading plugin sells for emeralds is never bought, nor anything it's made of. It follows the trades set up there by itself. The same item for something else may be bought, as much as that needs. A traded item ordered by hand or kept in stock by a rule counts as trading, because the trading bots would take it. What was bought or made for something else is left alone by the trading bots and by craft-all rules for a day.
+- **Books** may have sugar cane bought, and **pumpkin or melon seeds** the pumpkins or melon slices, though bots could gather those (`MAY_BUY` in `src/purpose.js`).
+- Leather is made from rabbit hide when buying that costs less.
+- After a surprise, buying stops until you press Resume on the page: more came or more was paid than asked for, a sale brought far less than expected, or it can't tell whether something was paid for. It never tries again by itself.
 
 A purchase is an order in the queue ("from the shop"), so it can be cancelled and survives a restart. `src/buying.js` decides and buys, `src/buy-api.js` is what the controller calls.
 
 1.8.1: a server that shows the balance in whole coins can make it look like just enough when it isn't; the bot then sells one more instead of giving up.
+
+1.8.2: the limit covers all money spent, checked against the worst case before each click. The first purchase of every order is the least the shop sells. The order shows how many really came and what was really paid (counted in the bag and by the balance). A surprise stops buying.
+
+1.9.0: buying goes by what an order is for (`src/purpose.js`). Other plugins say it with `request(item, count, { requester, purpose: "trade" })` when something is to be sold to villagers. Needs Controller 1.2.0 and Trading 1.4.22 for all of it.

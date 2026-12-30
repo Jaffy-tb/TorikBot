@@ -1,6 +1,6 @@
 {
   "minCore": "1.0.0-rc.120",
-  "minApp": "1.2.1",
+  "minApp": "1.2.2",
   "groups": [
     "Storage",
     "Making things",

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-autoeat",
-  "version": "1.4.0",
+  "version": "1.5.4",
   "private": true,
   "description": "Auto eat for every bot: eats allowed food when hungry, fetches more (Food chest, storage network or home) when it runs out, then goes back to its job.",
   "main": "index.js",
@@ -8,13 +8,15 @@
     "apiVersion": 1,
     "title": "Auto eat",
     "worksWith": [
-      "storage"
+      "storage",
+      "smelting"
     ],
     "chests": [
       "food"
     ],
     "without": {
-      "storage": "takes food from chests marked as food on the Your chests page, or the ones you list here."
+      "storage": "takes food from chests marked as food on the Your chests page, or the ones you list here.",
+      "smelting": "raw food in storage isn't cooked for the bots. They still cook the raw food they carry, at a furnace or smoker close by."
     }
   },
   "scripts": {

@@ -43,6 +43,6 @@ module.exports = {
   supervised: String(process.env.TORIKBOT_SUPERVISED || "false").toLowerCase() === "true",
   // Locks the dashboard behind a password. Uploading plugins needs it set.
   dashboardPassword: process.env.DASHBOARD_PASSWORD || "",
-  // Error reports: only sent once the owner says yes (Errors page, or TORIKBOT_REPORTS=on|off).
+  // Error reports: on unless switched off (Errors page, or TORIKBOT_REPORTS=on|off), after a notice on the dashboard.
   reportUrl: process.env.TORIKBOT_REPORT_URL || "https://www.toriknet.workers.dev/api/v1/reports"
 };

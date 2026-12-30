@@ -32,6 +32,16 @@ test("a request ends in time even when the teleport never works", T, async () =>
   const r = await Promise.race([p.shared.gathering.collect(1, { item: "sand", count: 5, timeoutMs: 3000 }), nap(60000).then(() => null)]);
   assert.ok(r, "answered"); assert.equal(r.ok, false); assert.match(r.message, /gave up/); assert.ok(w.log.chat.includes("/rtp")); await end();
 });
+test("a request ends at once when the bot starves and has nothing to eat, and not when it has food or is fetching some", T, async () => {
+  const ask = (p, item) => p.shared.gathering.collect(1, { item, count: 50, reason: "a test", where: "here", there: true, keep: true, hold: true, timeoutMs: 100000 });
+  for (const [food, item, ends] of [[null, "dirt", true], [[37, "bread", 5], "dirt", false], [null, "melon_slice", false]]) {
+    const { w, p, end } = await run({ items: [[36, "iron_pickaxe"], ...(food ? [food] : [])], build: ({ fill }) => fill([11, 65, 6], [13, 66, 10], "melon") }, { resources: ["sand"], explore: false, regainSeconds: 8 });
+    let answer = null; ask(p, item).then(r => { answer = r; }); await until(() => w.log.broken.length >= 1, 20000, "some work");
+    w.health(4, 0); await nap(5000);
+    if (ends) { assert.equal(answer?.ok, false); assert.match(answer.message, /starving/); } else assert.equal(answer, null);
+    await end();
+  }
+});
 test("asked to unload while already healing at home: answered right away", T, async () => {
   const chest = Array(27).fill(null);
   const { w, p, end } = await run({ size: 7, spawn: HOME, chests: { "-38,65,-40": chest }, items: [[36, "iron_pickaxe"], [10, "diamond", 7]], build: ({ set }) => set(-38, 65, -40, "chest") },

@@ -7,7 +7,7 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const whose = new AsyncLocalStorage();
 
-const ORDER = ["hide", "flee", "regear"];   // the first one that holds decides
+const ORDER = ["hide", "rescue", "flee", "regear"];   // the first one that holds decides
 const WAITS = ["openBlock", "openContainer", "openChest", "openDispenser", "openFurnace", "openEnchantmentTable", "openAnvil", "openVillager", "openEntity",
   "activateBlock", "activateEntity", "activateEntityAt", "placeBlock", "placeEntity", "toss", "tossStack", "craft", "fish"];
 const TELEPORT = /^\/(rtp|wild|homes?|spawn|back|warp|tp|tpa\w*)(\s|$)/i;
@@ -16,7 +16,7 @@ const CLOSED_MS = 5000;
 
 class Preempted extends Error { constructor() { super("something more urgent took over"); this.name = "Preempted"; } }
 
-function createHold({ bot, log, tell, stopMoving, hiding = () => false }) {
+function createHold({ bot, log, tell, stopMoving, hiding = () => false, steers = () => false }) {
   const owners = new Set();
   let release = null, round = 0, closedAt = 0, gated = false, stopped = false, lastHeld = null, lastRefused = null;
   const top = () => ORDER.find(o => owners.has(o)) || null;
@@ -29,7 +29,8 @@ function createHold({ bot, log, tell, stopMoving, hiding = () => false }) {
   function take(owner) {
     if (stopped || owners.has(owner)) return;
     owners.add(owner); round++;
-    if (!bot.torikHold) { bot.torikHold = new Promise(r => { release = r; }); lastHeld = null; }
+    // Core can have a hold of its own on the bot at the same time (the server's waiting world).
+    if (!release) { bot.torikHold = new Promise(r => { release = r; }); lastHeld = null; }
     // Whatever was going on stops here.
     anyway(() => { try { bot.stopDigging?.(); } catch {} stopMoving(); });
     if (bot.currentWindow) { closedAt = Date.now(); try { bot.closeWindow(bot.currentWindow); } catch {} }
@@ -100,6 +101,9 @@ function createHold({ bot, log, tell, stopMoving, hiding = () => false }) {
       };
       if (setGoal) pf.setGoal = function (...args) { if (passes()) return setGoal.apply(this, args); };
     }
+    // While the bot saves itself it steers with the keys. A job that ends just then lets go of all of them,
+    // and in the water that is enough to drown.
+    for (const name of ["setControlState", "clearControlStates"]) { const real = bot[name]; if (real) bot[name] = function (...args) { if (!steers() || passes()) return real.apply(this, args); }; }
     const chat = bot.chat;
     if (chat) bot.chat = function (message, ...rest) {
       const text = String(message ?? "").trim();

@@ -139,14 +139,15 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   const gets = item => gatherable(item) && !BUILT.test(item) ? "gather" : smeltable(item) ? "smelt" : null;
   // 1.1.0: what bots can't get themselves is bought by the crafting bot, when the Crafting plugin
   // (1.8.0) says it may be: it keeps the limits and does the buying.
-  const buys = (item, base) => { try { return !!shared().crafting?.wants?.(item, base); } catch { return false; } };
-  const routeFor = item => { const base = gets(item); return buys(item, base) ? "buy" : base; };
-  const whyNotBuy = item => { try { return shared().crafting?.whyNotBuy?.(item) || ""; } catch { return ""; } };
+  // purpose (1.2.0): "trade" for what villagers get for emeralds, which is never bought; else what it goes into.
+  const buys = (item, base, purpose) => { try { return purpose !== "trade" && !!shared().crafting?.wants?.(item, base, purpose); } catch { return false; } };
+  const routeFor = (item, purpose) => { const base = gets(item); return buys(item, base, purpose) ? "buy" : base; };
+  const whyNotBuy = (item, purpose) => { try { return shared().crafting?.whyNotBuy?.(item, purpose) || ""; } catch { return ""; } };
 
   const roundUp = n => store.config().roundToStack ? Math.ceil(n / 64) * 64 : n;
 
   // { ok: true, request } or { ok: false, reason }.
-  function request({ kind, item, count, from, ref = null, chain = [], credit = true }) {
+  function request({ kind, item, count, from, ref = null, chain = [], credit = true, purpose }) {
     count = Math.max(1, Math.floor(Number(count) || 0));
     const cfg = store.config();
     const key = `${kind}:${item}`;
@@ -157,8 +158,8 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     if (kind === "gather" && !gatherable(item)) return { ok: false, reason: `no block drops ${item}, so a gathering bot can't get it` };
     if (kind === "smelt" && !shared().smelting?.order) return { ok: false, reason: "smelting requests need the Smelting plugin 1.3.0 or newer" };
     if (kind === "smelt" && !smeltable(item)) return { ok: false, reason: `nothing smelts into ${item}` };
-    if (kind === "buy" && !buys(item, gets(item))) return { ok: false, reason: `${item} isn't bought${whyNotBuy(item) ? `: ${whyNotBuy(item)}` : ""}` };
-    const open = store.openFor(kind, item);
+    if (kind === "buy" && !buys(item, gets(item), purpose)) return { ok: false, reason: `${item} isn't bought${whyNotBuy(item, purpose) ? `: ${whyNotBuy(item, purpose)}` : ""}` };
+    const open = store.openFor(kind, item, kind === "smelt" ? purpose || null : undefined);   // what's smelted may need its input bought
     // A purchase that is under way can't grow: one more request for the rest.
     if (open && !(kind === "buy" && open.ext?.orderId && !shared().crafting.growBuy?.(open.ext.orderId, 0))) {
       const refs = open.refs.includes(ref) || !ref ? open.refs : [...open.refs, ref];
@@ -187,7 +188,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     // Gathering only: round up to whole 64s (the owner: don't waste the gathering bot's time on 1 item):
     // 1 -> 64, 70 -> 128. Smelting and crafting keep their exact amounts.
     if (kind === "gather") count = roundUp(count);
-    const r = store.add({ kind, item, count, origin: from, ref, chain });
+    const r = store.add({ kind, item, count, origin: from, ref, chain, purpose });
     log("info", `[controller] Request #${r.id}: ${kind} ${count} ${item} for ${from}${chain.length ? ` (${chain.join(" → ")})` : ""}`);
     return { ok: true, request: r };
   }
@@ -196,12 +197,12 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   // All or nothing: if one item can't be got at all, the requests this call just made are
   // cancelled again, so a half-supplied order never sends bots off for the other half.
   // Items only held back by the cooldown come back with cooldown: true (ask again later).
-  function supply({ from, ref, items, chain = [], fresh = false }) {
+  function supply({ from, ref, items, chain = [], fresh = false, purpose = from }) {
     const out = { requests: [], refused: [] }, made = [];
     for (const [item, count] of items) {
-      const kind = routeFor(item);
-      if (!kind) { out.refused.push({ item, count, reason: `nothing can gather or smelt ${item}${whyNotBuy(item) ? `, and ${whyNotBuy(item)}` : ""}` }); continue; }
-      const r = request({ kind, item, count, from, ref, chain, credit: !fresh });
+      const kind = routeFor(item, purpose), why = kind ? "" : whyNotBuy(item, purpose);
+      if (!kind) { out.refused.push({ item, count, reason: `nothing can gather or smelt ${item}${why ? `, and ${why}` : ""}` }); continue; }
+      const r = request({ kind, item, count, from, ref, chain, credit: !fresh, purpose });
       if (r.ok) { out.requests.push(r.request); if (!r.shared && !r.already) made.push(r.request.id); }
       else out.refused.push({ item, count, reason: r.reason, cooldown: !!r.cooldown, retryInMs: r.retryInMs || 0 });
     }
@@ -224,7 +225,8 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
     const m = /^controller:(\d+)$/.exec(String(ref || ""));
     const parent = m && store.request(Number(m[1]));
     if (!parent || !store.OPEN.includes(parent.status)) return { ok: false, reason: "only smelting orders that a request started may ask for their input" };
-    return request({ kind: routeFor(item) === "buy" ? "buy" : "gather", item, count, from, ref: `controller:${parent.id}`, chain: [...parent.chain, `smelt:${parent.item}`], credit: !fresh });
+    const purpose = parent.purpose || parent.item;
+    return request({ kind: routeFor(item, purpose) === "buy" ? "buy" : "gather", item, count, from, ref: `controller:${parent.id}`, chain: [...parent.chain, `smelt:${parent.item}`], credit: !fresh, purpose });
   }
   // A smelting order of ours that isn't moving: the controller looks after its input itself
   // instead of relying on the smelting plugin to ask (the owner: "Waiting for Iron Ingot 0/51" with
@@ -354,7 +356,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   // Purchases are orders in the crafting bot's own queue; this follows them.
   function startBuy(r) {
     try {
-      const o = shared().crafting.buy(r.item, r.count, { requester: r.origin || `request #${r.id}` });
+      const o = shared().crafting.buy(r.item, r.count, { requester: r.origin || `request #${r.id}`, purpose: r.purpose });
       store.update(r.id, { status: "running", ext: { orderId: o.id }, message: `Order #${o.id} on the Crafting page buys them` });
     } catch (e) { store.update(r.id, { status: "failed", message: `couldn't buy them: ${e.message}` }); }
   }

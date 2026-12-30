@@ -50,6 +50,7 @@ async function hike(bot, to, { within = 4, limit = LIMIT, tries = 16, quiet = 96
       // Digging only from the second try on, never by a home, and not while somebody's place may be near.
       const from = bot.entity.position.clone(), end = await leg(legGoal(), kind(stuck % 2 === 1 && d > quiet && world !== "the_end"));
       if (end === "interrupted") continue;
+      if (end === "no way" && await bot.torikWalking?.surface?.()) continue;   // it was under water: from the surface it looks again
       const now = bot.entity ? flat() : d;
       if (now < best - 8) { best = now; stuck = 0; } else if (now > best + limit / 4 + 200) { best = now; }   // died, or was moved: it starts again from there
       else { stuck++; if (!bot.entity || bot.entity.position.distanceTo(from) < 1) await wait(500); }

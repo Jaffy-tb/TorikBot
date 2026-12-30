@@ -32,8 +32,8 @@ async function run(bot,direction){
     bot.setControlState(direction,true);
     for(let i=0;i<10&&!test.cancelled;i++){
       await wait(100);
-      if(require('./connection').getBot()!==bot) throw Error('Bot disconnected');
-      if(bot.entity.position.y<require('../config/settings').storageMinY) throw Error('Below minimum storage elevation');
+      if(!bot.entity||bot._client?.ended) throw Error('Bot disconnected');   // any bot, not only the storage bot
+      if(require('./connection').getBot()===bot&&bot.entity.position.y<require('../config/settings').storageMinY) throw Error('Below minimum storage elevation');
     }
   }finally{bot.clearControlStates();active=null;}
   const result={direction,start:point(start),end:point(bot.entity.position),simulatedDistance:bot.entity.position.distanceTo(start),outgoingPackets:bot.storagePackets.outgoing-packets,serverCorrections:bot.storagePackets.corrections-corrections,cancelled:test.cancelled,serverMovementConfirmed:false};

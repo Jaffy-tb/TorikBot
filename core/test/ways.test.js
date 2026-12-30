@@ -3,7 +3,6 @@
 const test = require("node:test"), assert = require("node:assert");
 const { createWorld, everydayRules, Vec3, goals } = require("./support/walk-world");
 const walking = require("../src/bot/walking"), ways = require("../src/bot/ways"), resets = require("../src/bot/route-resets"), switches = require("../src/utils/core-switches");
-let waysOn = true; Object.defineProperty(switches.on, "ways", { get: () => waysOn, set: () => {} });   // they start off, and the saved settings are read again now and then
 const S = "stone";
 async function course({ build, start, size = 3, rules }, run) {
   const w = await createWorld({ build, size });
@@ -32,12 +31,30 @@ test("down a ladder from its top, and up again", async () => course({
 
 test("through a shut hatch over a ladder, both ways", async () => course({
   build: w => { w.fill([0, 64, 0], [8, 64, 4], S); w.fill([0, 69, 0], [8, 69, 4], S); w.fill([5, 65, 2], [5, 69, 2], S); ladder(w, 4, 65, 69, 2); w.set(4, 70, 2, "oak_trapdoor", { facing: "west", half: "bottom", open: false, powered: false, waterlogged: false }); }, start: [1.5, 65, 2.5]
-}, async ({ go, p }) => { await go(7, 70, 3); await go(1, 65, 2); assert.ok(p.opened >= 1); }));
+}, async ({ w, go, p }) => { await go(7, 70, 3); assert.ok(p.opened >= 1); assert.ok(await until(() => w.at(4, 70, 2).props.open === false), "the hatch is shut again"); await go(1, 65, 2); }));
 
 const HOUSE = w => { w.fill([0, 64, 0], [14, 64, 4], S); w.fill([7, 65, 0], [7, 67, 4], S); };
 test("opens a door when there is no other way, and shuts it behind itself", async () => course({
   build: w => { HOUSE(w); door(w, 7, 65, 2, "east"); }, start: [1.5, 65, 2.5]
 }, async ({ w, go, p }) => { await go(12, 65, 2); assert.equal(p.opened, 2); assert.equal(w.at(7, 65, 2).props.open, false); }));
+const until = async (yes, ms = 6000) => { for (const t = Date.now(); !yes() && Date.now() - t < ms;) await new Promise(r => setTimeout(r, 50)); return yes(); };
+const OPENS = (w, at = [7, 65, 2]) => until(() => w.at(...at).props.open === true, 15000);
+for (const [what, stop] of [["stopped", (bot) => bot.pathfinder.setGoal(null)], ["led elsewhere", bot => bot.pathfinder.setGoal(new goals.GoalBlock(2, 65, 1))]])
+  test(`a walk that is ${what} at a door it opened: the door is shut all the same`, async () => course({
+    build: w => { HOUSE(w); door(w, 7, 65, 2, "east"); }, start: [1.5, 65, 2.5]
+  }, async ({ w, bot, go }) => { go(12, 65, 2).catch(() => {}); assert.ok(await OPENS(w)); stop(bot); assert.ok(await until(() => w.at(7, 65, 2).props.open === false), "left open"); await new Promise(r => setTimeout(r, 2500)); assert.equal(w.at(7, 65, 2).props.open, false); }));
+test("brought away from a door it opened, it shuts it when it comes by again", async () => course({
+  build: w => { HOUSE(w); door(w, 7, 65, 2, "east"); w.fill([0, 64, 20], [4, 64, 24], S); }, start: [1.5, 65, 2.5]
+}, async ({ w, bot, p, go }) => {
+  go(12, 65, 2).catch(() => {}); assert.ok(await OPENS(w)); bot.pathfinder.setGoal(null); w.teleport(p, new Vec3(2.5, 65, 22.5)); await new Promise(r => setTimeout(r, 1500));
+  assert.equal(w.at(7, 65, 2).props.open, true); w.teleport(p, new Vec3(5.5, 65, 2.5)); assert.ok(await until(() => w.at(7, 65, 2).props.open === false));
+}));
+test("a door isn't shut on somebody who stands in it", async () => course({
+  build: w => { HOUSE(w); door(w, 7, 65, 2, "east"); }, start: [1.5, 65, 2.5]
+}, async ({ w, bot, go }) => {
+  go(12, 65, 2).catch(() => {}); assert.ok(await OPENS(w)); bot.entities[98] = { id: 98, type: "player", name: "player", position: new Vec3(7.5, 65, 2.5) }; bot.pathfinder.setGoal(null);
+  await new Promise(r => setTimeout(r, 2500)); assert.equal(w.at(7, 65, 2).props.open, true); delete bot.entities[98]; assert.ok(await until(() => w.at(7, 65, 2).props.open === false));
+}));
 test("walks through an open door without touching it", async () => course({
   build: w => { HOUSE(w); door(w, 7, 65, 2, "west", true); }, start: [1.5, 65, 2.5]
 }, async ({ go, p }) => { await go(12, 65, 2); assert.equal(p.opened, 0); }));
@@ -66,6 +83,68 @@ for (const [what, fill] of [["flooded", "water"], ["dry", "air"]]) test(`along t
   build: w => { w.fill([0, 58, 0], [20, 70, 6], S); w.fill([2, 60, 1], [12, 64, 5], "water"); w.fill([13, 60, 3], [18, 61, 3], fill); }, start: [3.5, 60, 3.5]
 }, async ({ go, bot }) => { let stuck = 0; bot.on("path_reset", why => { if (why === "stuck") stuck++; }); await go(17, 60, 3); assert.equal(stuck, 0); }));
 
+// Counts the bot's air as the game does: 15 seconds under water, 20 steps, and back in a moment above it.
+function lungs(w, bot, level = 20) {
+  const l = { level, lowest: level, longest: 0, under: 0 }; let run = 0;
+  bot.on("physicsTick", () => {
+    const p = bot.entity.position, wet = /water|kelp|seagrass/.test(w.at(Math.floor(p.x), Math.floor(p.y + 1.62), Math.floor(p.z)).name);
+    if (wet) { run++; l.under++; l.longest = Math.max(l.longest, run); } else run = 0;
+    l.level = wet ? l.level - 1 / 15 : Math.min(20, l.level + 0.27); l.lowest = Math.min(l.lowest, l.level); bot.oxygenLevel = Math.round(l.level);
+  });
+  return l;
+}
+test("swims over a lake full of kelp instead of diving into it", async () => course({
+  build: w => { w.fill([-4, 54, -10], [40, 64, 12], S); w.fill([3, 57, -8], [32, 64, 10], "water"); for (let x = 3; x <= 32; x++) for (let z = -8; z <= 10; z++) if ((x * 7 + z * 5) % 11 < 4) { const top = 64 - (x * 3 + z) % 3; w.fill([x, 57, z], [x, top, z], "kelp_plant"); w.set(x, top, z, "kelp"); } else if ((x + z) % 5 === 0) w.set(x, 57, z, "seagrass"); }, start: [0.5, 65, 0.5], rules: m => { m.liquidCost = 3; m.maxDropDown = 3; }
+}, async ({ w, bot, go }) => { const l = lungs(w, bot); await go(35, 65, 0, 40000); assert.ok(l.longest < 20, `${l.longest} ticks under water`); }));
+
+test("a flooded tunnel longer than its breath is no way", async () => course({
+  build: w => { w.fill([-4, 58, -2], [40, 66, 4], S); w.fill([0, 63, 1], [2, 64, 1], "air"); w.fill([2, 61, 1], [2, 62, 1], "water"); w.fill([2, 60, 1], [34, 60, 1], "water"); w.fill([2, 61, 1], [34, 61, 1], "water"); w.fill([34, 61, 1], [34, 62, 1], "water"); w.fill([34, 63, 1], [38, 64, 1], "air"); }, start: [0.5, 63, 1.5]
+}, async ({ go, bot }) => { await assert.rejects(go(37, 63, 1), /No path to the goal/); assert.ok(bot.entity.position.y > 60.5); }));
+
+test("short of air it comes up first, and then goes on", async () => course({
+  build: w => { w.fill([-2, 54, -4], [40, 64, 6], S); w.fill([0, 57, -2], [36, 64, 4], "water"); }, start: [2.5, 57, 1.5]
+}, async ({ w, bot, go }) => { const l = lungs(w, bot, 9); await go(33, 57, 1, 40000); assert.ok(l.lowest > 3, `down to ${l.lowest}`);
+  // Less air than the way was planned with: it breaks off.
+  let up = false; const n = ways.stats.cameUp, t = setInterval(() => { const { y } = bot.entity.position; up ||= y > 63; if (!up || y > 60) return; clearInterval(t); l.lowest = l.level = 6; }, 10);
+  try { await go(20, 57, 1, 40000); } finally { clearInterval(t); } assert.ok(ways.stats.cameUp > n); assert.ok(l.lowest > 1, `down to ${l.lowest}`); }));
+
+const HOLES = {
+  "straight up": { build: w => w.fill([4, 52, 4], [4, 64, 4], "water") },
+  "kelp in it": { build: w => { w.fill([4, 52, 4], [5, 64, 4], "water"); w.fill([4, 52, 4], [4, 63, 4], "kelp_plant"); } },
+  "only out at the side": { build: w => { w.fill([4, 52, 4], [4, 57, 4], "water"); w.fill([5, 56, 4], [8, 57, 4], "water"); w.fill([9, 52, 4], [9, 64, 4], "water"); } },
+  "bubbles that pull down beside it": { build: w => { w.set(4, 51, 4, "magma_block"); w.fill([4, 52, 4], [4, 64, 4], "bubble_column", { drag: true }); w.fill([5, 52, 4], [5, 64, 4], "water"); } }
+};
+for (const [what, { build }] of Object.entries(HOLES)) test(`gets out of a narrow flooded hole: ${what}`, async () => course({
+  build: w => { w.fill([-6, 48, -6], [24, 64, 16], S); build(w); }, start: [4.5, 52, 4.5]
+}, async ({ w, bot, go }) => { const l = lungs(w, bot); await go(18, 65, 8); assert.ok(l.lowest > 5, `down to ${l.lowest}`); }));
+test("coming up for air beside a roof, against a current: it isn't pushed back under it", async () => course({
+  build: w => { w.fill([-6, 48, -6], [24, 70, 16], S); w.fill([0, 55, 4], [2, 60, 6], "water"); w.fill([0, 61, 4], [2, 63, 6], "air"); for (let i = 0; i < 6; i++) w.fill([3 + i, 55, 5], [3 + i, 56, 5], "water", { level: 7 - i }); w.fill([9, 55, 5], [9, 60, 5], "water"); w.fill([9, 61, 5], [13, 63, 6], "air"); }, start: [1.5, 60, 5.5]
+}, async ({ w, bot, go }) => { const l = lungs(w, bot, 11); await go(12, 61, 5); assert.ok(l.lowest > 0, `down to ${l.lowest}`); }));
+test("no way out of a flooded hole: it comes up all the same before it says so", async () => course({
+  build: w => { w.fill([-6, 48, -6], [24, 64, 16], S); w.fill([4, 52, 4], [4, 61, 4], "water"); w.fill([4, 62, 4], [4, 64, 4], "air"); }, start: [4.5, 52, 4.5]
+}, async ({ bot }) => { await bot.pathfinder.goto(new goals.GoalBlock(18, 65, 8)).catch(e => assert.match(e.message, /No path/)); assert.ok(bot.entity.position.y > 60, `at ${bot.entity.position.y}`); }));
+
+const VINE = { east: false, west: false, north: false, south: false, up: false };
+for (const [what, side, more] of [["on a wall", "east", w => w.fill([5, 65, 4], [5, 71, 4], S)], ["hanging free", "east", () => {}], ["hanging free, on the far side", "west", () => {}], ["with leaves behind only the upper half", "east", w => w.fill([5, 69, 3], [7, 71, 5], "oak_leaves")]])
+  test(`climbs vines ${what}`, async () => course({
+    build: w => { w.fill([-4, 64, -4], [14, 64, 10], S); w.fill([5, 72, 2], [12, 72, 6], S); w.fill([4, 65, 4], [4, 72, 4], "vine", { ...VINE, [side]: true }); more(w); }, start: [1.5, 65, 4.5]
+  }, async ({ bot, go }) => { await go(9, 73, 4, 15000); assert.equal(bot.torikWalking.failed.size, 0); }));
+
+test("lifted out by somebody else on its way down, it plans anew", async () => course({
+  build: w => { w.fill([-2, 54, -4], [20, 64, 6], S); w.fill([0, 57, -2], [16, 64, 4], "water"); }, start: [2.5, 64, 1.5]
+}, async ({ bot, go }) => {
+  let done = 0, resets = 0; bot.on("path_reset", () => resets++);
+  const t = setInterval(() => { if (done || bot.entity.position.y > 61) return; done = 1; bot.torikHold = true; bot.clearControlStates(); bot.setControlState("jump", true); setTimeout(() => { bot.setControlState("jump", false); bot.torikHold = null; }, 1500); }, 20);
+  try { await go(13, 57, 1); } finally { clearInterval(t); } assert.equal(done, 1); assert.ok(resets < 6, `${resets} resets`);
+}));
+
+test("snow too deep to jump onto from below is no step up; less of it is", async () => course({
+  build: w => { w.fill([0, 64, 0], [16, 64, 6], S); w.fill([6, 65, 0], [16, 65, 6], S); w.fill([6, 66, 0], [9, 66, 5], "snow", { layers: 6 }); w.fill([6, 66, 6], [9, 66, 6], "snow", { layers: 2 }); }, start: [1.5, 65, 1.5]
+}, async ({ go, bot }) => { let stuck = 0; bot.on("path_reset", why => { if (why === "stuck") stuck++; }); await go(13, 66, 1); assert.equal(stuck, 0); }));
+test("under a low roof it goes around snow it would have to jump onto", async () => course({
+  build: w => { w.fill([0, 64, 0], [16, 64, 6], S); w.fill([6, 65, 0], [9, 65, 5], "snow", { layers: 7 }); w.fill([4, 67, 0], [11, 67, 5], S); }, start: [1.5, 65, 1.5]
+}, async ({ go, bot }) => { let stuck = 0; bot.on("path_reset", why => { if (why === "stuck") stuck++; }); await go(13, 65, 1); assert.equal(stuck, 0); }));
+
 test("drops three blocks when nothing else leads there, but not into a pit it can't leave", async () => course({
   build: w => { w.fill([0, 64, -6], [20, 64, 24], S); w.fill([0, 65, 0], [6, 67, 4], S); w.fill([2, 60, 14], [8, 64, 20], S); w.fill([3, 62, 15], [7, 64, 19], "air"); }, start: [3.5, 68, 2.5]
 }, async ({ go }) => { await go(12, 65, 2); await assert.rejects(go(5, 62, 17), /No path to the goal/); }));
@@ -86,7 +165,7 @@ test("rules of other plugins count for these steps too", async () => course({
 
 test("the setting takes these ways out again", async () => course({
   build: w => { w.fill([0, 64, 0], [8, 64, 4], S); w.fill([5, 65, 0], [10, 71, 4], S); ladder(w, 4, 65, 71, 2); }, start: [8.5, 72, 2.5]
-}, async ({ go }) => { waysOn = false; try { await assert.rejects(go(1, 65, 2, 8000), /No path to the goal/); } finally { waysOn = true; } }));
+}, async ({ go }) => { switches.on.ways = false; try { await assert.rejects(go(1, 65, 2, 8000), /No path to the goal/); } finally { switches.on.ways = true; } }));
 
 test("while it looks for another way, stop and another goal end the walk at once", async () => course({
   build: w => { w.fill([0, 64, -20], [48, 64, 24], S); w.fill([0, 65, 0], [6, 71, 4], S); }, start: [3.5, 72, 2.5]

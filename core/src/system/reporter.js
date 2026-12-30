@@ -1,13 +1,18 @@
-// Sends TorikBot's errors and crashes to the website, when the owner has said yes.
+// Sends TorikBot's errors and crashes to the website. On unless the owner switched it off.
+//
+// Whoever never chose sees a notice on every page of the dashboard: what is sent, where to, and the
+// switches. Nothing leaves this computer before five minutes after someone first saw that
+// notice ("told" in config.json), so there is time to say no. A no stays a no.
 //
 // It listens to the Errors page (error-log.js), so core and every plugin are covered. Only
 // errors go out, never warnings, chat, task contents or settings, and report-clean.js takes
 // names, places and addresses out first. Repeats are counted, not sent one by one.
 //
 // The Minecraft server's address goes along in its own field, context.server ("host:port"), so
-// a problem caused by a server's own plugins can be looked into there. It has its own yes in
-// config.json ("server"): an install that said yes before rc.101 is asked again, and sends
-// reports without the address until then. The message and stack never hold it.
+// a problem caused by a server's own plugins can be looked into there. It has its own switch in
+// config.json ("server"), on as well unless someone switched it off, and also waits for the notice:
+// an install that said yes to reports before sends them without the address until then. The message
+// and stack never hold it.
 //
 // Everything lives in data/reports/: config.json (the choice and this install's random id),
 // pending.json (what still has to be sent), raw/ (see report-spool.js) and running.json (its
@@ -21,6 +26,7 @@ const { createCleaner, fingerprint, isFrame } = require("./report-clean");
 const SEND_EVERY_MS = 60000, REPEAT_MS = 3600000, BEAT_MS = 60000, TIMEOUT_MS = 15000, SAVE_MS = 5000;
 const MAX_ENTRIES = 200, MAX_BATCH = 20, MAX_BYTES = 60000, MAX_PER_DAY = 300, MAX_PLAYERS = 5000;
 const FORGET_MS = 7 * 86400000;
+const TOLD_MS = 5 * 60000;   // from the moment someone saw the notice until anything goes out
 // The connection dropped or the server is away: nothing in TorikBot to fix.
 const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|\bBot disconnected\b|\bProxy \S+:\d+ /i;
 // The chat guard kept a console word out of the game chat: it worked, nothing to fix. Its other
@@ -41,6 +47,11 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
 
   const envSet = spool.envChoice(env) !== null;
   const enabled = () => spool.enabled(dir, env);
+  const told = () => config.told > 0 && now() - config.told >= TOLD_MS;
+  const maySend = () => enabled() && (config.enabled === true || spool.envChoice(env) === true || told());
+  const maySendServer = () => config.server === true || (config.server !== false && told());
+  // What the dashboard still has to tell: "all", "server" (chose reports before the address was part of them) or null.
+  const notice = () => !enabled() || !url || !allowed(url) ? null : typeof config.enabled !== "boolean" && !envSet ? "all" : typeof config.server !== "boolean" ? "server" : null;
   const serverAddress = () => { try { return publicAddress(server()); } catch { return null; } };
   const saveConfig = () => spool.writeJson(file("config.json"), config);
 
@@ -54,7 +65,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
   // From an Errors page entry only its message, error text and stack are used. The rest of the
   // details (items, chests, players) stays here.
   function read(e) {
-    if (e.level !== "error") return null;
+    if (e.level !== "error" || e.away) return null;
     let message = String(e.message || ""), stack = null, kind = "error", taskType = null;
     if (/^Caught an error that would have crashed TorikBot/.test(message)) return null;   // the console line of the same crash is used
     if (EXPECTED.test(message)) return null;
@@ -81,7 +92,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
       message: clean.text(raw.message) || "(no message)", stack: raw.stack ? clean.stack(raw.stack) : null,
       context: { uptimeSec: raw.uptimeSec ?? Math.round((now() - startedAt) / 1000), rssMb: raw.rssMb ?? Math.round(process.memoryUsage.rss() / 1048576) } };
     if (raw.taskType) r.context.taskType = raw.taskType;
-    const address = config.server === true ? serverAddress() : null;
+    const address = config.server === false ? null : serverAddress();
     if (address) r.context.server = address;
     r.fingerprint = fingerprint(r);
     return r;
@@ -127,7 +138,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
         if (!e.count || (e.sentAt && t - e.sentAt < REPEAT_MS)) continue;
       }
       const r = e.inflight || { reportId: crypto.randomUUID(), fingerprint: e.fingerprint, kind: e.kind, component: e.component, componentVersion: e.componentVersion,
-        message: e.message, stack: e.stack, context: e.context, count: e.count, firstSeen: e.firstSeen, lastSeen: e.lastSeen };
+        message: e.message, stack: e.stack, context: maySendServer() ? e.context : { ...e.context, server: undefined }, count: e.count, firstSeen: e.firstSeen, lastSeen: e.lastSeen };
       const size = Buffer.byteLength(JSON.stringify(r)) + 1;
       if (out.length && bytes + size > MAX_BYTES) break;
       bytes += size;
@@ -140,7 +151,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
   const allowed = u => { try { const p = new URL(u); return p.protocol === "https:" || (p.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(p.hostname)); } catch { return false; } };
 
   async function send() {
-    if (sending || !enabled() || config.stopped || !url || now() < waitUntil) return { sent: 0 };
+    if (sending || !maySend() || config.stopped || !url || now() < waitUntil) return { sent: 0 };
     if (!allowed(url)) { lastError = "The report address must start with https://"; return { sent: 0 }; }
     sending = true;
     try {
@@ -193,6 +204,10 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     ingest();
     beat();
     process.on("exit", markExit);
+    // For whoever runs it without looking at the dashboard. Reading this doesn't count as having been shown it.
+    if (notice() && !config.told) log("info", notice() === "all"
+      ? "Error reports are on: when something goes wrong, TorikBot tells its website, with the address of the Minecraft server. Nothing is sent before someone has seen the notice on the dashboard. Switch it off there, or with TORIKBOT_REPORTS=off in .env"
+      : "Error reports will also hold the address of the Minecraft server, once someone has seen the notice on the dashboard. Switch that off there, or on the Errors page");
     if (errorLog) {
       // Errors from before this point (plugins that failed to load, a rolled back update).
       for (const e of errorLog.list({ level: "error", limit: 600 }).reverse()) onEntry(e);
@@ -216,6 +231,8 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     log("info", `Error reports to the website turned ${on ? "on" : "off"}`);
     return status();
   }
+  // The dashboard has shown the notice. Only the first time counts.
+  function setTold() { if (!config.told && notice()) { config.told = now(); saveConfig(); } return status(); }
   // Whether the server's address may go along. A no also takes it off what is still waiting.
   function setServer(on) {
     config.server = !!on;
@@ -225,10 +242,10 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     return status();
   }
   function status() {
-    return { enabled: enabled(), server: typeof config.server === "boolean" ? config.server : null, asked: envSet || typeof config.enabled === "boolean", fixedByEnv: envSet, ready: !!url && allowed(url), stopped: !!config.stopped,
+    return { enabled: enabled(), server: config.server !== false, notice: notice(), waitsForNotice: enabled() && !maySend(), fixedByEnv: envSet, ready: !!url && allowed(url), stopped: !!config.stopped,
       waiting: [...entries.values()].filter(e => e.count || e.inflight).length, lastTry, lastSentAt, lastError };
   }
-  // The newest errors as they would be sent, so the owner can look before saying yes.
+  // The newest errors as they would be sent, so the owner can look before anything goes out.
   function preview(list, limit = 20) {
     const clean = cleaner(), out = [], have = new Set();
     for (const e of list) {
@@ -238,7 +255,7 @@ function create({ dataDir, core = "?", settings = {}, bots = () => [], players =
     }
     return out;
   }
-  const api = { start, stop, stopAsked, send, onEntry, record, setEnabled, setServer, status, preview, previewServer: () => config.server === false ? null : serverAddress(), _entries: entries };
+  const api = { start, stop, stopAsked, send, onEntry, record, setEnabled, setServer, setTold, status, preview, previewServer: () => config.server === false ? null : serverAddress(), _entries: entries };
   return api;
 }
 // "host:port" of a server others can reach. Home network addresses say nothing to anyone else.
@@ -254,7 +271,8 @@ function routes(app, reporter, errorLog) {
   app.get("/api/settings/reports", (req, res) => res.json(reporter.status()));
   app.get("/api/settings/reports/preview", (req, res) => res.json({ reports: reporter.preview(errorLog.list({ level: "error", limit: 600 })), server: reporter.previewServer() }));
   app.put("/api/settings/reports", (req, res) => {
-    const { enabled, server } = req.body || {}, ok = v => v === undefined || typeof v === "boolean";
+    const { enabled, server, told } = req.body || {}, ok = v => v === undefined || typeof v === "boolean";
+    if (told === true && enabled === undefined && server === undefined) return res.json(reporter.setTold());
     if (!ok(enabled) || !ok(server) || (enabled === undefined && server === undefined)) return res.status(400).json({ error: "enabled and server must be true or false" });
     try {
       if (enabled !== undefined) reporter.setEnabled(enabled);

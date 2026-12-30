@@ -87,8 +87,20 @@ module.exports = {
     }
     // Storage API for other plugins (smelting, crafting): globalThis.TorikBotShared.storage.
     require("./src/plugin/shared").install();
+    if (!ctx.own) require("./src/plugin/from-afar").hear(ctx);
     ctx.schedule.tick(tasks.tick);
     ctx.schedule.every(settings.dropScanSeconds * 1000, tasks.dropoffMonitor);
   },
+  // In a thread with the bots of such bases (core threads/) there is no main storage: only their own are looked after.
+  tend(ctx) {
+    bridge.bind(ctx);
+    try { require("./src/bot/protocol-patches").apply(); } catch (e) { ctx.log?.("warn", "Protocol fix failed", { error: e.message }); }
+    const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {}; shared.jobs = shared.jobs || {};
+    shared.jobs.storage = { label: "Storage", kind: "ongoing", has: id => !!ctx.storages?.isStorageBot(id) };
+    require("./src/plugin/own-storages").install(ctx);
+  },
+  // In a thread with bots of the main base (core threads/): the storage stays with the main program, its bots
+  // look things up in the same index and report what they take and bring.
+  remote(ctx) { bridge.bind(ctx); require("./src/plugin/from-afar").install(ctx); },
   shutdown() {}
 };

@@ -50,25 +50,38 @@ const toAccount = r => ({ id: r.id, name: r.name, username: r.username, auth: r.
 // What the dashboard may see of an account: never the password itself.
 const publicAccount = a => { const { loginPassword, loginPasswordNext, registerCommand, ...rest } = a; return { ...rest, hasLoginPassword: !!loginPassword }; };
 
+// Bots in several threads (threads/hub.js): one that another thread runs has a stand-in here, and
+// every thread hears when an account changed.
+const place = require("../threads/place"), bus = require("../threads/bus");
+const tellChanged = id => bus.tell("account", { id: Number(id) });
 function attach(r) {
-  const session = createSession(toAccount(r));
+  const session = place.here(r.id) ? createSession(toAccount(r)) : place.far(toAccount(r));
   session.events.on("state", state => events.emit("state", state));
   session.events.on("chat", entry => events.emit("chat", r.id, entry));
   session.events.on("chat-cleared", () => events.emit("chat-cleared", r.id));
-  session.events.on("registered", () => { db.prepare("UPDATE bots SET needs_register=0 WHERE id=?").run(r.id); log("info", `[${session.account.name}] Account registered; it logs in normally from now on`); events.emit("roles-changed"); });
+  session.events.on("registered", () => { db.prepare("UPDATE bots SET needs_register=0 WHERE id=?").run(r.id); tellChanged(r.id); log("info", `[${session.account.name}] Account registered; it logs in normally from now on`); events.emit("roles-changed"); });
   // taken: the server took the new password (it is the one from now on); otherwise the old one still works.
   session.events.on("password-changed", taken => {
-    db.prepare(`UPDATE bots SET ${taken ? "login_password=login_password_next, " : ""}login_password_next=NULL WHERE id=?`).run(r.id);
+    db.prepare(`UPDATE bots SET ${taken ? "login_password=login_password_next, " : ""}login_password_next=NULL WHERE id=?`).run(r.id); tellChanged(r.id);
     Object.assign(session.account, { ...(taken ? { loginPassword: session.account.loginPasswordNext } : {}), loginPasswordNext: "" });
     log("info", `[${session.account.name}] ${taken ? "Its new password works; the old one is forgotten" : "The server kept the old password"}`);
   });
   // Account limit: switch the bot off (it stays in the list, with the reason on its card).
-  session.events.on("register-refused", () => { db.prepare("UPDATE bots SET auto_start=0 WHERE id=?").run(r.id); session.account.autoStart = false; events.emit("roles-changed"); });
+  session.events.on("register-refused", () => { db.prepare("UPDATE bots SET auto_start=0 WHERE id=?").run(r.id); tellChanged(r.id); session.account.autoStart = false; events.emit("roles-changed"); });
   session.events.on("connected", bot => { for (const fn of connectHooks) { try { fn(bot, { id: session.id, name: session.account.name }); } catch (e) { log("warn", `Plugin connection hook failed: ${e.message}`); } } });
   sessions.set(r.id, session);
   return session;
 }
 for (const r of db.prepare("SELECT * FROM bots ORDER BY id").all()) attach(r);
+// Another thread changed, added or removed a bot's account.
+bus.on("account", ({ id }) => {
+  const r = row(id), s = sessions.get(id);
+  if (!r) { if (s) { s.stop(); sessions.delete(id); events.emit("roles-changed"); } return; }
+  if (!s) { attach(r); events.emit("roles-changed"); return; }
+  s.update(toAccount(r));
+});
+// The bot goes on in another thread from now on, or here (place.here says which). It left before that.
+function rehost(id) { const r = row(id), old = sessions.get(Number(id)); if (!r || !old || !!old.far !== place.here(id)) return old || null; if (!old.far && old.getState().enabled) old.stop(); old.events.removeAllListeners(); const s = attach(r); events.emit("state", s.getState()); return s; }
 
 // Bots of another storage (storages/index.js) never become the main storage's bot by default.
 let elsewhere = () => false;
@@ -79,6 +92,7 @@ function storageBotId() {
   const first = [...sessions.keys()].find(id => !elsewhere(id)) ?? null;
   return first;
 }
+Object.assign(place, { rehost, joinInTurn });   // for threads/hub.js and group.js
 function get(id) { return sessions.get(Number(id)) || null; }
 // Storage helpers (rc.65): extra bots that share the storage work with the storage bot. Each
 // runs its own lane of the task queue; plugins split the work so they never use the same chest
@@ -192,8 +206,8 @@ function add(input) {
   const session = attach(row(Number(id)));
   log("info", `Bot added: ${v.name}${v.vpn && !proxies.owns(v.vpn) ? ` (VPN ${v.vpn})` : ""}`);
   if (sessions.size === 1) events.emit("storage-bot", session.id);
-  session.events.emit("state", session.getState());
-  return session;
+  session.events.emit("state", session.getState()); tellChanged(id);
+  return place.claim(id) ? rehost(id) : session;   // a bot that a thread made runs in that thread
 }
 function update(id, input) {
   const session = get(id); if (!session) throw new Error("No such bot");
@@ -202,7 +216,7 @@ function update(id, input) {
   db.prepare("UPDATE bots SET name=?,username=?,auth=?,vpn=?,auto_start=?,login_button=?,login_command=? WHERE id=?").run(v.name, v.username, v.auth, v.vpn, v.auto_start, v.login_button, v.login_command, session.id);
   if (v.login_password !== undefined) db.prepare("UPDATE bots SET login_password=?, login_password_next=NULL WHERE id=?").run(v.login_password || null, session.id);
   const reconnect = session.getState().enabled && (v.username !== session.account.username || v.auth !== session.account.auth || v.vpn !== session.account.vpn);
-  session.update(toAccount(row(session.id)));
+  session.update(toAccount(row(session.id))); tellChanged(session.id);
   if (reconnect) { session.stop(); session.start(); }
   return session;
 }
@@ -218,7 +232,7 @@ function remove(id) {
   }
   session.stop();
   sessions.delete(session.id);
-  db.prepare("DELETE FROM bots WHERE id=?").run(session.id);
+  db.prepare("DELETE FROM bots WHERE id=?").run(session.id); tellChanged(session.id);
   log("info", `Bot removed: ${session.account.name}`);
   events.emit("storage-bot", storageBotId());
   return true;
@@ -288,8 +302,8 @@ async function joinInTurn(chosen, still) {
   for (let i = 0; i < wanted.length && !run.cancelled; i++) {
     if (delays[i]) { log("info", `Next bot joins in ${Math.round(delays[i] / 1000)}s (${i + 1} of ${wanted.length})`); await sleep(delays[i]); }
     if (run.cancelled) break;
-    const s = wanted[i];
-    if (sessions.get(s.id) === s && still(s) && s.getState().status === "offline") s.start();
+    const s = sessions.get(wanted[i].id);   // may have moved to another thread meanwhile (rehost)
+    if (s && still(wanted[i]) && s.getState().status === "offline") s.start();
   }
   starting.delete(run);
 }
@@ -297,15 +311,24 @@ async function joinInTurn(chosen, still) {
 async function stopAll(options = {}) { return stopSessions([...sessions.values()], options); }
 async function stopSessions(all, { staggered = false, maxTotalMs = Infinity } = {}) {
   for (const run of starting) run.cancelled = true;
-  const connected = shuffle(all.filter(s => s.getBot()));
-  for (const s of all) if (!s.getBot()) s.stop();   // not in game: just stop reconnecting
+  const inGame = s => !!s.getBot() || (!!s.far && !/^(offline|needs_configuration|waiting)/.test(s.getState().status));
+  const connected = shuffle(all.filter(inGame));
+  for (const s of all) if (!connected.includes(s)) s.stop();   // not in game: just stop reconnecting
   if (!staggered) { for (const s of connected) s.stop(); return; }
-  const delays = gaps(connected.length, maxTotalMs);
-  for (let i = 0; i < connected.length; i++) {
-    if (delays[i]) await sleep(delays[i]);
-    log("info", `[${connected[i].account.name}] Leaving the server (${i + 1} of ${connected.length})`);
-    connected[i].stop();
-  }
+  // Nothing steers the bots any more while they wait for their turn, and one in water sinks: three drowned
+  // like that in one restart (2026-12-29). So those leave first, and swim up until then.
+  const swims = s => { if (s.far) return !!s.swims; try { const e = s.getBot()?.entity; return !!(e?.isInWater || e?.isInLava); } catch { return false; } };
+  connected.sort((a, b) => swims(b) - swims(a));
+  const up = () => { for (const s of connected) if (!s.far && swims(s)) try { s.getBot().setControlState("jump", true); } catch {} };
+  up(); const swim = setInterval(up, 500); swim.unref?.();
+  try {
+    const delays = gaps(connected.length, maxTotalMs);
+    for (let i = 0; i < connected.length; i++) {
+      if (delays[i]) await sleep(delays[i]);
+      log("info", `[${connected[i].account.name}] Leaving the server (${i + 1} of ${connected.length})`);
+      connected[i].stop();
+    }
+  } finally { clearInterval(swim); }
 }
 
 // The dashboard's "Log in" switch: on saves autoStart and joins now, off saves it and leaves.
@@ -383,7 +406,7 @@ async function ownPassword(id) {
   const s = get(id); if (!s) throw new Error("No such bot");
   const a = s.account, next = randomPassword();
   if (a.auth !== "offline" || !a.loginPassword) throw new Error("This bot has no login password.");
-  const store = v => { db.prepare("UPDATE bots SET login_password_next=? WHERE id=?").run(v || null, s.id); a.loginPasswordNext = v; };
+  const store = v => { db.prepare("UPDATE bots SET login_password_next=? WHERE id=?").run(v || null, s.id); tellChanged(s.id); a.loginPasswordNext = v; };
   if (a.needsRegister) { store(next); s.events.emit("password-changed", true); return { result: "changed" }; }
   if (proxies.isFree(a.vpn)) throw new Error("This bot uses a free proxy, which could read the new password too. Set it to None or a proxy of your own first.");
   if (s.getState().status !== "online") throw new Error("Log this bot in first: it has to change the password on the server.");
@@ -404,7 +427,7 @@ function generateAccount(input = {}) {
   const session = add({ name: username, username, auth: "offline", vpn: input.vpn === undefined ? (vpn.list().length ? vpn.AUTO : null) : input.vpn,
     autoStart: true, loginPassword: password, loginButton: d.loginButton || "", loginCommand: d.loginCommand || "" });
   db.prepare("UPDATE bots SET needs_register=1, register_command=? WHERE id=?").run(d.registerCommand || null, session.id);
-  session.update(toAccount(row(session.id)));
+  session.update(toAccount(row(session.id))); tellChanged(session.id);
   log("info", `New cracked account generated: ${username} (registers on first join)`);
   return session;
 }

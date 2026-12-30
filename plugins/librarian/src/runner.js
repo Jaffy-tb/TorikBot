@@ -45,6 +45,31 @@ function noLibrarians({ hall, center, radius, away = 0, walkError = null }) {
   if (hall && walkError && away > 6) return new Error(`Couldn't get to the villager hall at ${fmt(hall)}: ${walkError}`);
   return new Error(`No librarians within ${radius} blocks of ${fmt(center)}${hall ? "" : '. Stand the bot among the librarians and press "Set hall spot here" on the Librarian page'}`);
 }
+// 1.4.36: something else (Combat, Auto eat, a rescue) steered the bot for longer than the walk's own
+// three tries: wait until it is done, then walk again, instead of ending the run.
+const AGAIN = { tries: 4, ms: 15000 };
+async function walkToHall({ bot, hall, goals, walk, check = () => {}, say = () => {}, again = AGAIN }) {
+  for (let n = 1; ; n++) {
+    try { return await walk(new goals.GoalNear(hall.x, hall.y, hall.z, 2), "the villager hall", Math.max(60000, bot.entity.position.distanceTo(hall) * 1500)); }
+    catch (e) {
+      if ((e && e.name === "CancelledError") || n >= again.tries || !bot.entity || !/stopped before|goal was changed/i.test(e.message)) throw e;
+      say("something else is steering the bot; walking to the villager hall again in a moment", "info");
+      for (let left = again.ms; left > 0; left -= 1000) { check(); await wait(Math.min(1000, left)); }
+      check(); if (!bot.entity) throw e;
+    }
+  }
+}
+// Nobody there: looks again for half a minute, and until three minutes after the bot arrived in the
+// world (core rc.157: bot.torikArrivedAt, bot.torikWaiting), when the villagers may still be on their way.
+async function lookAgain({ bot, around, check = () => {}, step = 5000, tries = 6, fresh = 180000, longest = 900000 }) {
+  let seen = [];
+  const t = Date.now();
+  for (let i = 0; !seen.length && Date.now() - t < longest && (i < tries || bot.torikWaiting || Date.now() - (bot.torikArrivedAt || 0) < fresh); i++) {
+    check(); await wait(step);
+    if (!bot.torikWaiting) seen = around();
+  }
+  return seen;
+}
 // Storage has nothing to trade with: a shortage, not a fault (index.js logs it as a warning).
 const noSupplies = m => Object.assign(new Error(m), { code: "NO_SUPPLIES" });
 // opts: { bot, cfg, goals, walk, say, check, store, storage (TorikBotShared.storage or null), crafting (TorikBotShared.crafting or null), nameOf }
@@ -433,7 +458,7 @@ async function runCycle(opts) {
   let walkError = null;
   if (hall && bot.entity.position.distanceTo(hall) > 6) {
     say(`walking to the villager hall at ${fmt(hall)}`, "info");
-    try { await walk(new goals.GoalNear(hall.x, hall.y, hall.z, 2), "the villager hall", Math.max(60000, bot.entity.position.distanceTo(hall) * 1500)); }
+    try { await walkToHall({ bot, hall, goals, walk, check, say }); }
     catch (e) { if (e && e.name === "CancelledError") throw e; walkError = e.message; problem(`couldn't walk to the villager hall: ${e.message}`); }
   }
   // 1.4.33: bookshelves it placed and couldn't break: gone first, on every run that reached the hall.
@@ -447,10 +472,8 @@ async function runCycle(opts) {
   // Right after a restart (12:21, 2026-12-17) the RealisticVillagers librarians showed as 28
   // players whose tab-list entries hadn't arrived yet ("gmundefined pingundefined"): wait for
   // them a little before giving up.
-  for (let i = 0; i < 6 && !seen.length; i++) {
-    check(); await wait(5000);
-    seen = around();
-  }
+  // 1.4.37: also after the server had the bot in its waiting world for a moment.
+  if (!seen.length) seen = await lookAgain({ bot, around, check });
   // 1.4.34: villagers that are still being rerolled are left alone.
   const list = rerolled.free(bot, seen).slice(0, cfg.maxVillagers), waiting = seen.length - rerolled.free(bot, seen).length;
   opts.fence?.grow(list.map(v => v.entity.position));   // the villagers it found are inside the walking area
@@ -704,4 +727,4 @@ async function scan({ bot, cfg, goals, walk, fence, store, say = () => {}, check
   }
   return { finished: Date.now(), librarians: out };
 }
-module.exports = { runCycle, scan, wantedFor, goalSlots, noLibrarians };
+module.exports = { runCycle, scan, wantedFor, goalSlots, noLibrarians, walkToHall, lookAgain };

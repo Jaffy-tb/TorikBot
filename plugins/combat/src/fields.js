@@ -25,6 +25,9 @@ const FIELDS = {
   fleeMobs: list(["warden"], NAMES, 50),
   fleeMobDistance: whole(12, 3, 32, "Leave at once distance"),
   fleeWatch: yes(true),
+  // Save itself from drowning, suffocating, burning and mobs, with or without a job
+  rescue: yes(true),
+  rescueFight: yes(true),
   // After a death
   recoverItems: yes(true),
   useKits: yes(true),
@@ -76,7 +79,7 @@ const FIELDS = {
 };
 const DEFAULTS = Object.freeze(Object.fromEntries(Object.entries(FIELDS).map(([k, f]) => [k, f.value])));
 
-// What a bot that gathers has instead, as long as nobody chose something else for it. It fights
+// What a bot that gathers or builds has instead, as long as nobody chose something else for it. It fights
 // only what is after it, and near home all of this but NoFall rests.
 const GATHERING = Object.freeze({ noFall: true, killAura: true, auraNeutral: false, auraAnimals: false, auraHitBack: true, autoArmor: true, autoTotem: true, homeAll: true });
 

@@ -13,7 +13,7 @@ const ctlStore = require("../../controller/src/store");
 const { createController } = require("../../controller/src/controller");
 
 const GATHER = ["cobblestone", "oak_log", "sugar_cane", "raw_iron", "diamond"];
-function setup({ blocks = 2000, boxed = 0, goods = { leather: 10 }, pays = 100, money = 0, lot = 1, buy = {}, inv = {}, extra = {}, db: old = null } = {}) {
+function setup({ blocks = 2000, boxed = 0, goods = { leather: 10 }, trades = [], pays = 100, money = 0, lot = 1, buy = {}, inv = {}, extra = {}, db: old = null } = {}) {
   const db = old || new Database(":memory:");
   if (!old) db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
   const store = storeMod.create(db);
@@ -48,8 +48,8 @@ function setup({ blocks = 2000, boxed = 0, goods = { leather: 10 }, pays = 100, 
     buy: async (id, n, c, o) => { if (S.buyFn) return S.buyFn(n, c, o); const real = goods[n], m = Math.ceil(c / lot) * lot;
       if (m * real > o.maxCost) return { got: 0, spent: 0, code: "price-changed" }; if (m * real > S.money) return { got: 0, spent: 0, code: "no-money" };
       S.money -= m * real; S.spent += m * real; give(n, m); S.bought.push([n, m]); return { got: m, spent: m * real }; } };
-  const shared = globalThis.TorikBotShared = { storage, shop, jobs: { crafting: { label: "Crafting", kind: "on-demand", has: id => id === 1 } },
-    gathering: { canGather: n => GATHER.includes(n), collect: async () => ({ ok: true }) }, smelting: { inputFor: n => ({ iron_ingot: "raw_iron", cooked_beef: "beef" })[n] || null } };
+  const shared = globalThis.TorikBotShared = { storage, shop, trading: { items: () => trades }, jobs: { crafting: { label: "Crafting", kind: "on-demand", has: id => id === 1 } },
+    gathering: { canGather: n => [...GATHER, "pumpkin"].includes(n), collect: async () => ({ ok: true }) }, smelting: { inputFor: n => ({ iron_ingot: "raw_iron", cooked_beef: "beef" })[n] || null } };
   const ctl = createController({ store: ctlStore.create(db), bots: () => [{ id: 1, name: "Crafter" }], botOf: () => bot, now: () => S.t });
   shared.controller = { version: 1, ...ctl };
   const worker = createWorker({ store, botOf: () => S.gone ? null : bot, botName: () => "Crafter", now: () => S.t, pause: async () => {},
@@ -64,6 +64,7 @@ function setup({ blocks = 2000, boxed = 0, goods = { leather: 10 }, pays = 100, 
   const inDump = n => inChest(dump, n);
   return { S, db, store, worker, ctl, storage, shop, shared, bot, run, inDump, heldOf, give, chest, stock: n => inChest(chest.slots, n) };
 }
+const total = s => s.S.bought.reduce((a, [, n]) => a + n, 0);
 const last = s => s.store.orders(1000).slice(0).sort((a, b) => b.id - a.id)[0];
 
 test("off by default: nothing is bought and the order says why", async () => {
@@ -82,7 +83,7 @@ test("books: only the leather is bought, with just enough diamond blocks, and th
   await s.run(2);
   assert.match(s.store.order(o.id).message, /Waiting for Leather|buying/i);
   await s.run(2);
-  assert.deepStrictEqual(s.S.bought, [["leather", 25]]);
+  assert.deepStrictEqual(s.S.bought, [["leather", 1], ["leather", 24]], "one first, to see what a click does");
   assert.strictEqual(s.S.sold, 3);
   assert.strictEqual(s.stock("diamond_block"), 1997);
   s.S.sort();
@@ -90,7 +91,7 @@ test("books: only the leather is bought, with just enough diamond blocks, and th
   assert.strictEqual(s.store.order(o.id).status, "done", s.store.order(o.id).message);
   assert.strictEqual(s.inDump("book") + s.stock("book"), 25);
   assert.strictEqual(s.heldOf("diamond_pickaxe"), 1); assert.strictEqual(s.heldOf("bread"), 9);
-  assert.strictEqual(s.S.bought.length, 1);
+  assert.strictEqual(total(s), 25);
 });
 
 test("what the storage bot hasn't sorted yet isn't bought twice", async () => {
@@ -98,10 +99,10 @@ test("what the storage bot hasn't sorted yet isn't bought twice", async () => {
   const o = s.store.add("book", 10);
   s.S.scanned = false;   // the Drop-Off chest wasn't looked into yet
   await s.run(12);
-  assert.strictEqual(s.S.bought.length, 1);
+  assert.strictEqual(total(s), 10);
   assert.strictEqual(s.store.order(o.id).status, "waiting");
   s.S.t += 5 * 60000; await s.run(3);
-  assert.strictEqual(s.S.bought.length, 1);
+  assert.strictEqual(total(s), 10);
   s.S.sort(); await s.run(3);
   assert.strictEqual(s.store.order(o.id).status, "done", s.store.order(o.id).message);
 });
@@ -111,8 +112,8 @@ test("what already lies in the Drop-Off chest is taken off the purchase", async 
   s.give("leather", 6);   // the bot empties its bag into the Drop-Off chest first
   s.store.add("leather", 1, { type: "buy" }); await s.run(1);
   const n = s.inDump("leather");
-  s.store.add("book", 20); await s.run(3);
-  assert.deepStrictEqual(s.S.bought.at(-1), ["leather", 20 - n]);
+  const before = total(s); s.store.add("book", 20); await s.run(3);
+  assert.strictEqual(total(s) - before, 20 - n);
 });
 
 test("money the bot already has is used first", async () => {
@@ -136,7 +137,7 @@ test("the reserve stays: it waits for more blocks, boxed ones count and get unpa
   b.store.add("leather", 30, { type: "buy" });
   await b.run(1);
   assert.strictEqual(last(b).status, "done", last(b).message);
-  assert.deepStrictEqual(b.S.unpacks, [3]);
+  assert.strictEqual(b.S.unpacks.reduce((x, y) => x + y, 0), 2, "the loose one is sold first");
 });
 
 test("the daily limit: the rest is bought the next day, and standing rules go on meanwhile", async () => {
@@ -157,10 +158,78 @@ test("the daily limit: the rest is bought the next day, and standing rules go on
 });
 
 test("money already on the bot counts against the limit too", async () => {
-  const s = setup({ money: 100000, buy: { daily: 1 } });
-  s.store.add("leather", 50, { type: "buy" }); await s.run(1);
-  assert.strictEqual(s.S.spent, 100);
-  assert.strictEqual(last(s).status, "waiting");
+  const s = setup({ money: 100000, buy: { daily: 8 } });   // 800; a full stack costs 640
+  s.store.add("leather", 100, { type: "buy" }); await s.run(1);
+  assert.strictEqual(s.S.spent, 800); assert.strictEqual(s.S.sold, 0);
+  assert.strictEqual(last(s).status, "waiting"); assert.match(last(s).message, /limit is reached/);
+});
+
+// The first real shop: "Buy price: X (left-click to buy)", and one click brought a stack of 64.
+const oneClickIs64 = s => { s.S.buyFn = (n, c) => { s.S.clicks = (s.S.clicks || 0) + 1; s.give(n, 64); s.S.money -= 640; s.S.spent += 640; s.S.bought.push([n, 64]); return { got: 64, spent: 640 }; }; };
+test("a click that could bring a full stack isn't made when that doesn't fit the limit", async () => {
+  const s = setup({ money: 100000, buy: { daily: 2 } }); oneClickIs64(s);
+  const o = s.store.add("leather", 1, { type: "buy" }); await s.run(2);
+  assert.strictEqual(s.S.clicks, undefined); assert.strictEqual(s.S.sold, 0);
+  assert.strictEqual(s.store.order(o.id).status, "waiting"); assert.match(s.store.order(o.id).message, /one click may buy 64 Leather, for up to 640.*at least 7/);
+  s.store.setConfig({ buy: { daily: 7 } }); await s.run(1);
+  assert.strictEqual(s.S.clicks, 1);
+});
+test("half a limit left: the worst case waits until tomorrow", async () => {
+  const s = setup({ money: 100000, buy: { daily: 8 } }); s.S.spent = 300;
+  s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  assert.strictEqual(total(s), 0); assert.match(last(s).message, /Only 500 of today's 800 is left.*tomorrow/);
+});
+test("64 came instead of 1: the order says so, and buying stops until Resume", async () => {
+  const s = setup({ money: 100000, extra: { paper: 90 } }); oneClickIs64(s);
+  const o = s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  const d = s.store.order(o.id);
+  assert.strictEqual(d.status, "done", d.message); assert.strictEqual(d.made, 64); assert.match(d.message, /Bought 64 Leather for 640; 1 was ordered.*Buying is stopped/);
+  assert.strictEqual(s.inDump("leather"), 64);
+  const v = s.worker.buying.view(); assert.match(v.stopped, /1 Leather for 10 were asked for, but 64 came for 640/); assert.strictEqual(v.spentToday, 640);
+  s.store.add("leather", 100, { type: "buy" }); await s.run(3);
+  assert.strictEqual(s.S.clicks, 1); assert.match(last(s).message, /buying is stopped/);
+  // More was wanted than came: still no second click.
+  const t = setup({ money: 100000 }); oneClickIs64(t); t.store.add("leather", 100, { type: "buy" }); await t.run(2);
+  assert.strictEqual(t.S.clicks, 1); assert.strictEqual(last(t).status, "failed"); assert.strictEqual(last(t).made, 64); assert.strictEqual(t.inDump("leather"), 64);
+});
+test("an answer that hides the surprise: the bag and the balance tell", async () => {
+  const s = setup({ money: 100000 });
+  s.S.buyFn = n => { s.give(n, 64); s.S.money -= 640; return { got: 1, spent: 10 }; };
+  s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  assert.match(last(s).message, /Bought 64 Leather for 640/); assert.strictEqual(s.worker.buying.view().spentToday, 640); assert.ok(s.worker.buying.view().stopped);
+  // Only the money: 1 came, 640 went.
+  const t = setup({ money: 100000 }); t.S.buyFn = n => { t.give(n, 1); t.S.money -= 640; return { got: 1, spent: 10 }; };
+  t.store.add("leather", 1, { type: "buy" }); await t.run(1);
+  assert.match(t.worker.buying.view().stopped, /but 1 came for 640/); assert.strictEqual(t.worker.buying.view().spentToday, 640);
+});
+test("the connection drops right after a click that brought 64: all of it counts", async () => {
+  const s = setup({ money: 100000 });
+  s.S.buyFn = () => { s.S.gone = true; throw new Error("the connection dropped"); };
+  const o = s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  s.db.prepare("UPDATE crafting_orders SET status='running' WHERE id=?").run(o.id);
+  const r = setup({ db: s.db, money: 99360 }); r.S.buyFn = () => { throw new Error("bought again"); }; r.give("leather", 64);
+  await r.run(1);
+  assert.strictEqual(last(r).status, "done", last(r).message); assert.strictEqual(last(r).made, 64);
+  assert.strictEqual(r.worker.buying.view().spentToday, 640); assert.ok(r.worker.buying.view().stopped);
+});
+test("a shop known to sell 64 a click (Shop 1.0.6): bought knowingly, no surprise", async () => {
+  const s = setup({ money: 100000, lot: 64 }); const real = s.shop.price; let most = null;
+  s.shop.price = n => real(n) && { ...real(n), most: 64, proven: { buy: true } };
+  const buy = s.shop.buy; s.shop.buy = (id, n, c, o) => { most = o.mostCost; return buy(id, n, c, o); };
+  s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  assert.strictEqual(last(s).status, "done", last(s).message); assert.strictEqual(last(s).made, 64); assert.strictEqual(s.worker.buying.view().stopped, null); assert.strictEqual(most, 6400);
+  const t = setup({ money: 100000, lot: 64, buy: { daily: 2 } }); t.store.add("leather", 1, { type: "buy" }); await t.run(1);
+  assert.strictEqual(total(t), 0); assert.match(last(t).message, /sells 64 Leather at once, for up to 640.*at least 7/);
+});
+test("the Shop plugin's own stop holds here too", async () => {
+  const s = setup({ money: 1000 }); s.shop.stopped = id => id === 1 ? "64 came instead of 1" : null;
+  s.store.add("leather", 1, { type: "buy" }); await s.run(1);
+  assert.strictEqual(total(s), 0); assert.match(last(s).message, /stopped on the Shop page: 64 came/);
+});
+test("a sale that brings far less than expected stops it", async () => {
+  const s = setup(); const real = s.shop.sell; s.shop.sell = async (...a) => { const x = await real(...a); return { ...x, earned: x.earned / 10 }; };
+  s.store.add("leather", 25, { type: "buy" }); await s.run(1);
+  assert.strictEqual(last(s).status, "failed"); assert.strictEqual(s.S.sold, 1); assert.match(s.worker.buying.view().stopped, /brought only 10/);
 });
 
 test("raising the limit lets it go on at once", async () => {
@@ -222,6 +291,7 @@ test("whole lots: 3 wanted, 16 at a time", async () => {
   s.store.add("leather", 3, { type: "buy" }); await s.run(1);
   assert.strictEqual(last(s).status, "done", last(s).message);
   assert.deepStrictEqual(s.S.bought, [["leather", 16]]); assert.strictEqual(s.S.sold, 2);
+  assert.strictEqual(last(s).made, 16); assert.match(last(s).message, /Bought 16 Leather for 160 .*3 were ordered/); assert.strictEqual(s.worker.buying.view().stopped, null);
 });
 
 test("a balance shown in whole coins that looks like just enough: one more block is sold", async () => {
@@ -230,7 +300,7 @@ test("a balance shown in whole coins that looks like just enough: one more block
   const o = s.store.add("leather", 5, { type: "buy" });
   await s.run(3);
   assert.strictEqual(s.store.order(o.id).status, "done", s.store.order(o.id).message);
-  assert.deepStrictEqual(s.S.bought, [["leather", 5]]);
+  assert.strictEqual(total(s), 5);
   assert.strictEqual(s.S.sold, 1);
 });
 
@@ -294,10 +364,10 @@ test("a keep-in-stock rule has its leather bought once, then crafts; a craft-all
   s.store.addRule({ type: "keep", output: "book", target: 20 });
   s.worker.checkRulesNow(); await s.run(3);
   for (let i = 0; i < 5; i++) { s.worker.checkRulesNow(); await s.run(1); }
-  assert.deepStrictEqual(s.S.bought, [["leather", 20]]);
+  assert.strictEqual(total(s), 20);
   s.S.sort(); for (let i = 0; i < 3; i++) { s.worker.checkRulesNow(); await s.run(1); }
   assert.strictEqual(s.inDump("book") + s.stock("book"), 20);
-  assert.strictEqual(s.S.bought.length, 1);
+  assert.strictEqual(total(s), 20);
 });
 
 test("a keep-in-stock rule for leather itself", async () => {
@@ -305,7 +375,7 @@ test("a keep-in-stock rule for leather itself", async () => {
   s.store.addRule({ type: "keep", output: "leather", target: 40 });
   s.S.scanned = false;
   for (let i = 0; i < 6; i++) { s.worker.checkRulesNow(); await s.run(1); }
-  assert.deepStrictEqual(s.S.bought, [["leather", 40]]);
+  assert.strictEqual(total(s), 40);
 });
 
 test("cancelling the order that needed it stops the purchase", async () => {
@@ -321,4 +391,71 @@ test("a /shop that teleports the bot: it goes home and says so", async () => {
   s.S.lookFn = () => ({ ok: false, code: "place", why: "/shop is a place here" });
   s.store.add("leather", 5, { type: "buy" }); await s.run(1);
   assert.strictEqual(trips, 1); assert.match(last(s).message, /is a place here/);
+});
+
+// ---- 1.9.0: what is sold to villagers is never bought; the same item for something else is.
+const know = (s, goods) => { for (const [n, e] of Object.entries(goods)) s.S.known[n] = { sells: true, buyEach: e, lot: 1, at: s.S.t }; };
+const kinds = s => s.ctl.view().requests.map(r => `${r.kind} ${r.item}`);
+const sum = (s, n) => s.S.bought.filter(b => b[0] === n).reduce((a, [, c]) => a + c, 0);
+
+test("for trading with villagers nothing is bought, neither the item nor what it's made of", async () => {
+  for (const [requester, purpose] of [["trading books (librarian)", "trade"], ["trading books (librarian)", null]]) {   // null: an older Trading plugin
+    const s = setup({ money: 1000, goods: { leather: 10, sugar_cane: 1, book: 5 }, trades: ["book"], buy: { always: ["leather", "book"] } }); know(s, { leather: 10, sugar_cane: 1, book: 5 });
+    const o = s.store.add("book", 3, null, requester, purpose); await s.run(4);
+    assert.strictEqual(s.S.spent, 0); assert.strictEqual(s.store.order(o.id).status, "failed"); assert.match(s.store.order(o.id).message, /for trading with villagers/);
+    assert.ok(!kinds(s).some(k => /^buy/.test(k)), kinds(s).join());
+  }
+});
+test("a traded item nobody gave a purpose, by hand or as a rule, counts as trading", async () => {
+  const s = setup({ money: 1000, trades: ["leather"], extra: { paper: 90 } });
+  assert.strictEqual(s.worker.buying.itself(reg, "leather"), false);
+  s.store.addRule({ type: "keep", output: "leather", target: 40 });
+  for (let i = 0; i < 3; i++) { s.worker.checkRulesNow(); await s.run(1); }
+  assert.strictEqual(s.S.spent, 0);
+  const b = s.store.add("leather", 5, { type: "buy" }); await s.run(1);   // queued before the trade was set up
+  assert.strictEqual(s.S.spent, 0); assert.match(s.store.order(b.id).message, /for trading/);
+  // The same item for something else: as much as that needs.
+  s.store.removeRule(s.store.rules()[0].id); s.store.add("book", 7); await s.run(4);
+  assert.strictEqual(sum(s, "leather"), 7);
+});
+test("books for librarians and books to sell at the same time: only the first are bought for, and the second don't use that up", async () => {
+  const s = setup({ money: 1000, trades: ["book"], extra: { paper: 300 } }); know(s, { leather: 10 });
+  const own = s.store.add("book", 6, null, "librarian"), sell = s.store.add("book", 50, null, "trading books", "trade");
+  await s.run(4);
+  assert.strictEqual(sum(s, "leather"), 6);
+  s.S.sort();   // six leather in storage now
+  const again = s.store.add("book", 6, null, "trading books 2", "trade"); await s.run(4);
+  assert.strictEqual(s.store.order(own.id).status, "done", s.store.order(own.id).message);
+  for (const o of [sell, again]) { assert.strictEqual(s.store.order(o.id).status, "failed"); assert.strictEqual(s.store.order(o.id).made, 0); }
+  assert.strictEqual(s.shared.crafting && s.worker.purpose.heldBack("book"), 6, "the trading bot leaves these");
+  assert.strictEqual(sum(s, "leather"), 6);
+  s.S.t += 25 * 3600000; assert.strictEqual(s.worker.purpose.heldBack("book"), 0, "for a day");
+});
+test("for books sugar cane is bought too, for other things bots gather it", async () => {
+  const s = setup({ money: 1000, goods: { leather: 10, sugar_cane: 1 } }); know(s, { leather: 10, sugar_cane: 1 });
+  s.store.add("book", 10, null, "librarian"); await s.run(6);
+  assert.deepStrictEqual([sum(s, "leather"), sum(s, "sugar_cane")], [10, 30]);
+  const t = setup({ money: 1000, goods: { sugar_cane: 1 } }); know(t, { sugar_cane: 1 });
+  t.store.add("paper", 30); await t.run(2);
+  assert.deepStrictEqual(kinds(t), ["gather sugar_cane"]); assert.strictEqual(t.S.spent, 0);
+});
+test("pumpkins are bought for the seeds of a farm, in that amount, but not to trade", async () => {
+  const s = setup({ money: 1000, goods: { pumpkin: 4 }, trades: ["pumpkin"] }); know(s, { pumpkin: 4 });
+  s.store.add("pumpkin_seeds", 18, null, "building"); await s.run(4);
+  assert.strictEqual(sum(s, "pumpkin"), 5);   // 4 seeds each
+  assert.strictEqual(s.ctl.routeFor("pumpkin", "trade"), "gather"); assert.strictEqual(s.ctl.routeFor("pumpkin", "pumpkin_seeds"), "buy"); assert.strictEqual(s.ctl.routeFor("pumpkin", "building"), "gather");
+});
+test("leather is made from rabbit hide when that costs less, also when leather is on the always list", async () => {
+  for (const [hide, want] of [[1, ["rabbit_hide", 20]], [5, ["leather", 5]]]) for (const always of [[], ["leather"]]) {
+    const s = setup({ money: 1000, goods: { leather: 10, rabbit_hide: hide }, buy: { always }, extra: { paper: 90 } }); know(s, { leather: 10, rabbit_hide: hide });
+    const o = s.store.add("book", 5, null, "librarian"); await s.run(4); s.S.sort(); await s.run(4);
+    assert.strictEqual(total(s), want[1]); assert.strictEqual(sum(s, want[0]), want[1]); assert.strictEqual(s.store.order(o.id).status, "done", s.store.order(o.id).message);
+  }
+});
+test("what is smelted for trading doesn't have its input bought either", () => {
+  const s = setup({ goods: { beef: 5 } }); know(s, { beef: 5 }); s.shared.smelting.order = () => ({ id: 1 });
+  const a = s.ctl.request({ kind: "smelt", item: "cooked_beef", count: 5, from: "x", ref: "x", purpose: "trade" }).request, b = s.ctl.request({ kind: "smelt", item: "cooked_beef", count: 5, from: "y", ref: "y", purpose: "y" }).request;
+  assert.notStrictEqual(a.id, b.id);
+  assert.strictEqual(s.ctl.need({ kind: "input", item: "beef", count: 5, ref: `controller:${a.id}` }).ok, false);
+  assert.strictEqual(s.ctl.need({ kind: "input", item: "beef", count: 5, ref: `controller:${b.id}` }).request.kind, "buy");
 });

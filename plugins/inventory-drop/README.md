@@ -21,3 +21,9 @@ The storage bot drops through its task queue so it never collides with storage w
 **Jobs**: each bot shows its job: Storage (the storage bot), Fishing, Gathering, or none.
 
 Tests: `npm test` (Node 22+).
+
+## Take off what one bot wears
+
+`POST /api/inventory-drop/<bot id>/take-off` with `{ "slots": [5, 6, 7, 8] }` (helmet, chestplate, leggings, boots) takes those pieces off
+and puts them in the dump chest, one at a time. The bot must be home. It only happens when asked this way; nothing in TorikBot calls it.
+Switch Auto Armor, Regear and Armor from storage off for that bot first (Combat & safety), or it dresses itself again.

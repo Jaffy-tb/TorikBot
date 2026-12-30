@@ -1,6 +1,7 @@
 // Breaking one block: the right tool in hand, and waiting for the server's word that it is gone.
 const { Vec3 } = require("vec3");
 const { sleep, Interrupt } = require("./util");
+const { heldByOther } = require("./hold");
 
 const REACH = 4.4, SAFE_FALL = 3;
 const OFF_MINUTES = [10, 20, 40, 60];
@@ -80,7 +81,7 @@ function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded 
       }
       return "failed";
     } catch (e) {
-      try { bot.stopDigging?.(); } catch {}
+      if (!heldByOther(bot)) try { bot.stopDigging?.(); } catch {}
       if (e instanceof Interrupt) throw e;
       speed.report?.(bot, "dig-failed", e.message);
       return "failed";

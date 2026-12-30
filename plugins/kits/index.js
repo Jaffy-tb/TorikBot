@@ -15,6 +15,11 @@ const lib = require("./src/core-lib");
 let stopAll = () => {}, stopWatch = () => {};
 
 module.exports = {
+  // In a thread with bots of the main base (core threads/): what open orders wait for. The kits bots stay in the main program.
+  remote(ctx) {
+    const s = store.create(ctx.db), orders = require("./src/claims").create(s), shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {}; shared.jobs = shared.jobs || {};
+    shared.jobs.kits = { label: "Kits", kind: "on-demand", has: id => s.running() && [s.config().botId, ...(s.config().helpers || [])].includes(id), openOrders: orders.open, claims: orders.claims, making: () => false };
+  },
   name: "kits",
   description: "Kits: order gear with enchantments, or whole kits packed in a shulker box.",
   apiVersion: 1,
@@ -129,6 +134,7 @@ module.exports = {
     });
 
     shared.jobs = shared.jobs || {};
+    const orders = require("./src/claims").create(s);
     shared.jobs.kits = {
       label: "Kits", kind: "on-demand",
       has: id => s.running() && (id === botId() || (s.config().helpers || []).includes(id)),
@@ -138,24 +144,12 @@ module.exports = {
       // 1.1.27: other jobs (the XP farm's sword fetch) leave gear alone while a kit order is open:
       // the XP farm took the finished Bot Sword out of storage and order #37 waited for it forever.
       // 1.1.34: the read-only order list (parsed once per change), not a fresh parse per question.
-      openOrders: () => s.ordersView().some(o => !["done", "failed", "cancelled"].includes(o.status)),
+      openOrders: () => orders.open(),
       // claims(item): an open order is waiting for this piece (a live item or a storage index row):
       // a preset's item with nothing on it but enchantments that preset wants, at its levels.
       // Any other gear in storage is free to take (1.1.29: with one order open for days the XP
       // bots couldn't take any XP Boost sword, not even their own).
-      claims: item => {
-        const B = lib("trade").books, ci = CI(), key = ci.keyOf(item), namer = B.enchantNamer(s.registry() || undefined), bi = key ? ci.builtIn(key) : {};
-        let have = null;
-        return s.ordersView().filter(o => !["done", "failed", "cancelled"].includes(o.status))
-          .flatMap(o => o.type === "gear" ? [o.snapshot] : o.snapshot?.gearPresets || [])
-          .some(g => {
-            if (!g || (ci.isKey(g.item) ? key !== g.item : key || item.customName || item.name !== g.item)) return false;
-            have = have || B.storedEnchants(item, namer).filter(e => bi[B.key(e.name)] !== e.level).map(e => `${B.key(e.name)}:${e.level}`);
-            if (!have.length) return ci.isKey(g.item);   // a bare red matter piece; plain netherite there is plenty of
-            const want = new Set((g.enchants || []).map(e => `${B.key(e.name)}:${e.level}`));
-            return have.every(x => want.has(x));
-          });
-      },
+      claims: item => orders.claims(item),
       // making(id, item): bot id builds kits right now and this carried piece fits an open order,
       // so the XP farm puts no other books on it.
       making: (id, item) => (id === runnerBot || helpers.has(id)) && shared.jobs.kits.claims(item),

@@ -226,12 +226,14 @@ async function breakAndCollect(bot,p,name,report=()=>{},{filled:wantFilled=false
  // 1.26.12: name what was in the box, and which bot picked it up if one of ours did. Another
  // storage bot sorts a box it picked up into storage itself, so that counts as packed.
  if(!got()){
-  const n=near(),{checked,holder}=whoHas(bot,name,expect),inside=expect?.label?` (${expect.label})`:'';
+  let {checked,holder}=whoHas(bot,name,expect);const n=near(),inside=expect?.label?` (${expect.label})`:'';
+  // A bot in another thread is asked over there, and goes home from there.
+  const far=!holder&&expect?await require('../plugin/from-afar').whoHas(name,expect,`${name}${inside}`):null;if(far)holder=far;
   noteMissed({at:new Date().toISOString(),bot:bot.username||null,spot:key(p),box:name,contents:expect?.label||null,near:n,holder:holder?.name||null});
   if(holder?.storageBot){report({stage:`${holder.name} picked up the packed ${name}${inside}; it sorts it into storage`});return {collected:false,holder:holder.name};}
   // 1.27.2: any other bot of ours is asked to bring it to the dump chest, where it gets sorted.
   // Only when it can't be asked does the task still fail.
-  if(holder&&askHome(holder,`${name}${inside}`)){report({stage:`${holder.name} picked up the packed ${name}${inside}; it brings it to the dump chest`});return {collected:false,holder:holder.name,sentHome:true};}
+  if(holder&&(far?far.sentHome:askHome(holder,`${name}${inside}`))){report({stage:`${holder.name} picked up the packed ${name}${inside}; it brings it to the dump chest`});return {collected:false,holder:holder.name,sentHome:true};}
   if(holder)throw Error(`Broke the ${what} ${name}${inside} at ${key(p)} but ${holder.name} picked it up; it stays with that bot until it is put in storage`);
   throw Error(`Broke the ${what} ${name}${inside} at ${key(p)} but could not pick it up${n.length?` (near it: ${n.join(', ')})`:''}${checked?'; none of the bots has it, so it may be lost':''}`);
  }
@@ -317,4 +319,4 @@ async function fromDump(bot,drop,report=()=>{}){
  }
  return {boxes,items,reason};
 }
-module.exports={clearReturned,otherBoxesNear,enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,_pickup:PICKUP};
+module.exports={clearReturned,otherBoxesNear,enabled,setEnabled,isShulker,contents,filled,findSpot,freeSlots,fromDump,resume,emptyAndCollect,breakAndCollect,place,holdFood,waitClear,whoHas,askHome,_pickup:PICKUP};

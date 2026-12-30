@@ -25,16 +25,18 @@
 //    block; the server took it back, every tick, until the bot gave up on the way. Here, as in the
 //    game itself, a ten-millionth of a block still counts as outside.
 // Steps the pathfinder doesn't know at all (down ladders, doors, water, ...) are in ways.js (rc.131).
+// Keeping clear of lava and fire, and getting out of lava, is in heat.js (rc.135).
 // Nothing here digs or places anything the pathfinder didn't plan, and the walking rules of the
 // plugins (zones, farms, no digging at the base) hold as they are. Setting core_walking = "off"
 // gives the old walking back without a restart.
 const { Vec3 } = require("vec3");
-const switches = require("../utils/core-switches");
+const switches = require("../utils/core-switches"), heat = require("./heat");
 
-const FAILS = 2, FORGET_MS = 120000, STUCK_MS = 45000, PLACE_MS = 60000;   // a step that failed this often is left out this long
+const FAILS = 2, FORGET_MS = 120000, STUCK_MS = 45000, PLACE_MS = 60000, LEDGE_MS = 600000, LEDGE_REACH = 24;   // a step that failed this often is left out this long
+const STILL_MS = 3000, SAME_STEP_MS = 7000;   // stuck: no 0.7 blocks further in this time, or on the same step this long
 const IDLE_TICKS = 8, REPLANS = 3, GO_ON = 24;
 const DEEP = 4;   // a fall from here on is one to keep away from
-const stats = { installed: 0, notArrived: 0, wholePlaces: 0, waitedToPlace: 0, avoided: 0, leftOut: 0, replans: 0, wentOn: 0, edges: 0, jumpsHeld: 0, leaning: 0, looser: 0, waysFailed: 0 };
+const stats = { installed: 0, notArrived: 0, wholePlaces: 0, waitedToPlace: 0, avoided: 0, leftOut: 0, replans: 0, wentOn: 0, edges: 0, jumpsHeld: 0, landing: 0, lost: 0, notStuck: 0, middled: 0, leaning: 0, looser: 0, waysFailed: 0, ledges: 0 };
 try { require("./path-budget").stats.walking = stats; } catch {}
 const isOn = () => switches.on.walking !== false;
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -48,7 +50,7 @@ function cellOf(n) {
   const [x, y, z] = n.hash.split(",").map(Number); if (![x, y, z].every(Number.isInteger)) return n;
   Move ||= require("mineflayer-pathfinder/lib/move");
   stats.wholePlaces++;
-  return n.torikCell = new Move(x, y, z, n.remainingBlocks, n.cost, n.toBreak, n.toPlace, n.parkour);
+  return n.torikCell = Object.assign(new Move(x, y, z, n.remainingBlocks, n.cost, n.toBreak, n.toPlace, n.parkour), { torikAir: n.torikAir });
 }
 // Each time a half-found route is handed out, the pathfinder moves its places to where the bot will stand:
 // the middle of the block, on a ladder the next rung. The search goes on with those same places. On a busy
@@ -74,7 +76,8 @@ function patchMovements(Movements) {
     if (!w || !isOn()) return neighbors.call(this, node);
     const cell = cellOf(node); let out = neighbors.call(this, cell);
     if (switches.on.ways !== false && w.ways) { try { out = w.ways.add(this, cell, out); } catch { stats.waysFailed++; } }
-    return w.failed.size ? w.without(out) : out;
+    if (switches.on.lava !== false) { try { out = heat.spare(this, cell, out); } catch { stats.waysFailed++; } }
+    return w.failed.size || w.ledges.length ? w.without(out, cell) : out;
   };
   proto.getNeighbors.torikWalking = true;
   return true;
@@ -123,20 +126,42 @@ function setup(bot, opts = {}) {
   try { patchBoxes(require("prismarine-physics/lib/aabb")); } catch {}
   const log = opts.log || (() => {}), now = opts.now || Date.now;
   const failed = new Map();   // "x,y,z" or "put x,y,z" -> { n, at, until }
-  const w = bot.torikWalking = { failed, without, loose: false };
+  const ledges = [];          // where flying had to save it again and again: { x, y, z, reach, until }
+  const w = bot.torikWalking = { failed, ledges, without, fell, ahead: (n = 4) => route.slice(0, n).map(s => ({ hash: s.hash, x: s.x, y: s.y, z: s.z, kind: s.torik?.kind || "", digs: !!s.toBreak?.length, places: !!s.toPlace?.length })), replan: () => { if (goal && !bot.torikHold) again(); }, loose: false };
   stats.installed++;
 
   // ---- steps that keep failing
-  function noteFail(k, ms) {
+  // What kind of step it was, for the log: never where.
+  function kindOf(n) {
+    try {
+      const p = bot.entity.position, x = Math.floor(n.x), y = Math.floor(n.y + 0.01), z = Math.floor(n.z), name = (a, b, c) => bot.blockAt(new Vec3(Math.floor(a), Math.floor(b), Math.floor(c)), false)?.name || "nothing loaded";
+      const far = [x - Math.floor(p.x), y - Math.floor(p.y + 0.01), z - Math.floor(p.z)].map(d => Math.abs(d) > 9 ? "far" : d), here = `${name(p.x, p.y + 0.01, p.z)} over ${name(p.x, p.y - 0.5, p.z)}`;
+      return ` (${n.torik?.kind || (n.toPlace?.length ? "building" : n.toBreak?.length ? "digging" : "walking")}, ${far.join("/")} from ${here} to ${name(x, y, z)} over ${name(x, y - 1, z)}${bot.entity.isInWater ? ", in water" : bot.entity.onGround ? "" : ", in the air"})`;
+    } catch { return ""; }
+  }
+  function noteFail(k, ms, n = null) {
     const t = now(); let f = failed.get(k);
     if (!f || t - f.at > FORGET_MS && t > f.until) failed.set(k, f = { n: 0, at: t, until: 0 });
     f.n++; f.at = t;
-    if (f.n >= FAILS) { f.until = t + ms; stats.avoided++; log("info", k.startsWith("put ") ? "The server keeps refusing a block here; the way goes around it" : "A step keeps failing; the way goes around it"); }
+    if (f.n >= FAILS) { f.until = t + ms; stats.avoided++; log("info", k.startsWith("put ") ? "The server keeps refusing a block here; the way goes around it" : `A step keeps failing; the way goes around it${n ? kindOf(n) : ""}`); }
     if (failed.size > 200) failed.delete(failed.keys().next().value);
   }
-  function without(steps) {
+  // Flying (flight/pilot.js) saved it from a fall off the same ledge again. The step that led over the edge is left out
+  // for a moment, and every deep drop from around there for longer: else it takes the one a block further on. On loose
+  // walks too. Flying calls replan() once the bot stands, or the route it has would still hold the drop.
+  const dimension = () => String(bot.game?.dimension || "");
+  function fell({ step = null, from, reach = LEDGE_REACH, ms = LEDGE_MS }) {
+    const t = now(), world = dimension();
+    for (let i = ledges.length - 1; i >= 0; i--) { const l = ledges[i]; if (t >= l.until || l.world === world && Math.hypot(l.x - from.x, l.y - from.y, l.z - from.z) <= 4) ledges.splice(i, 1); }
+    ledges.push({ x: from.x, y: from.y, z: from.z, world, reach: Math.min(reach, LEDGE_REACH), until: t + ms }); if (ledges.length > 20) ledges.shift();
+    if (step) failed.set(step.hash || key(Math.floor(step.x), Math.floor(step.y), Math.floor(step.z)), { n: FAILS, at: t, until: t + STUCK_MS });
+    stats.ledges++;
+  }
+  const offLedge = (a, n, t) => a.y - n.y > 3 && ledges.some(l => t < l.until && Math.hypot(l.x - a.x, l.y - a.y, l.z - a.z) <= l.reach && l.world === dimension());
+  function without(steps, at = null) {
     const t = now(), shut = k => { const f = failed.get(k); if (!f) return false; if (t < f.until) return true; if (t - f.at > FORGET_MS) failed.delete(k); return false; };
-    const out = steps.filter(n => !shut(n.hash) && !n.toPlace?.some(p => !p.useOne && shut(`put ${key(p.x + p.dx, p.y + p.dy, p.z + p.dz)}`)));
+    while (ledges.length && t >= ledges[0].until) ledges.shift();
+    const out = steps.filter(n => !shut(n.hash) && !(at && ledges.length && offLedge(at, n, t)) && !n.toPlace?.some(p => !p.useOne && shut(`put ${key(p.x + p.dx, p.y + p.dy, p.z + p.dz)}`)));
     stats.leftOut += steps.length - out.length;
     return out;
   }
@@ -144,20 +169,54 @@ function setup(bot, opts = {}) {
   // ---- the route the pathfinder walks (it keeps and works through the array it hands out here)
   let route = [], status = null, idle = 0, replans = 0, goal = null, dynamic = false, seenGoal = 0;
   bot.on("path_update", r => { route = r?.path || []; status = r?.status; idle = 0; });
+  // While a long search goes on, the pathfinder hands itself a new route every tick, already cut to where the
+  // bot is, and so never sees it arrive at a step: after 3.5 seconds it calls a running bot stuck, throws the
+  // search away and starts over. So whether it is stuck is measured here, by how far it gets.
+  const NOT_STUCK = { torik: "not stuck" };
+  let vetoes = false, spot = null, movedAt = 0, stepHash = null, stepAt = 0, tickAt = 0;
+  function progress() {
+    const t = now(), p = bot.entity.position, n = route[0], h = n?.hash;
+    if (t - tickAt > 500 || !n || !spot || pf.isMining?.() || pf.isBuilding?.() || Math.hypot(p.x - spot.x, p.z - spot.z) > 0.7 || Math.abs(p.y - spot.y) > 1.5) { spot = p.clone(); movedAt = t; }
+    if (t - tickAt > 500 || h !== stepHash || pf.isMining?.() || pf.isBuilding?.()) { stepHash = h; stepAt = t; }
+    tickAt = t;
+  }
+  // The pathfinder moves the steps of a route to the middle of their blocks only up to the first one with something
+  // to dig or place. The ones after it stayed at the corner of their block, and the bot ran into the wall beside it.
+  function middle(n) {
+    if (!n || n.torikMid || n.torik || n.toBreak?.length || n.toPlace?.length || !Number.isInteger(n.x) || !Number.isInteger(n.z)) return;
+    const top = (y, b = bot.blockAt(new Vec3(n.x, y, n.z), false)) => b?.shapes?.length ? y + Math.max(...b.shapes.map(q => q[4])) : null, y = Math.floor(n.y);
+    n.torikMid = true; n.y = top(y) ?? top(y - 1) ?? y; n.x += 0.5; n.z += 0.5; stats.middled++;
+  }
+  const isStuck = () => { const t = now(); return t - movedAt > STILL_MS || t - stepAt > SAME_STEP_MS; };
+  if (typeof bot.prependListener === "function") bot.prependListener("path_reset", why => { if (vetoes && why === "stuck" && !isStuck()) { stats.notStuck++; throw NOT_STUCK; } });
   bot.on("path_reset", why => {
-    if (isOn() && why === "stuck" && route.length && !bot.torikHold) { const n = route[0]; noteFail(n.hash || key(Math.floor(n.x), Math.floor(n.y), Math.floor(n.z)), STUCK_MS); }
+    if (isOn() && why === "stuck" && route.length && !bot.torikHold && !off(route[0])) { const n = route[0]; noteFail(n.hash || key(Math.floor(n.x), Math.floor(n.y), Math.floor(n.z)), STUCK_MS, n); }
     route = []; status = null;
   });
   bot.on("path_stop", () => { route = []; status = null; });
 
   // ---- steps of its own (ways.js), walked here while the pathfinder waits
   const again = () => { status = null; pf.setMovements(pf.movements); };   // plans again from here
-  try { w.ways = require("./ways").create(bot, { loose: () => w.loose, log, fail: n => { noteFail(n.hash, STUCK_MS); again(); } }); } catch (e) { log("warn", `The bot only walks the plain ways: ${e.message}`); }
-  if (w.ways && typeof bot.rawListeners === "function") {
+  try { w.ways = require("./ways").create(bot, { loose: () => w.loose, log, again, fail: n => { noteFail(n.hash, STUCK_MS, n); again(); } }); } catch (e) { log("warn", `The bot only walks the plain ways: ${e.message}`); }
+  const hot = heat.create(bot);
+  // The pathfinder stands still in lava, so it is walked out here first. The route starts anew after that.
+  const inLava = () => { if (switches.on.lava === false || bot.torikHold || pf.isMining?.() || pf.isBuilding?.()) return false; const s = hot.step(); if (s === "out") again(); return s === "in"; };
+  // Under water it watches its air, comes up while it has no route, and plans anew after somebody else had it.
+  let was = false, floats = false;
+  const inWater = () => {
+    if (!w.ways || switches.on.ways === false || pf.isMining?.() || pf.isBuilding?.()) return false;
+    if (bot.torikHold) { was = true; return false; }
+    if (!bot.entity.isInWater) { was = false; if (floats) { floats = false; if (!route.length) set.call(bot, "jump", false); } return w.ways.breathe(route); }
+    if (was) { was = false; if (route.length) again(); }
+    if (w.ways.breathe(route)) return true;
+    if (route.length) floats = false; else if (!bot.controlState.jump) { floats = true; set.call(bot, "jump", true); }
+    return false;
+  };
+  if (typeof bot.rawListeners === "function") {
     const all = bot.rawListeners("physicsTick"), monitor = all.find(f => f.name === "monitorMovement");
     if (!monitor) w.ways = null;
     else {
-      const mine_ = function monitorMovement() { if (isOn() && w.ways && pf.goal && route.length) { let held = false; try { held = w.ways.step(route); } catch (e) { held = false; } if (held) return; } return monitor.apply(this, arguments); };
+      const mine_ = function monitorMovement() { if (isOn() && w.ways) { try { if (w.ways.settle(route)) return; } catch {} } if (isOn() && pf.goal) { try { if (inLava()) return; } catch {} try { if (inWater()) return; } catch {} } if (isOn() && w.ways && pf.goal && route.length) { let held = false; try { held = w.ways.step(route); } catch (e) { held = false; } if (held) return; } if (!isOn() || !pf.goal) return monitor.apply(this, arguments); progress(); middle(route[0]); middle(route[1]); vetoes = true; try { return monitor.apply(this, arguments); } catch (e) { if (e !== NOT_STUCK) throw e; } finally { vetoes = false; } };
       bot.removeAllListeners("physicsTick"); for (const f of all) bot.on("physicsTick", f === monitor ? mine_ : f);
     }
   }
@@ -231,7 +290,7 @@ function setup(bot, opts = {}) {
     askEnds?.(err("GoalChanged", "The goal was changed before it could be completed!"));
     if (!isOn() || !g) return goto.apply(this, arguments);
     return new Promise((resolve, reject) => {
-      let best = null, rounds = 0, over = false, asking = false;
+      let best = null, rounds = 0, over = false, asking = false, rose = false;
       const heard = {
         goal_reached: () => finish(),
         path_stop: () => finish(err("PathStopped", "Path was stopped before it could be completed! Thus, the desired goal was not reached.")),
@@ -249,6 +308,12 @@ function setup(bot, opts = {}) {
       };
       // No way with the everyday steps: is there one with drops, shut doors and small jumps, and a way out again?
       function noWay(empty) {
+        // On the bottom of a hole full of water: up first, and it looks again from there.
+        if (!rose && !asking && !over && switches.on.ways !== false && w.ways && !bot.torikHold && bot.entity?.isInWater) {
+          rose = true; asking = true; askEnds = finish; mine++; try { pf.setGoal(null); } finally { mine--; }
+          w.ways.surface().catch(() => false).then(up => { if (over) return; askEnds = null; if (!up) { asking = false; return noWay(empty); } best = null; mine++; try { pf.setGoal(g); } finally { mine--; } asking = false; });
+          return;
+        }
         const none = () => finish(empty ? null : err("NoPath", NO_PATH));   // an empty route has always counted as an answer, callers look where the bot is
         if (w.loose || switches.on.ways === false || !w.ways || asking || over || bot.torikHold) return none();
         const me = bot.entity.position, name = named(g), k = `${name} ${Math.floor(me.x / 4)} ${Math.floor(me.y)} ${Math.floor(me.z / 4)}`;
@@ -331,11 +396,26 @@ function setup(bot, opts = {}) {
   }
   // Leaning over an edge, the bot is in a cell without a floor, and a route planned from there starts
   // with steps nobody can take. It is planned from the block that carries the bot.
+  // In the middle of a jump or a fall it is planned from where the bot comes down: from the height it has at that
+  // moment the first step led a block too high, out of reach once the bot stood again.
+  function landing() {
+    const { position: p, onGround } = bot.entity; if (onGround || bot.entity.isInWater || bot.entity.isInLava || pf.isBuilding?.()) return null;
+    if (/^(ladder|vine|scaffolding|twisting_vines|twisting_vines_plant|weeping_vines|weeping_vines_plant|cave_vines|cave_vines_plant)$/.test(blockAt(p.x, p.y, p.z)?.name || "")) return null;
+    for (let y = Math.floor(p.y + 0.01); y > p.y - 6; y--) {
+      const b = blockAt(p.x, y, p.z); if (!b) return null; if (/^(water|bubble_column|lava)$/.test(b.name)) return new Vec3(p.x, y, p.z);
+      const top = held(BODY, p.x, y - 0.01, p.z) || b.shapes?.length ? Math.max(y, ...(b.shapes || []).map(s => y + s[4])) : null;
+      if (top !== null && top <= p.y + 0.01) return top < p.y - 0.4 || Math.floor(top) < Math.floor(p.y) ? new Vec3(p.x, top, p.z) : null;
+    }
+    return null;
+  }
   const from = pf.getPathFromTo;
   if (typeof from === "function") pf.getPathFromTo = function (moves, start, ...rest) {
     try {
       unmoved();
-      if (isOn() && start === bot.entity?.position && (bot.entity.onGround || start.y % 1 < 0.02) && !solid(start.x, start.y - 0.01, start.z)) {
+      const lands = isOn() && start === bot.entity?.position && landing(); if (lands) { stats.landing++; return from.call(this, moves, lands, ...rest); }
+      const dry = isOn() && switches.on.lava !== false && start === bot.entity?.position && hot.start();
+      if (dry) start = dry;
+      else if (isOn() && start === bot.entity?.position && (bot.entity.onGround || start.y % 1 < 0.02) && !solid(start.x, start.y - 0.01, start.z)) {
         const by = BODY.map(([a, c]) => [Math.floor(start.x + a), Math.floor(start.z + c)]).filter(([x, z]) => solid(x, start.y - 0.01, z) && !solid(x, start.y + 0.6, z));
         const far = ([x, z]) => Math.hypot(x + 0.5 - start.x, z + 0.5 - start.z);
         if (by.length) { const [x, z] = by.sort((a, b) => far(a) - far(b))[0]; stats.leaning++; start = new Vec3(x + 0.5, start.y, z + 0.5); }
@@ -391,6 +471,19 @@ function setup(bot, opts = {}) {
     }
   }
 
+  // ---- a bot that isn't where its route goes: moved by somebody, fallen, washed away. Nothing is wrong with
+  // the step then. The way is planned anew from where it is, after a moment.
+  let lost = 0;
+  function off(n) {
+    const p = bot.entity?.position; if (!p || !n || n.parkour || n.torik?.kind === "door") return false;
+    return Math.hypot((Number.isInteger(n.x) ? n.x + 0.5 : n.x) - p.x, (Number.isInteger(n.z) ? n.z + 0.5 : n.z) - p.z) > 2.6 || n.y - p.y > 1.6 + (bot.entity.isInWater ? 1 : 0) && !n.toPlace?.length || !!bot.entity.isInWater && !n.torik && n.y < p.y - 1.6;
+  }
+  function watchLost() {
+    if (!goal || !route.length || bot.torikHold || pf.isMining?.() || pf.isBuilding?.() || !(bot.entity.onGround || bot.entity.isInWater) || !off(route[0])) { lost = 0; return; }
+    if (++lost < 12) return;
+    lost = 0; stats.lost++; again();
+  }
+
   // ---- a route that ended before the goal
   function watchIdle() {
     if (!goal || dynamic || pf.goal !== goal || bot.torikHold || route.length || status === null || status === "partial" || pf.isMoving?.()) { idle = 0; return; }
@@ -400,7 +493,8 @@ function setup(bot, opts = {}) {
     if (replans++ < REPLANS) { stats.replans++; again(); }
     else if (replans === REPLANS + 1) w.short?.();
   }
-  bot.on("physicsTick", () => { if (!isOn() || !bot.entity?.position) return; try { unmoved(); } catch {} try { watchEdge(); } catch {} try { watchIdle(); } catch {} });
+  bot.on("physicsTick", () => { if (!isOn() || !bot.entity?.position) return; try { unmoved(); } catch {} try { watchEdge(); } catch {} try { watchIdle(); } catch {} try { watchLost(); } catch {} });
+  w.surface = async () => isOn() && switches.on.ways !== false && !!w.ways && !bot.torikHold && await w.ways.surface();
   return w;
 }
 // After bot.loadPlugin(pathfinder): Mineflayer adds plugins once it may ("inject_allowed").

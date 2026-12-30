@@ -229,6 +229,37 @@ test("restock takes allowed food from a Food chest and reports it to storage", a
   assert.ok(reports[0][1].includes("44 cooked_beef"));
 });
 
+test("restock takes a little raw food along when the Food chest has nothing cooked", async () => {
+  const { createRestock } = require("../src/restock");
+  const db = new Database(":memory:");
+  db.exec("CREATE TABLE chests(id INTEGER PRIMARY KEY, x INT, y INT, z INT, role TEXT, name TEXT, detected_name TEXT, enabled INT)");
+  db.prepare("INSERT INTO chests VALUES(5,3,64,0,'food','Food','Food',1)").run();
+  const reports = [];
+  const r = createRestock({ db, shared: () => ({ storage: { sources: () => [], reportContents: (id, items) => reports.push([id, items.map(i => `${i.count} ${i.name}`)]) } }) });
+  const bot = fakeBot([]);
+  // A window: chest slots 0-26 then inventory 27-62 (mirrors bot inventory 9-44).
+  const w = { inventoryStart: 27, inventoryEnd: 63, slots: Array(63).fill(null), selectedItem: null };
+  w.slots[0] = item("cooked_beef", 64, 0); w.slots[1] = item("rotten_flesh", 30, 1); w.slots[2] = item("golden_apple", 5, 2);
+  bot.blockAt = p => ({ name: "chest", position: p, getProperties: () => ({}) });
+  bot.world = null;
+  bot.openContainer = async () => { bot.currentWindow = w; return w; };
+  bot.closeWindow = () => { bot.currentWindow = null; };
+  bot.clickWindow = async (slot, button, mode) => {
+    if (mode === 1) { const it = w.slots[slot]; const to = [...Array(36).keys()].map(i => 27 + i).find(s => !w.slots[s]); w.slots[to] = { ...it, slot: to }; w.slots[slot] = null; }
+    else if (mode === 0 && button === 1 && !w.selectedItem) { const it = w.slots[slot]; const half = Math.ceil(it.count / 2); w.selectedItem = { ...it, count: half }; it.count -= half; if (!it.count) w.slots[slot] = null; }
+    else if (mode === 0 && button === 0 && w.selectedItem) { const t = w.slots[slot]; if (!t) { w.slots[slot] = { ...w.selectedItem, slot }; w.selectedItem = null; } else if (t.name === w.selectedItem.name) { t.count += w.selectedItem.count; w.selectedItem = null; } }
+    else if (mode === 0 && button === 1 && w.selectedItem) { const t = w.slots[slot]; if (!t) w.slots[slot] = { ...w.selectedItem, count: 1, slot }; else t.count++; w.selectedItem.count--; if (!w.selectedItem.count) w.selectedItem = null; }
+  };
+  const c = { ...store.DEFAULTS, carry: 20 };
+  // food.count reads bot.inventory: mirror window inventory back after closing
+  w.slots[0] = item("beef", 64, 0);
+  bot.inventory.items = () => w.slots.slice(27).filter(Boolean);
+  const res = await r.restock(bot, c, { travel: false });
+  assert.equal(res.took, 0, "it isn't food to carry"); assert.equal(res.raw, 20); assert.match(res.message, /only raw food/);
+  assert.equal(food.rawCount(bot, c), 20); assert.ok(reports.at(-1)[1].includes("44 beef"));
+  assert.equal((await r.restock(bot, c, { travel: false })).raw, undefined, "and not again and again");
+});
+
 test("storage network option: off by default; on = storage chests with allowed food after Food chests, up to storageRange", () => {
   const { createRestock } = require("../src/restock");
   const db = new Database(":memory:");

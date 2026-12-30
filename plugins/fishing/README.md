@@ -7,7 +7,7 @@ Two modes, started per bot on the **Fishing** page (not on the storage bot):
 
 Spots are shoreline blocks right at the water's edge. If the bot stops making progress for 5 s it hops back and tries again (3 tries), and if the pathfinder stops a block or two short it walks the last bit itself; it only casts once it's within a block of the spot. Walking uses its own rules (no digging, drops up to 3 blocks), and the bot's position is checked after walking, because the pathfinder reports success even when it found no path. The shore spot and the aim point are picked at random each time. After casting it waits for the bobber and only reports success once the bobber is in water; otherwise it reels in and tries again (3 casts), then reports why it failed.
 
-**Junk list** (Fishing settings): item IDs such as `minecraft:rotten_flesh`, one per line. While fishing, the bot looks at the water and throws those items in: after each catch in auto mode, and on its regular checks in AFK mode. The rod is never thrown. "Add common fishing junk" fills in the usual junk catches.
+**Junk list** (Fishing settings): item IDs such as `minecraft:rotten_flesh`, one per line. While fishing, the bot looks at the water and throws those items in: after each catch in auto mode, and on its regular checks in AFK mode. The rod is never thrown, and neither is anything with a name, enchantments or data of its own (such as a server's keys). "Add common fishing junk" fills in the usual junk catches.
 
 The mode is saved, so fishing resumes after reconnects and restarts until you press Stop. All timings and the warp command are on the page.
 

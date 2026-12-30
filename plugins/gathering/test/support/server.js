@@ -8,7 +8,7 @@ const { pathfinder, Movements, goals } = require("mineflayer-pathfinder");
 const { Vec3 } = require("vec3");
 
 const VERSION = process.env.TEST_VERSION || "1.21.4";
-async function createWorld({ build = () => {}, spawn = new Vec3(8, 65, 8), size = 3, items = [], silentDigs = false, chests = {}, home = null, rtp = null, yields = () => 1, fallDamage = false, physics = false } = {}) {
+async function createWorld({ build = () => {}, spawn = new Vec3(8, 65, 8), size = 3, items = [], silentDigs = false, chests = {}, home = null, rtp = null, yields = () => 1, fallDamage = false, physics = false, walking = true, warmup = 0, leeway = 1.5 } = {}) {
   const registry = require("prismarine-registry")(VERSION);
   const Chunk = require("prismarine-chunk")(registry), Item = require("prismarine-item")(registry);
   const chunks = new Map(), chunkOf = (x, z) => chunks.get(`${x >> 4},${z >> 4}`);
@@ -197,16 +197,27 @@ async function createWorld({ build = () => {}, spawn = new Vec3(8, 65, 8), size 
       if (p.mode === 2) { const h = 36 + p.mouseButton, t = slots[h]; slots[h] = slots[p.slot]; slots[p.slot] = t; }
       sendSlots();
     });
-    const said = m => { log.chat.push(m); if (m === "/home" && home) teleport(home); if (m === "/rtp" && rtp) teleport(typeof rtp === "function" ? rtp() : rtp); };
+    const said = m => { log.chat.push(m); if (m === "/home" && home) teleport(home); if (m === "/rtp" && rtp) { if (warmup) warming(rtp); else teleport(typeof rtp === "function" ? rtp() : rtp); } };
+    // Many servers make a teleport wait and call it off when the player moves away meanwhile:
+    // further than leeway, or (0) out of the block.
+    const warming = to => {
+      const from = log.pos.clone(), end = Date.now() + warmup;
+      const iv = setInterval(() => {
+        if (leeway ? log.pos.distanceTo(from) > leeway : !log.pos.floored().equals(from.floored())) { clearInterval(iv); log.calledOff = (log.calledOff || 0) + 1; client.write("system_chat", { content: { type: "string", value: "Teleport cancelled, you moved" }, isActionBar: false }); }
+        else if (Date.now() > end) { clearInterval(iv); teleport(typeof to === "function" ? to() : to); }
+      }, 50); iv.unref();
+    };
     c.on("chat_command", p => said("/" + p.command)); c.on("chat_command_signed", p => said("/" + p.command)); c.on("chat_message", p => said(p.message));
   });
   const bot = mineflayer.createBot({ host: "127.0.0.1", port, username: "tester", version: VERSION, hideErrors: false });
   bot.loadPlugin(pathfinder);
+  // The walking core gives every bot (from rc.128 on).
+  if (walking) try { require(require("node:path").join(process.env.TORIKBOT_CORE || require("node:path").resolve(__dirname, "../../../../core"), "src/bot/walking")).install(bot); } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; }
   await new Promise((ok, no) => { bot.once("spawn", ok); bot.once("error", no); bot.once("kicked", r => no(new Error(JSON.stringify(r)))); });
   await bot.waitForChunksToLoad?.();
   return { onPointer(name, count, unseen = false) { cursor = new Item(registry.itemsByName[name].id, count); hidden = unseen; sendSlots(); }, sendSlots, stall: ms => { log.stalled = Date.now() + ms; }, bot, server, registry, Item, log, set: change, get, drop, slots, sendSlots, goals, Movements, teleport,
     fire: on => client.write("entity_metadata", { entityId: 1, metadata: [{ key: 0, type: "byte", value: on ? 1 : 0 }] }),
-    health: h => { log.health = h; client.write("update_health", { health: h, food: 20, foodSaturation: 5 }); }, confirmDigs: on => { silent = !on; },
+    health: (h, food = 20) => { log.health = h; client.write("update_health", { health: h, food, foodSaturation: food ? 5 : 0 }); }, confirmDigs: on => { silent = !on; },
     close() { clearInterval(settle); clearInterval(clock); try { bot.quit(); } catch {} server.close(); } };
 }
 module.exports = { createWorld, VERSION };

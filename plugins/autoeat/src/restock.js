@@ -15,6 +15,7 @@ const teleport = require("./teleport");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const CONTAINERS = ["chest", "trapped_chest", "barrel"];
 const NOT_FROM = new Set(["dropoff", "bringto", "destination", "ignore"]);   // never take food out of these
+const RAW_AT_MOST = 24;   // raw food a bot takes along when there is nothing cooked
 const fmt = p => `${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}`;
 const GEAR = /_(pickaxe|axe|shovel|hoe|sword)$|^(shears|fishing_rod|bow|crossbow|trident|mace|shield|flint_and_steel)$/;
 
@@ -31,23 +32,23 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
   const storageApi = bot => { const own = ownStorages(bot), s = own ? own.shared.storage : cutOff(bot) ? bot.torikStorage?.() : shared().storage; return s && typeof s.sources === "function" ? s : null; };
 
   // Where food may be, nearest first: [{ pos: Vec3, id?, label }].
-  function candidates(bot, cfg) {
+  function candidates(bot, cfg, { raw = false } = {}) {
     const out = [], seen = new Set();
     const add = (p, id, label, kind = "food") => { const k = `${p.x},${p.y},${p.z}`; if (seen.has(k)) return; seen.add(k); out.push({ pos: new Vec3(p.x, p.y, p.z), id, label, kind, range: kind === "storage" ? Math.max(cfg.walkMax, cfg.storageRange || 128) : cfg.walkMax }); };
     const apart = cutOff(bot) || !!ownStorages(bot), rows = closed(bot) ? [] : registered(bot), byPos = new Map(rows.map(r => [`${r.x},${r.y},${r.z}`, r]));
     for (const p of apart ? [] : cfg.foodChests || []) { const r = byPos.get(`${p.x},${p.y},${p.z}`); add(p, r?.id, `food chest at ${fmt(p)}`); }
     for (const r of rows.filter(r => r.role === "food")) add(r, r.id, r.detected_name || r.name || `Food chest at ${fmt(r)}`);
-    if (apart || cfg.useStorage) for (const s of storageFood(bot, cfg)) add(s.chest, s.chest.id, s.chest.detected_name || s.chest.name || `storage chest at ${fmt(s.chest)}`, "storage");
+    if (apart || cfg.useStorage) for (const s of storageFood(bot, cfg, { raw })) add(s.chest, s.chest.id, s.chest.detected_name || s.chest.name || `storage chest at ${fmt(s.chest)}`, "storage");
     // Food chests first (nearest first), then storage chests (nearest first).
     const me = bot.entity.position;
     return out.sort((a, b) => Number(a.kind === "storage") - Number(b.kind === "storage") || a.pos.distanceTo(me) - b.pos.distanceTo(me));
   }
   // Storage index rows of allowed (fetchable) food: [{ chest, name, count }].
-  function storageFood(bot, cfg) {
+  function storageFood(bot, cfg, { raw = false } = {}) {
     const api = storageApi(bot); if (!api) return [];
     const out = [];
     for (const name of food.allowedSet(cfg, bot)) {
-      if (food.GOLDEN.has(name)) continue;
+      if (food.GOLDEN.has(name) || food.isRaw(name, cfg) !== raw) continue;
       let rows = []; try { rows = api.sources(name, { plain: true }); } catch {}
       for (const r of rows) if (r.chest && !NOT_FROM.has(r.chest.role)) out.push({ chest: r.chest, name, count: r.count });
     }
@@ -83,7 +84,7 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
   }
 
   // Take allowed food from one chest, up to `need` items. Returns how many it took.
-  async function takeFrom(bot, cfg, src, need, { say, check, clickDelayMs = 250 }) {
+  async function takeFrom(bot, cfg, src, need, { say, check, clickDelayMs = 250, raw = false }) {
     await holdSafe(bot, cfg);
     check();
     const w = await openChest(bot, src.pos, { goals, walk: walker(bot), label: src.label, say: (t, kind) => { if (kind === "alert") say(t, "alert"); } });
@@ -94,11 +95,11 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       const set = food.allowedSet(cfg, bot);
       const value = it => food.value(bot, it);
       // Best food first, so the bot carries good food when the chest has a mix.
-      const slots = [...Array(w.inventoryStart).keys()].filter(s => food.fetchable(bot, w.slots[s], cfg, set))
+      const slots = [...Array(w.inventoryStart).keys()].filter(s => food.fetchable(bot, w.slots[s], cfg, set, { raw }))
         .sort((a, b) => Number(food.RISKY.has(w.slots[a].name)) - Number(food.RISKY.has(w.slots[b].name)) || value(w.slots[b]) - value(w.slots[a]));
       for (const s of slots) {
         if (took >= need) break;
-        const it = w.slots[s]; if (!it || !food.fetchable(bot, it, cfg, set)) continue;
+        const it = w.slots[s]; if (!it || !food.fetchable(bot, it, cfg, set, { raw })) continue;
         const room = c.emptyInv().length || c.inv().some(x => w.slots[x]?.name === it.name && w.slots[x].count < (it.stackSize || 64));
         if (!room) { say("no room left in the inventory for more food", "alert"); break; }
         const left = need - took;
@@ -136,6 +137,9 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     // No storage plugin: look into the picked chests first, so it knows which hold food.
     if ((cutOff(bot) || cfg.useStorage) && storageApi(bot)?.refresh) { await storageApi(bot).refresh(bot, { goals, walk: walker(bot), say, check }); check(); }
     let list = near();
+    // Nothing ready to eat anywhere: raw food is better than none (index.js cooks it, if there is a furnace).
+    const rawToo = cfg.cookRaw && !have0;
+    if (rawToo) list = list.concat(candidates(bot, cfg, { raw: true }).filter(s => s.kind === "storage" && s.pos.distanceTo(bot.entity.position) <= s.range && !list.some(x => x.pos.equals(s.pos))));
     if (cfg.source === "home") {
       // Food chests, then the chests and barrels around home, then storage chests.
       const extra = homeContainers(bot, cfg).filter(h => !list.some(s => s.pos.equals(h.pos)));
@@ -163,6 +167,13 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
         say(`couldn't take food from ${src.label}: ${e.message}`, "alert");
       }
       if (!bot.inventory.emptySlotCount?.()) break;
+    }
+    if (!took && rawToo) for (const src of list) {
+      const want = Math.min(wanted, RAW_AT_MOST) - food.rawCount(bot, cfg);
+      if (want <= 0 || !bot.inventory.emptySlotCount?.()) break;
+      check();
+      try { const n = await takeFrom(bot, cfg, src, want, { say, check, raw: true }); if (n) { say(`no cooked food left, took ${n} raw food from ${src.label}`, "info"); return { took: 0, raw: n, have: 0, wanted, wentHome, tried, message: `found only raw food, took ${n}` }; } }
+      catch (e) { if (e.cancelled) throw e; say(`couldn't take food from ${src.label}: ${e.message}`, "alert"); }
     }
     const have = food.count(bot, cfg);
     return { took, have, wanted, wentHome, tried, message: took ? `took ${took} food (now carries ${have})` : `found no allowed food in ${tried} chest${tried === 1 ? "" : "s"}` };

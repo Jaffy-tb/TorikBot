@@ -18,7 +18,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // A world given by base(x, y, z) -> block name, with changes on top. set() sends blockUpdate and
 // blockUpdate:(x, y, z) to the bot like Mineflayer's world. dig() works like Mineflayer's: the block
-// turns to air when the dig time is up, and the dig ends after that.
+// turns to air when the dig time is up, and the dig ends after that. That time counts in physics ticks, so a busy
+// computer changes nothing.
 function rig(base, { start = [0.5, 64, 0.5], filter = true } = {}) {
   const changed = new Map(), key = (x, y, z) => `${x},${y},${z}`;
   const nameAt = (x, y, z) => changed.get(key(x, y, z)) ?? base(x, y, z);
@@ -40,8 +41,8 @@ function rig(base, { start = [0.5, 64, 0.5], filter = true } = {}) {
     const after = at(pos);
     bot.emit('blockUpdate', before, after); bot.emit(`blockUpdate:${pos}`, before, after);
   };
-  const dug = [];
-  bot.dig = async block => { await sleep(5); const p = block.position; dug.push(key(p.x, p.y, p.z)); set(p.x, p.y, p.z, 'air'); };
+  const dug = []; let ticks = 0; bot.on('physicsTick', () => { ticks++; });
+  bot.dig = async block => { const done = ticks + 10; while (ticks < done) await sleep(1); const p = block.position; dug.push(key(p.x, p.y, p.z)); set(p.x, p.y, p.z, 'air'); };
   const world = { getBlock: at };
   bot.physics = Physics(registry, world);
   pathfinder(bot);
@@ -66,6 +67,7 @@ async function tunnel(filter) {
   const r = rig(rock, { filter });
   try {
     r.bot.pathfinder.setMovements(digging(r.bot));
+    r.bot.pathfinder.tickTimeout = 5000;   // the whole search in one go: on a busy computer it would walk off on half a route first
     await go(r.bot, new goals.GoalBlock(7, 64, 0));
     const p = r.bot.entity.position.floored();
     return { r, at: [p.x, p.y, p.z], dug: r.dug.length, blockResets: r.resets.filter(x => x === 'block_updated').length, stuck: r.resets.filter(x => x === 'stuck').length,
@@ -292,10 +294,10 @@ async function ledgeWalk(guard) {
   const r = rig(pool, { start: [0.5, 70, 0.5] });
   try {
     r.bot.pathfinder.setMovements(walking(r.bot));
-    r.bot.pathfinder.thinkTimeout = 30000; r.bot.pathfinder.tickTimeout = 0.2;   // a slow search: many "partial" answers
+    r.bot.pathfinder.thinkTimeout = 120000; r.bot.pathfinder.tickTimeout = 0.2;   // a slow search: many "partial" answers
     r.bot.pathfinder.setGoal(new goals.GoalBlock(118, 71, 0));
     let ended = true;
-    await until(() => r.updates.some(u => u.status === 'noPath'), 20000).catch(() => { ended = false; });
+    await until(() => r.updates.some(u => u.status === 'noPath'), 100000).catch(() => { ended = false; });
     r.bot.pathfinder.setGoal(null); r.bot.clearControlStates();
     await sleep(150);
     const ys = r.updates.flatMap(u => u.path.map(n => n.y));

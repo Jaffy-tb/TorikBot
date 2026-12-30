@@ -34,6 +34,17 @@ function replaceChestContents(chestId, items) {
   });
   tx();
 }
+// The same rows without writing them, for a bot in another thread (plugin/from-afar.js): { rows, boxes }.
+function describeRows(items, registry) {
+  const now = new Date().toISOString(), rows = [], boxes = [];
+  for (const item of items) {
+    const d = describeItem(item, registry), at = { slot: item.slot, observed_at: now };
+    rows.push({ ...at, fingerprint: d.fingerprint, item_name: d.name, display_name: d.displayName, item_json: JSON.stringify(d), count: d.count });
+    let g = null; if (SB().isShulker(item)) try { g = SB().boxGroup(item, registry); } catch {}
+    for (const x of g?.inner || []) boxes.push({ ...at, inner_slot: x.slot, box_fingerprint: d.fingerprint, group_key: g.key, fingerprint: x.desc.fingerprint, item_name: x.desc.name, display_name: x.desc.displayName, item_json: JSON.stringify(x.desc), count: x.desc.count });
+  }
+  return { rows, boxes };
+}
 // Rows that are described already (storage 1.28.0): written as they are.
 function writeRows(chestId, rows, boxes = []) {
   db.transaction(() => {
@@ -243,4 +254,4 @@ function allBoxes() {
     WHERE c.role='storage' AND c.enabled=1 AND c.y >= ${storageMinY} AND c.last_scanned_at IS NOT NULL
     GROUP BY sc.chest_id,sc.slot ORDER BY sc.group_key,c.id`).all().filter(r => !off.has(r.chest_id));
 }
-module.exports = { changed, snapshot, generation, replaceChestContents, writeRows, rebuildShulkerIndex, search, locations, boxes, allBoxes, totals };
+module.exports = { changed, snapshot, generation, replaceChestContents, writeRows, describeRows, rebuildShulkerIndex, search, locations, boxes, allBoxes, totals };

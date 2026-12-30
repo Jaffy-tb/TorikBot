@@ -50,11 +50,11 @@
     },
     {
       "title": "Let bots fly out of trouble",
-      "text": "Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick \"Only with the server's permission\" under \"Flying\" in \"Settings → General\". Some servers ban for flying, so choose \"Also try it\" only if yours allows it."
+      "text": "Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick \"Only to save themselves\" under \"Flying\" in \"Settings → General\". They walk everywhere all the same. Some servers ban for flying, so use it only if yours allows it."
     },
     {
       "title": "Something isn't working?",
-      "text": "Open \"Errors\", pick the bot or plugin and press \"Copy shown\". That is just what is needed to help you. Check it for names and coordinates before you post it in public."
+      "text": "Open \"Errors\", pick the bot or plugin and press \"Copy shown\". That is just what is needed to help you. Check it for names and coordinates before you post it in public. TorikBot also reports errors to its website, with your server's address. Switch that off there."
     }
   ],
   "plugins": [
@@ -198,7 +198,8 @@
         "Press \"Start farming here\" on one or more bots."
       ],
       "tips": [
-        "Set a \"Stock target\" and the bot stops harvesting that crop once you have enough."
+        "Set a \"Stock target\" and the bot stops harvesting that crop once you have enough.",
+        "A crew that builds its own base looks after the crop farm in it by itself. You don't have to set that one up."
       ]
     },
     {
@@ -333,6 +334,7 @@
       ],
       "tips": [
         "Golden apples are only eaten at low health and never fetched from chests.",
+        "Bots cook raw meat and fish instead of eating it raw. Put a furnace or smoker near your food chest, and give the bots some coal. With Smelting, meat in storage is cooked for them.",
         "With Storage, \"Keep the Food chests stocked\" on the storage bot's \"Organize\" page refills the food chest by itself."
       ]
     },

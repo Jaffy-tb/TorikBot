@@ -87,6 +87,7 @@ function prepared(type, handler) {
     // 1.24.3: a storage bot far from the storage chests (a helper that just joined, or back from
     // hiding at /spawn) goes home first.
     await require('../bot/go-home').ensureHome(bot, report);
+    await require('../bot/go-home').intoRoom(bot, report);
     // A transfer interrupted by a restart is cleaned up first, whichever task runs next.
     // A hold left over from a failed transfer (1.24.2): a sorting hold gets the strict reconcile
     // first; anything it can't prove, and every other kind, gets the lenient clean-up below.

@@ -214,6 +214,12 @@ test("gives up with a clear reason when it stays stuck", async () => {
 });
 
 const junk = require("../src/junk");
+// Puts items in slots the way the game does; one that was thrown leaves its slot empty.
+function hold(bot, inv) {
+  inv.forEach((i, k) => { i.slot = 9 + k; });
+  bot.inventory.items = () => inv.filter(i => i.count > 0);
+  Object.defineProperty(bot.inventory, "slots", { configurable: true, get: () => { const s = []; for (const i of bot.inventory.items()) s[i.slot] = i; return s; } });
+}
 test("junk list: IDs are normalised and the rod is refused", () => {
   assert.equal(junk.normalize(" minecraft:Rotten_Flesh "), "rotten_flesh");
   assert.throws(() => junk.normalize("minecraft:fishing_rod"), /rod/);
@@ -223,7 +229,7 @@ test("junk list: IDs are normalised and the rod is refused", () => {
 test("tosses junk toward the water but never the rod", async () => {
   const bot = fakeBot(); const tossed = [];
   const inv = [{ name: "fishing_rod", count: 1 }, { name: "rotten_flesh", count: 3 }, { name: "cod", count: 5 }, { name: "leather_boots", count: 1 }];
-  bot.inventory.items = () => inv.filter(i => i.count > 0);
+  hold(bot, inv);
   bot.heldItem = inv[0];
   bot.tossStack = async item => { tossed.push(item.name); item.count = 0; };
   const n = await junk.tossJunk(bot, ["rotten_flesh", "leather_boots", "fishing_rod"], new Vec3(15, 63, 0));
@@ -231,11 +237,42 @@ test("tosses junk toward the water but never the rod", async () => {
   assert.equal(Math.floor(bot.lookedAt.x), 15, "looked at the water first");
 });
 
+const real = () => { const r = require("prismarine-registry")("26.1"), Item = require("prismarine-item")(r); return (name, count = 1, components = []) => { const i = new Item(r.itemsByName[name].id, count); if (components.length) { i.components = components; i.componentMap = new Map(components.map(c => [c.type, c])); } return i; }; };
+const name = text => ({ type: "custom_name", data: { type: "string", value: text } });
+test("an item with a name or data of its own is never junk, whatever kind it is", async () => {
+  const make = real(), bot = fakeBot(), tossed = [];
+  const keep = [make("stick", 1, [name("A key")]), make("string", 1, [{ type: "custom_data", data: { type: "compound", value: { key: { type: "string", value: "x" } } } }]),
+    make("leather", 1, [{ type: "lore", data: [{ type: "string", value: "From an event" }] }]), make("potion", 1, [{ type: "potion_contents", data: { potionId: 0, customEffects: [], customName: "event" } }]), make("potion", 1, [{ type: "potion_contents", data: { potionId: 12, customEffects: [] } }])];
+  const go = [make("stick", 5), make("leather_boots", 1, [{ type: "damage", data: 12 }]), make("potion", 1, [{ type: "potion_contents", data: { potionId: 0, customEffects: [] } }])];
+  hold(bot, [...keep, ...go]);
+  bot.tossStack = async i => { tossed.push(i); i.count = 0; };
+  assert.equal(await junk.tossJunk(bot, junk.COMMON, new Vec3(15, 63, 0)), 7);
+  assert.deepEqual(tossed, go); assert.deepEqual(bot.inventory.items(), keep);
+  assert.equal(junk.junkIn(bot, junk.COMMON).length, 0, "and it isn't looked at as junk again");
+});
+test("servers before 1.20.5: wear and water bottles are fine to throw, names and other data aren't", () => {
+  const old = (n, value) => ({ name: n, count: 1, nbt: { type: "compound", value } });
+  assert.ok(junk.ordinary(old("leather_boots", { Damage: { type: "int", value: 12 } })));
+  assert.ok(junk.ordinary(old("potion", { Potion: { type: "string", value: "minecraft:water" } })));
+  assert.ok(!junk.ordinary(old("potion", { Potion: { type: "string", value: "minecraft:luck" } })));
+  assert.ok(!junk.ordinary(old("stick", { display: { type: "compound", value: {} } })));
+  assert.ok(!junk.ordinary(old("stick", { constructor: { type: "int", value: 1 } })));
+});
+test("the slot is looked at again right before the throw", async () => {
+  const make = real(), bot = fakeBot(), tossed = [], inv = [make("stick", 5), make("string", 3), make("bone", 2)];
+  hold(bot, inv);
+  // While the first stack goes, a key lands in the second one's slot and the third one is gone.
+  const key = make("string", 1, [name("A key")]);
+  bot.tossStack = async i => { tossed.push(i.name); i.count = 0; key.slot = inv[1].slot; inv[1] = key; inv[2].count = 0; };
+  assert.equal(await junk.tossJunk(bot, junk.COMMON, new Vec3(15, 63, 0)), 5);
+  assert.deepEqual(tossed, ["stick"]);
+});
+
 test("auto mode throws junk away between casts; AFK mode on its checks", async () => {
   for (const mode of ["auto", "afk"]) {
     const bot = fakeBot(); const tossed = [];
     const inv = [{ name: "fishing_rod", count: 1 }, { name: "rotten_flesh", count: 2 }];
-    bot.inventory.items = () => inv.filter(i => i.count > 0);
+    hold(bot, inv);
     bot.tossStack = async item => { tossed.push(item.name); item.count = 0; };
     const r = createRunner({ ...fast, goals, bot, mode, config: cfg({ junkItems: ["rotten_flesh"] }), online: () => true, notify: () => {}, log: () => {} });
     r.start(); await wait(900); if (mode === "afk") { r.afkCheck(); await wait(400); } r.stop();

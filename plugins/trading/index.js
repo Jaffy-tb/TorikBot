@@ -230,7 +230,9 @@ module.exports = {
     ctx.bots.addRole?.(b => s.bots()[b.id] ? "trading" : null);
     ctx.bots.addStorageBotVeto((from, to) => s.bots()[to] ? "That bot has the Trading job. Stop it first (Trading page)." : null);
     const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {};
-    shared.trading = { isTrading: id => !!st(id).running, hasJob: id => !!s.bots()[id] };
+    shared.trading = { isTrading: id => !!st(id).running, hasJob: id => !!s.bots()[id],
+      // What it sells to villagers for emeralds: other plugins never buy these things for that (Crafting 1.9.0).
+      items: () => Object.keys(s.bots()).length ? [...new Set(s.trades().map(t => t.inputItem))] : [] };
     // Drop inventory's job registry: the bot shows "Emerald trading" as its job, other job
     // plugins refuse it, and Send home / Dump all bots don't pull it away mid-run (each run
     // already puts its emeralds away). Between runs a dump keeps the trade item.

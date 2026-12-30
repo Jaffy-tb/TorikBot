@@ -1,4 +1,4 @@
-const { createWorld, wait, item } = require("./rig");
+const { createWorld, wait, item, Vec3 } = require("./rig");
 const test = require("node:test");
 const assert = require("node:assert");
 const { apply, DEFAULTS } = require("../src/fields");
@@ -61,4 +61,17 @@ test("after shutdown nothing is left behind", async () => {
   await wait(500); bot.leave(); assert.strictEqual(bot.physics.gravity, 0.08);
   for (const ev of ["physicsTick", "health", "messagestr", "entitySpawn"]) assert.strictEqual(bot.listenerCount(ev), 0, ev);
   const shared = w.shared; w.close(); assert.strictEqual(shared.combat, undefined);
+});
+// 2.2.7: a proxy had the bot in its waiting world, and that was "More than 250 blocks from home".
+test("in the server's waiting world: not far from home, and nothing it does there counts", async () => {
+  const w = createWorld({ settings: { combat_bots: { 7: { homeSafe: true, homeSpot: { x: 10, y: 64, z: 10 }, killAura: true } } } }), bot = w.connect({ id: 7, at: [10.5, 64, 10.5] });
+  const far = () => [...w.logs.map(l => l.text ?? l.message ?? String(l)), ...w.notes.map(n => n.text ?? String(n))].filter(t => /More than .* blocks from home/.test(t)).length;
+  await wait(11000); bot.torikWaiting = true; bot.jump(new Vec3(3000.5, 72, 0.5)); await wait(5000); assert.strictEqual(far(), 0);
+  bot.jump(new Vec3(10.5, 64, 10.5)); bot.torikWaiting = false; await wait(3000); assert.strictEqual(far(), 0);
+  bot.jump(new Vec3(3000.5, 64, 0.5)); await wait(3000); assert.ok(far() > 0, "really far away, it does say so"); bot.leave();
+});
+test("a hold of core's own on the bot: this plugin's holds are added and taken off as usual", () => {
+  const { createHold } = require("../src/hold"), core = Promise.resolve(); let own = null;
+  const bot = { on() {}, pathfinder: {} }; Object.defineProperty(bot, "torikHold", { get: () => own || core, set: v => { own = v; } });
+  const hold = createHold({ bot, log() {}, tell() {}, stopMoving() {} }); hold.take("flee"); assert.ok(own); assert.strictEqual(hold.top(), "flee"); hold.drop("flee"); assert.strictEqual(own, null);
 });

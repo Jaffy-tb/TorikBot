@@ -24,8 +24,8 @@ What each TorikBot plugin does and how to use it, and some handy things that are
 - **One bot, several jobs.** Set a bot to "Auto" under "Utility → Controller". It can then stop fishing to craft an order, and go back to fishing afterwards.
 - **Hide when someone tracks your bot.** Does your server say in chat when somebody is tracking you? Enter that text under "Hide when traced (tracking protection)" in Combat & safety. The bot then waits at spawn and stays away from home until it's over. It does nothing until you enter the text.
 - **Bots that log in and out by themselves.** Set the times under "Log in / log out times" in "Settings → General".
-- **Let bots fly out of trouble.** Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick "Only with the server's permission" under "Flying" in "Settings → General". Some servers ban for flying, so choose "Also try it" only if yours allows it.
-- **Something isn't working?** Open "Errors", pick the bot or plugin and press "Copy shown". That is just what is needed to help you. Check it for names and coordinates before you post it in public.
+- **Let bots fly out of trouble.** Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick "Only to save themselves" under "Flying" in "Settings → General". They walk everywhere all the same. Some servers ban for flying, so use it only if yours allows it.
+- **Something isn't working?** Open "Errors", pick the bot or plugin and press "Copy shown". That is just what is needed to help you. Check it for names and coordinates before you post it in public. TorikBot also reports errors to its website, with your server's address. Switch that off there.
 
 ## Storage
 
@@ -158,6 +158,7 @@ Harvests ripe crops between two corners and plants them again. It can keep a sto
 4. Press "Start farming here" on one or more bots.
 
 - Tip: Set a "Stock target" and the bot stops harvesting that crop once you have enough.
+- Tip: A crew that builds its own base looks after the crop farm in it by itself. You don't have to set that one up.
 
 ## Animal farming
 
@@ -281,6 +282,7 @@ Bots eat when they are hungry and fetch more food when it runs out. You choose w
 4. Press "Save auto eat settings". It is on for every bot, and you can switch it off for single ones.
 
 - Tip: Golden apples are only eaten at low health and never fetched from chests.
+- Tip: Bots cook raw meat and fish instead of eating it raw. Put a furnace or smoker near your food chest, and give the bots some coal. With Smelting, meat in storage is cooked for them.
 - Tip: With Storage, "Keep the Food chests stocked" on the storage bot's "Organize" page refills the food chest by itself.
 
 ## Trusted players

@@ -14,6 +14,7 @@ const recipes = require("./recipes");
 const rules = require("./rules");
 const condenserMod = require("./condenser");
 const buyingMod = require("./buying");
+const purposes = require("./purpose");
 const clicks = require("./clicks");
 const { openChest } = require("./open");
 const { Vec3 } = require("vec3");
@@ -34,7 +35,18 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   // Likewise items to buy (buying.js), where buying the item beats buying what it's made of.
   const baseRoute = n => { const c = ctrl(); try { return (c?.gets || c?.routeFor)?.(n) || null; } catch { return null; } };
   const regNow = () => botOf(store.config().botId)?.registry || null;
-  const planOpts = () => ({ obtainable: n => { const base = baseRoute(n); return base === "smelt" || buying.itself(regNow(), n, base); } });
+  // what: what the order is for (purpose.js). For trading with villagers nothing is bought.
+  const purpose = purposes.create({ store, shared, now });
+  const planOpts = what => ({ obtainable: n => { const base = baseRoute(n); return base === "smelt" || buying.itself(regNow(), n, base, what); }, make: n => buying.rather(regNow(), n, what) });
+  const optsFor = order => planOpts(purpose.of(order));
+  // Orders for trading, and craft-all rules, leave what was bought for something else.
+  const leaves = order => purpose.forTrade(order) || store.ruleOf?.(order)?.type === "all";
+  function reserveOf(order) {
+    const r = { ...(store.ruleOf?.(order)?.reserve || {}) };
+    if (leaves(order)) for (const [n, c] of Object.entries(purpose.heldAll())) r[n] = (r[n] || 0) + c;
+    return r;
+  }
+  const stockFor = (order, api) => { const r = leaves(order) ? purpose.heldAll() : {}; return n => Math.max(0, api.stock(n, { plain: true }) - (r[n] || 0)); };
   const isBuy = o => store.ruleOf?.(o)?.type === "buy";
   const SORT_GRACE_MS = 10 * 60000;   // gathered items go through the dumpchest; give the storage bot time to sort them in
   const MAX_ASKS = 5;                 // ask for the same order's ingredients at most this many times
@@ -49,7 +61,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const order = store.order(orderId); if (!order) return { ok: false, reason: "" };
     const w = store.waitOf(order) || { rounds: 0 };
     if (countRound && w.rounds >= MAX_ASKS) return { ok: false, reason: `still short after asking for them ${w.rounds} times` };
-    const res = c.supply({ from: `crafting order #${order.id}`, ref: `crafting:${order.id}`, items: [...missing], chain: [`craft:${order.item}`], fresh });
+    const res = c.supply({ from: `crafting order #${order.id}`, ref: `crafting:${order.id}`, items: [...missing], chain: [`craft:${order.item}`], fresh, purpose: purpose.of(order) });
     const hard = res.refused.filter(r => !r.cooldown), soft = res.refused.filter(r => r.cooldown);
     if (hard.length) return { ok: false, reason: hard.map(r => `${L(r.item)}: ${r.reason}`).join("; ") };
     const what = [...res.requests.map(r => `${r.kind === "smelt" ? "smelting" : r.kind === "buy" ? "buying" : "gathering"} ${L(r.item)} (request #${r.id})`),
@@ -72,9 +84,15 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // Requests for things the order no longer needs (recipes changed, as when core rc.52
     // dropped ProjectE's fuel recipes and an old order kept waiting for popped chorus fruit,
     // or enough arrived another way): cancel them and plan again with today's recipes.
+    // Bought for trading by an earlier version: not any more.
+    if (purpose.forTrade(order) && open.some(r => r.kind === "buy")) {
+      try { c.dropBuys?.(`crafting:${order.id}`); } catch {}
+      store.update(order.id, { status: "queued", wait: null, message: "Nothing is bought for trading with villagers; planning again" });
+      return;
+    }
     if (open.length && reg) {
       let need = null;
-      try { need = recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], n => api.stock(n, { plain: true }), planOpts()).missing; } catch {}
+      try { need = recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing; } catch {}
       const stale = need ? open.filter(r => !need.has(r.item)) : [];
       if (stale.length) {
         for (const r of stale) { try { c.cancel(r.id); } catch {} }
@@ -92,7 +110,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       return;
     }
     if (!reg) return;
-    const missing = recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], n => api.stock(n, { plain: true }), planOpts()).missing;
+    const missing = recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing;
     if (!missing.size) { store.update(order.id, { status: "queued", wait: { ...w, doneAt: null, retryAt: null }, message: "The ingredients are in storage; continuing" }); return; }
     // Something was held back by the cooldown: ask for it once the cooldown is over (the items
     // already delivered for this order aren't asked for again; the controller counts them).
@@ -392,15 +410,15 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     stepAway: async (bot, p, far) => { if (bot.pathfinder && goals?.GoalInvert) await walker(bot)(new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, far)), "away from the condenser", 15000); },
     relog, report: require("./core-lib").report, invSlots, emptySlots, keepSet, pull: pullFromNetwork, unpack: unpackFirst, dump, pace: pause, setStage, now, log });
 
-  const buying = buyingMod.create({ store, shared, baseRoute, invSlots, emptySlots, keepSet, pull: pullFromNetwork, unpack: unpackFirst, dump, pace: pause, setStage, now, log });
+  const buying = buyingMod.create({ store, shared, baseRoute, purpose, invSlots, emptySlots, keepSet, pull: pullFromNetwork, unpack: unpackFirst, dump, pace: pause, setStage, now, log });
 
   function registryOf(bot) { return bot?.registry || null; }
 
   // The biggest amount (<= remaining) that storage has everything for and that fits in the bot.
   // The supply chest is treated as a single chest (27 slots), so a round's deliveries always fit.
   const takeStacks = (reg, p) => [...p.take].reduce((a, [k, v]) => a + Math.ceil(v / recipes.stackSize(reg, k)), 0);
-  function sizeRound(reg, item, remaining, stock, freeSlots, supplySlots = 27) {
-    const planFor = m => recipes.plan(reg, [{ name: item, count: m }], stock, planOpts());
+  function sizeRound(reg, item, remaining, stock, freeSlots, supplySlots = 27, opts = planOpts(item)) {
+    const planFor = m => recipes.plan(reg, [{ name: item, count: m }], stock, opts);
     const ok = p => !p.missing.size && recipes.slotsNeeded(reg, p) <= freeSlots && takeStacks(reg, p) <= supplySlots;
     const one = planFor(1);
     if (one.missing.size) return { plan: one, count: 0, reason: "missing" };
@@ -466,12 +484,14 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       if (api.refresh) { setStage("looking into the chests"); await api.refresh(bot, { goals, walk: walker(bot), check: io.check, say: io.say }); io.check(); }
 
       if (byShop) {
-        await buying.run({ bot, botId, config: cfg, api, io, order, L,
-          onMade: n => { made = Math.min(order.count, made + n); store.update(order.id, { made }); },
+        const b = await buying.run({ bot, botId, config: cfg, api, io, order, L,
+          onMade: n => { made += n; store.update(order.id, { made }); },   // more than ordered shows as more
           message: t => store.update(order.id, { message: t }) });
-        store.update(order.id, { status: "done", made, message: `Bought ${made} ${L(order.item)}; they're in the ${put(cfg)}${api.basic ? "" : " for the storage bot to sort"}` });
-        io.say(`order #${order.id} done: bought ${made} ${L(order.item)}`);
-        log("info", `[crafting] Order #${order.id} done: bought ${made} ${order.item}`);
+        const { cash } = buyingMod, sold = b.sold ? ` (${b.sold} ${L(cfg.buy.sell)} sold)` : "", stopped = buying.view().stopped;
+        const paid = `${made} ${L(order.item)}${b.spent ? ` for ${cash(b.spent)}${sold}` : ""}${made > order.count ? `; ${order.count} ${order.count === 1 ? "was" : "were"} ordered` : ""}`;
+        store.update(order.id, { status: "done", made, message: `Bought ${paid}. They're in the ${put(cfg)}${api.basic ? "" : " for the storage bot to sort"}${stopped ? ". Buying is stopped now, see the top of the page" : ""}` });
+        io.say(`order #${order.id} done: bought ${paid}`);
+        log("info", `[crafting] Order #${order.id} done: bought ${paid}`);
         return;
       }
       if (byCondenser) {
@@ -490,9 +510,9 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         baseline = countByName(bot, invSlots(bot).filter(([i]) => keep.has(i)));
         const free = emptySlots(bot) - 2;
         // A rule's order never dips into what the rule keeps back (e.g. the last 640 diamonds).
-        const reserve = store.ruleOf?.(order)?.reserve || {};
+        const reserve = reserveOf(order);
         const stock = name => Math.max(0, api.stock(name, { plain: true }) - (reserve[name] || 0));
-        let r = sizeRound(reg, order.item, order.count - made, stock, free, network ? Infinity : 27);
+        let r = sizeRound(reg, order.item, order.count - made, stock, free, network ? Infinity : 27, optsFor(order));
         if (!r.count) {
           const d = recipes.describe(reg, r.plan);
           if (r.reason === "space") throw new Error(`not enough free inventory space for even one ${L(order.item)}`);
@@ -504,7 +524,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
           // 1.6.0 (the owner, diamonds): storage's stock counts items packed in shulker boxes, but this
           // bot can only take loose ones. Ask the storage bot to unpack enough first, so the
           // round's items plus what a rule keeps back lie loose.
-          await unpackFirst(api, p.take, reserve, order, io);
+          await unpackFirst(api, p.take, store.ruleOf?.(order)?.reserve || {}, order, io);
           // 2-3. The crafting bot takes them from the storage chests itself and tells storage
           // what each chest holds afterwards, so the storage counts are right straight away.
           store.update(order.id, { message: `Round ${round}: ${r.count} ${L(order.item)}. Taking ${total} items from storage chests` });
@@ -514,7 +534,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
             const why = `storage chests had less than the storage index said: short of ${short.map(([n, c]) => `${c - (got.get(n) || 0)} ${L(n)}`).join(", ")} (the index is corrected now)`;
             // 1.6.0: craft what it did get instead of carrying everything back (it was short 40
             // of 1854 diamonds and made nothing, every time).
-            const r2 = sizeRound(reg, order.item, r.count, n => got.get(n) || 0, free, Infinity);
+            const r2 = sizeRound(reg, order.item, r.count, n => got.get(n) || 0, free, Infinity, optsFor(order));
             if (!r2.count) throw Object.assign(new Error(why), { ranOut: true });
             io.say(`${why}; crafting ${r2.count} ${L(order.item)} with what it got`, "info");
             log("warn", `[crafting] Order #${order.id}: ${why}; crafting ${r2.count} with what it got`);
@@ -594,6 +614,8 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         if (gained < r.count) throw new Error(`made only ${gained} of ${r.count} ${L(order.item)} in round ${round}`);
       }
       if (!network) await stepAside(bot, cfg, supply);
+      // Made for another plugin, but trading bots would take it too (sticks for a build).
+      if (order.requester && purpose.traded(order.item) && !purpose.forTrade(order)) purpose.hold(order.item, made);
       store.update(order.id, { status: "done", made, message: `Made ${made} ${L(order.item)}; they're in the ${put(cfg)}${api.basic ? "" : " for the storage bot to sort"}` });
       io.say(`order #${order.id} done: ${made} ${L(order.item)} in the ${put(cfg)}`);
       log("info", `[crafting] Order #${order.id} done: ${made} ${order.item}`);
@@ -643,7 +665,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       }
       if (!cancelled && (e.missing || e.ranOut)) {
         store.update(order.id, { made });
-        const total = recipes.plan(reg, [{ name: order.item, count: order.count - made }], n => (api || storageApi()).stock(n, { plain: true }), planOpts()).missing;
+        const total = recipes.plan(reg, [{ name: order.item, count: order.count - made }], stockFor(order, api || storageApi()), optsFor(order)).missing;
         if (total.size || e.missing) {
           const a = askFor(order.id, total.size ? total : e.missing, L, { fresh: true });
           if (a.ok) { io.say(`order #${order.id} waits for ingredients (Controller page)`); return; }
@@ -696,7 +718,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const c = ctrl();
     if (c && !api.basic && bot.registry && !store.ruleOf?.(order) && !isCondenserItem(order.item)) {
       const L = n => label(bot, n);
-      const missing = recipes.plan(bot.registry, [{ name: order.item, count: order.count - (order.made || 0) }], n => api.stock(n, { plain: true }), planOpts()).missing;
+      const missing = recipes.plan(bot.registry, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing;
       if (missing.size) {
         const a = askFor(order.id, missing, L);
         if (!a.ok) store.update(order.id, { status: "failed", message: `Not enough in storage: missing ${list(missing, L)}${a.reason ? `; ${a.reason}` : ""}` });
@@ -769,7 +791,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         const last = recent.find(o => store.ruleOf(o)?.id === rule.id);
         const failedAt = last?.status === "failed" ? Date.parse(String(last.updated_at).replace(" ", "T") + "Z") : 0;
         if (rule.enabled && failedAt && Date.now() - failedAt < 600000) { ruleNotes.set(rule.id, `Last order stopped (${last.message || "failed"}); tries again ${Math.ceil((600000 - (Date.now() - failedAt)) / 60000)} min after that`); continue; }
-        const ev = isCondenserItem(rule.output) ? condenserMod.evaluate(rule, cfg, store.condenserState(), { stock, totals }) : rules.evaluate(reg, rule, { stock, totals, opts: planOpts() });
+        const ev = isCondenserItem(rule.output) ? condenserMod.evaluate(rule, cfg, store.condenserState(), { stock, totals }) : rules.evaluate(reg, rule, { stock: stockFor(asOrder(rule), api), totals, opts: optsFor(asOrder(rule)) });
         ruleNotes.set(rule.id, ev.note);
         if (!ev.count && rule.enabled && rule.type === "keep") { const o = buyForRule(rule, ev, reg, totals, recent, n => label(bot, n)); if (o) return o; }
         if (ev.count > 0) {
@@ -785,11 +807,15 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   // A keep-in-stock rule that is short of something only the shop has (1.8.0): the item itself, or
   // ingredients when all that's missing can be bought. Rules still never send bots gathering.
   const ruleAsked = new Map();   // rule id -> { at, ids: controller requests }
+  // A rule as the order it would queue, to see what that is for.
+  const asOrder = rule => ({ item: rule.output, rule: JSON.stringify({ id: rule.id, type: rule.type }) });
   function buyForRule(rule, ev, reg, totals, recent, L) {
+    const what = purpose.of(asOrder(rule));
+    if (what === purposes.TRADE) return null;
     const note = t => { ruleNotes.set(rule.id, `Has ${totals(rule.output)} of ${rule.target}; ${t}`); return null; };
     const short = Math.max(0, (rule.target || 0) - totals(rule.output));
     if (!short) return null;
-    if (buying.itself(reg, rule.output)) {
+    if (buying.itself(reg, rule.output, undefined, what)) {
       const mine = recent.find(o => isBuy(o) && store.ruleOf(o)?.id === rule.id);
       if (mine && ["queued", "waiting", "running"].includes(mine.status)) return note(mine.message || "buying more");
       if (mine?.status === "done" && Date.now() - Date.parse(String(mine.updated_at).replace(" ", "T") + "Z") < SORT_GRACE_MS) return note(`bought ${mine.made}; they're being sorted in`);
@@ -799,13 +825,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       return o;
     }
     const c = ctrl(), missing = [...(ev.missing || [])];
-    if (!c || !missing.length || !missing.every(([n]) => c.routeFor?.(n) === "buy")) return null;
+    if (!c || !missing.length || !missing.every(([n]) => c.routeFor?.(n, what) === "buy")) return null;
     const asked = ruleAsked.get(rule.id), st = asked ? c.status(asked.ids) : [];
     const open = st.filter(r => ["queued", "running"].includes(r.status));
     if (open.length) asked.at = now();   // the time to sort them in starts when they're bought
     if (open.length) return note(`buying ${open.map(r => `${L(r.item)} ${r.got}/${r.count}`).join(", ")}`);
     if (asked && now() - asked.at < SORT_GRACE_MS) return note(asked.why || (st.length ? st.map(r => r.message).join("; ") : "bought what was missing"));
-    const res = c.supply({ from: `the rule for ${L(rule.output)}`, ref: `rule:${rule.id}`, items: missing, chain: [`craft:${rule.output}`] });
+    const res = c.supply({ from: `the rule for ${L(rule.output)}`, ref: `rule:${rule.id}`, items: missing, chain: [`craft:${rule.output}`], purpose: what });
     const why = res.refused.map(r => `${L(r.item)}: ${r.reason}`).join("; ");
     ruleAsked.set(rule.id, { at: now(), ids: res.requests.map(r => r.id), why });
     return note(why || `buying ${list(missing, L)}`);
@@ -840,7 +866,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     checkRulesNow() { rulesCheckedAt = 0; },
     status: () => current ? { orderId: current.orderId, botId: current.botId, stage: current.stage } : null,
     cancel(id) { if (current && current.orderId === id) { current.cancel = true; return true; } return false; },
-    storageApi, planOpts, keepSet, dumpKeeper, buying, dropRuleBuys
+    storageApi, planOpts, purpose, keepSet, dumpKeeper, buying, dropRuleBuys
   };
 }
 

@@ -176,3 +176,17 @@ test("a build that was finished before anybody looked still gets its storage", a
   for (const id of [4, 5]) { sessions.get(id).getBot().torikAlone = () => true; at(id, 12, 70, 3); } at(5, 900, 70, 3); await s.check(); assert.deepEqual(storages.list()[0].members, [4], "the one far away belongs somewhere else"); assert.equal(storages.list()[0].storageBotId, 4);
   at(5, 14, 70, 3); await s.check(); assert.deepEqual(storages.list()[0].members, [4, 5], "one that comes online later joins too");
 });
+
+test("a room whose plan says what each chest does: names, a trash chest with its rules, also as a second room", async () => {
+  const b = builder(), s = setup(), was = storages.get(storages.list()[0].id); was.queue.cancelAll(); await until(() => !was.queue.anyBusy()); storages.remove(storages.list()[0].id); at(4, 12, 70, 3); at(5, 14, 70, 3); b.crewIds = [4, 5]; b.list[0].done = true; await s.check(); const st = storages.get(storages.list()[0].id), count = () => Object.fromEntries(st.db.prepare("SELECT role,COUNT(*) AS n FROM chests GROUP BY role").all().map(r => [r.role, r.n]));
+  assert.deepEqual(count(), { bringto: 1, dropoff: 2, food: 1, storage: 20 });
+  // Blocks of chests side by side, facing north: the half on the lower x is the left one.
+  const jobs = ["dropoff", "dropoff", "trash", "dropoff", "bringto", "food"], chests = []; let n = 0; for (let z = 0; z < 4; z++) for (let y = 70; y < 72; y++) for (let x = 200; x < 204; x += 2) { const role = jobs[n++] || "storage"; chests.push({ x, y, z, name: "chest", facing: "north", half: "left", role }, { x: x + 1, y, z, name: "chest", facing: "north", half: "right", role }); }
+  assert.ok(own.pairs(chests).every(c => c.halves.length === 2 && c.halves[0].x === c.x && c.halves[1].x === c.x + 1)); assert.equal(own.pairs(chests).length, 16);
+  const south = own.pairs([{ x: 5, y: 1, z: 0, name: "chest", facing: "south", half: "left", role: "food" }, { x: 4, y: 1, z: 0, name: "chest", facing: "south", half: "right", role: "food" }]); assert.deepEqual(south.map(c => [c.x, c.halves.length]), [[4, 2]]);
+  b.list.push(room({ done: true, box: { x1: 199, y1: 69, z1: -1, x2: 208, y2: 74, z2: 7 }, door: { x: 209, y: 70, z: 3 }, chests })); await s.check();
+  assert.deepEqual(count(), { bringto: 2, dropoff: 5, food: 2, ignore: 1, storage: 30 }); const names = st.db.prepare("SELECT name,role,id FROM chests WHERE name NOT LIKE 'Auto %' ORDER BY id").all(); assert.deepEqual(names.map(c => c.name), ["Dump chest", "Dump chest 2", "Trash", "Dump chest 3", "Output chest", "Food chest"]);
+  const rules = JSON.parse(st.db.prepare("SELECT value FROM settings WHERE key='storage_trash'").get().value); assert.equal(rules.enabled, true); assert.equal(rules.chestId, names[2].id); assert.ok(rules.rules.some(r => r.name === "cobblestone" && r.keep > 0));
+  assert.equal(db.prepare("SELECT value FROM settings WHERE key='storage_trash'").get(), undefined, "the main storage's rules stay as they are");
+  await s.check(); assert.equal(st.db.prepare("SELECT COUNT(*) AS n FROM chests").get().n, 40);
+});

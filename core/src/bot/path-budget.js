@@ -46,8 +46,9 @@
 // and block states with extra fields (signs) are read the old way.
 // Setting core_path_lite_blocks = "off" goes back to whole blocks (on when not set).
 // Each is switched on and off without a restart: settings core_path_budget / core_path_block_memo
-// set to "on" or "off" (read every 2 s). Off until set to "on" in rc.84, so the first run can be
-// measured both ways. Keeping the memo between slices (rc.94) follows core_path_block_memo and can
+// set to "on" or "off" (read every 2 s). Both started off in rc.84, so the first run could be measured
+// both ways. Since rc.165 the budget is on unless set to "off"; the memo still waits for "on".
+// Keeping the memo between slices (rc.94) follows core_path_block_memo and can
 // be turned off by itself with core_path_memo_keep = "off" (on when not set).
 // rc.96: why searches end without an answer (stats.dropReasons, stats.resets, stats.afterGoal; see
 // watchRoute below), and weighted search: setting core_path_weight = W (1 to 5; 1 when not set)
@@ -65,6 +66,7 @@
 // its reason (live: 164 of 173 drops showed "not asked again" while 183 resets had been counted).
 const { performance } = require("perf_hooks");
 const crypto = require("crypto");
+const meter = require("../system/load/meter");
 const { Vec3 } = require("vec3");
 
 const WINDOW_MS = 50, SHARED_MS = 20, MIN_SLICE_MS = 2, MAX_SKIPS = 8, WALL_STRETCH = 3;
@@ -153,7 +155,7 @@ function weightOf(v) {
 function refreshFlags(now) {
   if (!readFlag || now - flagsAt < 2000) return;
   flagsAt = now;
-  try { flags = { budget: isOn(readFlag("core_path_budget")), memo: isOn(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
+  try { flags = { budget: !isOff(readFlag("core_path_budget")), memo: isOn(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
 }
 
 // rc.95: light blocks for the route search. The source of mineflayer-pathfinder 2.4.5's
@@ -435,7 +437,7 @@ function patchAStar(AStar) {
   let prunedAt = -Infinity;
   let weightedOk = false;
   try { weightedOk = crypto.createHash("sha1").update(compute.toString()).digest("hex") === ASTAR_SHA1; } catch {}
-  const computePaced = function computePaced() {
+  const search = function searchPaced() {
     const now = performance.now();
     refreshFlags(now);
     let st = this.torikPace;
@@ -488,10 +490,16 @@ function patchAStar(AStar) {
       if (result && result.status !== "partial") outcome(this, st, result.status, result.visitedNodes);
     }
   };
-  computePaced.torikPaced = true;
-  computePaced.weightedOk = weightedOk;
-  computePaced.original = compute;
-  proto.compute = computePaced;
+  // rc.148: counted as the bot's search for a way, or as the plugin's that asks for one directly.
+  const measured = function computePaced() {
+    const bot = this.movements && this.movements.bot;
+    if (bot && bot.torikId !== undefined) meter.touch(bot.torikId);
+    return meter.forCore(meter.PARTS.routes, () => search.call(this));
+  };
+  measured.torikPaced = true;
+  measured.weightedOk = weightedOk;
+  measured.original = compute;
+  proto.compute = measured;
   return true;
 }
 

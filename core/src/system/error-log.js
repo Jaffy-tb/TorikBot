@@ -67,7 +67,10 @@ function detailText(details) {
   try { const one = JSON.stringify(details); return one.length > 160 ? JSON.stringify(details, null, 2) : one; } catch { return String(details); }
 }
 
-function add({ level = "error", message, details = null, plugin = null, bot = null, source = "log" }) {
+let far = null;   // in a thread with a group of bots (threads/group.js): the main program keeps the list
+function add({ level = "error", message, details = null, plugin = null, bot = null, source = "log", away = false }) {
+  away = away || level === "error" && require("../bot/waiting-world").about({ message, details, bot });   // rc.157
+  if (far) { const id = bot && typeof bot === "object" ? bot.id : bot; far({ level, message: String(message ?? ""), details: typeof details === "string" ? details : detailText(details), plugin, bot: id ?? null, source, away }); return null; }
   const { hide } = require("./secret-places");   // rc.125
   message = hide(String(message ?? "")).slice(0, 4000); details = typeof details === "string" ? hide(details) : require("./secret-places").hideDetails(details);
   if (!message) return null;
@@ -95,6 +98,7 @@ function add({ level = "error", message, details = null, plugin = null, bot = nu
   } else {
     entry = { id: ++seq, level, message, details: detailsText, plugin, botId, botName, source, count: 1, first: new Date(now).toISOString(), last: new Date(now).toISOString(), lastMs: now };
   }
+  entry.away = away;   // the bot was in the server's waiting world: not reported
   entries.unshift(entry);
   if (entries.length > MAX) entries.length = MAX;
   for (const fn of listeners) { try { fn(entry); } catch {} }
@@ -151,4 +155,4 @@ function hookConsole() {
   }
 }
 
-module.exports = { configure, add, list, clear, onEntry, recentlySaid, hookConsole, tagsFrom, _reset: () => { entries = []; seq = 0; } };
+module.exports = { sendTo: fn => { far = fn; }, configure, add, list, clear, onEntry, recentlySaid, hookConsole, tagsFrom, _reset: () => { entries = []; seq = 0; } };
