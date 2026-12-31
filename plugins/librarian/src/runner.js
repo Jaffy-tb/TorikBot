@@ -15,6 +15,7 @@ const inv = require("./inventory");
 const chests = require("./chests");
 const villagers = require("./villagers");
 const books = require("./books");
+const N = require("./needs");
 const { pace } = require("./core-lib");   // bot speed (Settings → General)
 const fmt = p => `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -120,12 +121,21 @@ async function runCycle(opts) {
   // until the order finishes and the storage bot has sorted the books out of the dumpchest.
   async function waitForCrafted(item, orderId, need) {
     const api = opts.crafting, end = Date.now() + (cfg.craftWaitMinutes ?? 60) * 60000;
-    let lastSay = 0, doneAt = null;
+    let lastSay = 0, doneAt = null, triedWith = 0, triedAt = 0;
     const stock = () => { try { return opts.storage?.stock?.(item) || 0; } catch { return 0; } };
     while (Date.now() < end) {
       check();
       const o = (() => { try { return api.orderStatus?.(orderId) || null; } catch { return null; } })();
       if (!o || ["failed", "cancelled"].includes(o.status)) { problem(`crafting order #${orderId} for ${item}s ${o ? `${o.status}${o.message ? `: ${o.message}` : ""}` : "is gone"}`); return 0; }
+      // 1.4.40: storage has some meanwhile (sorted in, or part of the order): no need to wait for the whole
+      // order. Where they can't be taken, again when there are more, or after a minute.
+      if (o.status !== "done") {
+        const n = stock();
+        if (n > 0 && (n > triedWith || Date.now() - triedAt > 60000)) {
+          triedWith = n; say(`storage has ${n} ${item}s now; going to get them, order #${orderId} goes on`, "info");
+          const got = await fromStorage(item, need); triedAt = Date.now(); if (got) return got;
+        } else if (n < triedWith) triedWith = n;
+      }
       if (o.status === "done") {
         doneAt = doneAt || Date.now();
         if (stock() > 0) { say(`crafting made ${o.made} ${item}s and they're in storage; going to get them`, "info"); return fromStorage(item, need); }
@@ -269,22 +279,38 @@ async function runCycle(opts) {
       if (w && e.level >= w.minLevel) inStorage.set(books.key(w.name), (inStorage.get(books.key(w.name)) || 0) + row.count);
     }
   }
-  const state = new Map();   // key -> { w, name, remaining (null = not checked), done, why, fill, have, rush }
-  // opts.rush: books the Auto anvil is waiting for ([{ name, level, n, who }]): they go first,
-  // and at least the missing count is bought even when the chest is already at its goal.
-  const rushNeed = new Map();
-  for (const r of opts.rush || []) { const k = books.key(r.name); rushNeed.set(k, Math.max(rushNeed.get(k) || 0, r.n || 1)); }
-  // opts.only: just these enchantments (a restock after a bot took some of their books).
-  for (const w of cfg.wanted) {
-    const k = books.key(w.name), have = inStorage.get(k) || 0;
-    if (opts.only && !opts.only.has(k)) continue;
-    const rushLeft = rushNeed.get(k) || 0;
-    state.set(k, { w, name: w.name, remaining: toChests ? null : Math.max(0, (cfg.storageKeep || 32) - have, rushLeft), have: toChests ? null : have, done: false, why: "", rush: rushNeed.has(k), rushLeft });
+  const state = new Map();   // key -> { w, name, remaining (null = not checked: books to the chest's goal), free (room), done, why, fill, have, rush, need, fillIt }
+  // opts.rush: books others wait for (needs.js says who goes first). They are bought even when the
+  // chest is already at its goal, as far as they fit.
+  const rushed = N.byTier(opts.rush), bought = [];   // bought: [{ k, ones, stored }]
+  function addTarget(w) {
+    const k = books.key(w.name), have = inStorage.get(k) || 0, need = rushed.get(k);
+    const t = { w, k, name: w.name, remaining: toChests ? null : Math.max(0, (cfg.storageKeep || 32) - have), free: toChests ? null : Infinity, have: toChests ? null : have, done: false, why: "",
+      rush: !!need, need: need || N.byTier([{ name: w.name, ones: 0 }]).get(k), fillIt: !opts.only || opts.only.has(k), rounds: 0 };
+    state.set(k, t); return t;
+  }
+  // opts.only: just these enchantments (a restock after a bot took some of their books), and what kits wait for.
+  for (const w of cfg.wanted) { const k = books.key(w.name); if (!opts.only || opts.only.has(k) || N.isOpen(rushed.get(k)?.[N.KITS])) addTarget(w); }
+  // What kits wait for right now: another kit may have started, or its books may be there. What this run
+  // bought counts until the kits saw it in its chest.
+  let exact = [...rushed.values()].some(o => o.at);
+  function refreshKits() {
+    let now; try { now = N.byTier(opts.needs?.()); } catch { return; }
+    exact = exact || [...now.values()].some(o => o.at);
+    if (!exact) return;   // an older Kits only says it in messages: as it was at the start
+    for (const w of cfg.wanted) {
+      const k = books.key(w.name), o = now.get(k);
+      if (!o && !state.has(k)) continue;
+      const mine = bought.filter(b => b.k === k && !(b.stored && o && b.stored < o.at)).reduce((n, b) => n + b.ones, 0);
+      const ones = Math.max(0, (o?.[N.KITS].ones || 0) - mine);
+      const t = state.get(k) || (ones > 0 ? addTarget(w) : null);
+      if (t) { t.need[N.KITS].ones = ones; if (ones) t.rush = true; }
+    }
   }
   const chestOpts = name => ({ ...base, name, known: store.chestsNamed(name), remember: store.remember, forget: store.forget, probeRadius: 24, probeMax: 32 });
   function noteFill(t, f, save = true) {
     const goal = goalSlots(f.slots, cfg.fillPercent);
-    t.fill = { ...f, goal }; t.remaining = Math.max(0, goal - f.used, Math.min(t.rushLeft || 0, f.slots - f.used));
+    t.fill = { ...f, goal }; t.remaining = Math.max(0, goal - f.used); t.free = Math.max(0, f.slots - f.used);
     if (save) store.setFill?.(t.name, f);
   }
   // Open the enchantment's chest to see how full it is. false when there's no such chest.
@@ -295,7 +321,7 @@ async function runCycle(opts) {
     if (cached && cfg.fillCacheMinutes > 0 && Date.now() - (cached.at || 0) < cfg.fillCacheMinutes * 60000 && cached.slots > 0) { noteFill(t, cached, false); return true; }
     say(`checking how full the "${t.name}" chest is`, "info");
     const r = await chests.withNamedChest(bot, chestOpts(t.name), async w => { noteFill(t, fillOf(w)); return { done: true }; });
-    if (!r.found) { t.done = true; t.why = `no chest named "${t.name}"`; problem(`${t.why} was found${r.problems.length ? ` (${r.problems.slice(0, 2).join("; ")})` : ""}; skipping ${t.name}`); return false; }
+    if (!r.found) { t.done = t.noChest = true; t.why = `no chest named "${t.name}"`; problem(`${t.why} was found${r.problems.length ? ` (${r.problems.slice(0, 2).join("; ")})` : ""}; skipping ${t.name}`); return false; }
     return true;
   }
   async function remainingOf(t) {
@@ -304,9 +330,18 @@ async function runCycle(opts) {
     if (t.remaining <= 0) { t.done = true; t.why = toChests ? `chest ${cfg.fillPercent}% full (${t.fill.used}/${t.fill.slots})` : `storage has ${t.have} (goal ${cfg.storageKeep})`; }
     return t.remaining;
   }
+  // opts.spare: how many emeralds may still be spent, for kits or for the rest (floors.js).
+  const spare = (which = step) => opts.spare ? opts.spare(which === N.KITS) : Infinity;
+  // Books still to buy for t in this step (level: of the book on offer), as far as they fit.
+  let step = N.FILL;
+  const wants = (t, level = 1) => step === N.FILL ? (t.fillIt && !t.done ? t.remaining ?? Infinity : 0) : Math.min(N.booksOf(t.need[step], level), t.free ?? Infinity);
   // The wanted entry a bought book belongs to (its first enchantment on the list).
   const bookTarget = item => { for (const e of books.storedEnchants(item, nameOf, names)) { const t = state.get(books.key(e.name)); if (t) return t; } return null; };
   async function storeBooks() {
+    await putBooks();
+    if (!bot.inventory.items().some(i => i.name === "enchanted_book")) for (const b of bought) b.stored = b.stored || Date.now();
+  }
+  async function putBooks() {
     const isBook = i => i.name === "enchanted_book";
     if (!bot.inventory.items().some(isBook)) return;
     if (!toChests) {
@@ -512,7 +547,7 @@ async function runCycle(opts) {
   const remember = (v, offers) => { looked.add(vid(v)); try { store.setOffers?.(v.entity.position, offers, o => books.storedEnchants(o.out.raw, nameOf, names)); } catch {} };
   const sells = (v, keys) => { const o = offersOf.get(vid(v)); return !o || o.some(x => !villagers.soldOut(x) && wantedFor(x, cfg.wanted, nameOf, keys)); };
   // Visit one villager and buy books for the targets in `keys` (up to each one's remaining).
-  let lastSafe = 0;
+  let lastSafe = 0, fullBag = false;   // fullBag: the last visit ended because nothing more fitted
   async function visit(v, keys) {
     check();
     // 1.4.17 (live 2026-12-21, a bot hungry and out of food mid-run): Auto eat waits for
@@ -546,6 +581,7 @@ async function runCycle(opts) {
     if (inv.emptyInventorySlots(bot) < 2) { stop = "inventory full"; problem(`inventory full (${fills()}; emerald stacks ${stackList("emerald")}; stacking ${lastMerge}${reloaded ? "; emeralds already taken again" : ""})`); return; }
     const label = `librarian at ${fmt(v.entity.position)}`;
     if (!looked.has(vid(v))) result.visited++;
+    fullBag = false;
     let worked = null;   // the enchantment this window bought for
     try {
       // Back to the hall first when a trip (emeralds, putting books away) took the bot out of
@@ -562,9 +598,14 @@ async function runCycle(opts) {
       let chosen = null;
       const match = o => { const m = wantedFor(o, cfg.wanted, nameOf, only); if (m && !chosen) chosen = state.get(books.key(m.w.name)); return !!m; };
       // maxTrades is fixed before the window opens, so cap by the largest remaining and stop early below.
-      const cap = Math.max(...[...only].map(k => state.get(k).remaining));
+      let planned = null;
+      const cap = Math.max(...[...only].map(k => {
+        const o = (known || []).find(x => !villagers.soldOut(x) && wantedFor(x, cfg.wanted, nameOf, new Set([k]))), m = o && wantedFor(o, cfg.wanted, nameOf, new Set([k]));
+        planned = planned || o;
+        return wants(state.get(k), m?.ench.level || state.get(k).w.minLevel);
+      }));
       const emBefore = inv.countInInventory(bot, "emerald"), bkBefore = inv.countInInventory(bot, "book");
-      const r = await villagers.tradeVillager(bot, v.entity, { match, maxTrades: Number.isFinite(cap) ? cap : Infinity, check, alsoHold: hold, roomFor: w => inv.emptyInWindow(w) - 1 });
+      const r = await villagers.tradeVillager(bot, v.entity, { match, maxTrades: Math.min(Number.isFinite(cap) ? cap : Infinity, Math.floor(spare() / (planned?.price || 1))), check, alsoHold: hold, roomFor: w => inv.emptyInWindow(w) - 1 });
       offersOf.set(vid(v), r.offers || []);
       if (r.offers?.length) remember(v, r.offers); else looked.add(vid(v));
       seenEnchants(bookOffers(r.offers || [], nameOf, names).flatMap(o => o.enchants));
@@ -577,15 +618,18 @@ async function runCycle(opts) {
       worked = books.key(t.name);
       const book = books.bookLabel(books.storedEnchants(r.offer.out.raw, nameOf, names));
       result.bought += r.gained; result.spent += emBefore - inv.countInInventory(bot, "emerald"); result.booksUsed += bkBefore - inv.countInInventory(bot, "book");
-      if (r.gained) { traded.add(vid(v)); result.villagers = traded.size; result.byBook[book] = (result.byBook[book] || 0) + r.gained; if (Number.isFinite(t.remaining)) t.remaining = Math.max(0, t.remaining - r.gained); if (t.rushLeft) t.rushLeft = Math.max(0, t.rushLeft - r.gained); if (t.have != null) t.have += r.gained; }
+      if (r.gained) { traded.add(vid(v)); result.villagers = traded.size; result.byBook[book] = (result.byBook[book] || 0) + r.gained; if (Number.isFinite(t.remaining)) t.remaining = Math.max(0, t.remaining - r.gained); if (Number.isFinite(t.free)) t.free = Math.max(0, t.free - r.gained); if (t.have != null) t.have += r.gained;
+        const level = wantedFor(r.offer, cfg.wanted, nameOf, new Set([worked]))?.ench.level || 1;
+        bought.push({ k: worked, ones: r.gained * N.units(level), stored: 0 });
+        if (step !== N.FILL) N.cover(t.need[step], level, r.gained); }
       if (["done", "sold-out"].includes(r.status)) result.soldOut++;
       if (r.status === "ignored") result.failed++;
-      say(`${label}: bought ${r.gained} ${book} at ${r.offer.price} emeralds; ${r.status === "no-input" ? "out of emeralds or books" : r.status === "done" && Number.isFinite(t.remaining) && t.remaining <= 0 ? (toChests ? `that's enough for the "${t.name}" chest` : `that's enough to reach ${cfg.storageKeep} in storage`) : r.message || r.status}`, r.status === "ignored" ? "alert" : "info");
+      say(`${label}: bought ${r.gained} ${book} at ${r.offer.price} emeralds; ${r.status === "no-input" ? "out of emeralds or books" : r.status === "done" && step !== N.FILL && !N.isOpen(t.need[step]) ? "that's all of it" : r.status === "done" && step === N.FILL && Number.isFinite(t.remaining) && t.remaining <= 0 ? (toChests ? `that's enough for the "${t.name}" chest` : `that's enough to reach ${cfg.storageKeep} in storage`) : r.message || r.status}`, r.status === "ignored" ? "alert" : "info");
       if (r.status === "no-input") {
         if (inv.countInInventory(bot, "emerald") < r.offer.price) stop = "out of emeralds";
         else if (r.offer.in2 && inv.countInInventory(bot, "book") < r.offer.in2.count) stop = "out of books";
       }
-      if (r.status === "full") stop = null;   // storeBooks makes room at the next visit
+      if (r.status === "full") { stop = null; fullBag = r.gained > 0; }   // buyFor puts the books away and comes back
     } catch (e) {
       if (e && e.name === "CancelledError") throw e;
       if (!bot.entity) throw e;
@@ -627,19 +671,25 @@ async function runCycle(opts) {
       if (e?.code !== "NO_TRADES") { result.failed++; problem(`librarian at ${fmt(v.entity.position)}: ${e.message}`); }
     }
   }
-  const sellsNow = (v, k) => (offersOf.get(vid(v)) || []).some(x => !villagers.soldOut(x) && wantedFor(x, cfg.wanted, nameOf, new Set([k])));
+  const sellsNow = (v, k) => (offersOf.get(vid(v)) || []).some(x => !villagers.soldOut(x) && x.price <= spare() && wantedFor(x, cfg.wanted, nameOf, new Set([k])));
   async function buyFor(keys) {
     const tried = new Set();   // "villager|enchantment" windows done this round
     for (;;) {
       check();
       if (stop) return;
-      const open = [...keys].filter(k => state.get(k).remaining > 0);
+      // A kit that started waiting meanwhile goes first.
+      if (step !== N.KITS && kitsWait().length) return "kits";
+      if (spare() <= 0) return "kept";
+      const open = [...keys].filter(k => wants(state.get(k)) > 0);
       const me = bot.entity.position;
       const nearest = a => a.sort((x, y) => x.entity.position.distanceTo(me) - y.entity.position.distanceTo(me))[0];
       let acted = false;
       for (const k of open) {
         const seller = nearest(rerolled.free(bot, list).filter(v => offersOf.has(vid(v)) && !tried.has(`${vid(v)}|${k}`) && sellsNow(v, k)));
-        if (seller) { tried.add(`${vid(seller)}|${k}`); await visit(seller, new Set([k])); acted = true; break; }
+        if (seller) { tried.add(`${vid(seller)}|${k}`); await visit(seller, new Set([k])); acted = true;
+          // 1.4.39: after a full bag back to the same librarian for the rest.
+          if (fullBag && !stop && wants(state.get(k)) > 0) { fullBag = false; await storeBooks(); tried.delete(`${vid(seller)}|${k}`); }
+          break; }
         const unseen = nearest(rerolled.free(bot, list).filter(v => !offersOf.has(vid(v))));
         if (unseen) { await peek(unseen); acted = true; break; }
       }
@@ -649,17 +699,44 @@ async function runCycle(opts) {
   const sellerCount = k => list.filter(v => (offersOf.get(vid(v)) || []).some(x => wantedFor(x, cfg.wanted, nameOf, new Set([k])))).length;
 
   const goalText = t => toChests ? `for ${cfg.fillPercent}% of the chest` : `to have ${cfg.storageKeep} in storage (has ${t.have})`;
-  // Down the list, cfg.perRun enchantments at a time (0 = all together).
-  // Books the anvil waits for go first, as a group of their own (their chests are looked at
-  // and their sellers visited before anything else).
-  const order = [...state.values()].sort((a, b) => b.rush - a.rush);
-  const rushCount = order.filter(t => t.rush).length;
-  if (rushCount) say(`rush (the anvil or kits waits for books, or the chest is nearly empty): ${order.filter(t => t.rush).map(t => `${t.name} (at least ${t.rushLeft})`).join(", ")} first`, "info");
-  const perRun = cfg.perRun > 0 ? cfg.perRun : Math.max(1, order.length);
-  for (let i = 0; i < order.length && !stop;) {
+  let kept = false;   // the emeralds left are kept (for kits, or under the floor)
+  const notNow = t => { const n = sellerCount(t.k); return n && (kept || spare() < t.w.maxPrice && list.some(v => (offersOf.get(vid(v)) || []).some(x => !villagers.soldOut(x) && x.price > spare() && wantedFor(x, cfg.wanted, nameOf, new Set([t.k]))))) ? "the emeralds left are kept" : n ? `the ${plural(n, "librarian")} selling it ${n === 1 ? "is" : "are"} sold out for now` : "no librarian sells it (at your level and price)"; };
+  // Kits' books still to get. At most three rounds for each: when kits don't see the books, buying more doesn't help.
+  const kitsWait = () => { refreshKits(); return [...state.values()].filter(t => !t.noChest && t.rounds < 3 && t.free !== 0 && N.isOpen(t.need[N.KITS])); };
+  const keptSay = () => { if (!kept) say(step === N.KITS ? "stopped buying: the emeralds left are under the floor" : "the emeralds left are kept for kits; no other books now", "info"); kept = true; };
+  // One step of the order in needs.js for these enchantments. "kits": stopped, because kits wait for something.
+  async function buyStep(which, targets) {
+    step = which;
+    if (spare() <= 0) { keptSay(); return "kept"; }
     const group = [];
-    const inRush = i < rushCount, size = inRush ? rushCount : perRun;
-    while (i < order.length && group.length < size && (i < rushCount) === inRush) {
+    for (const t of targets) {
+      check();
+      if (t.noChest || t.free == null && !(await checkChest(t))) continue;
+      if (wants(t) > 0) group.push(t); else say(`${t.name}: ${N.LABEL[which]} it, but its chest has no room`, "info");
+    }
+    if (!group.length) return null;
+    say(`${N.LABEL[which]}: ${group.map(t => `${t.name} (${which === N.LATER && t.need[which].books ? plural(t.need[which].books, "book") : `${t.need[which].ones} in level I books`})`).join(", ")}`, "info");
+    const r = await buyFor(new Set(group.map(t => t.k)));
+    await storeBooks();
+    if (r === "kept") keptSay();
+    if (r) return r;
+    for (const t of group) if (!stop && wants(t) > 0) { t.why = notNow(t); if (which === N.KITS) t.rounds = 3; say(`${t.name}: ${t.why}; moving on`, "info"); }
+    return null;
+  }
+  const kitsFirst = async () => { for (let l; !stop && (l = kitsWait()).length;) { for (const t of l) t.rounds++; await buyStep(N.KITS, l); } };
+  await kitsFirst();
+  for (const which of [N.ANVIL, N.LATER]) {
+    for (let l; !stop && (l = [...state.values()].filter(t => N.isOpen(t.need[which]))).length;) { if (await buyStep(which, l) !== "kits") break; await kitsFirst(); }
+  }
+  // Then the chests to their goal: down the list, cfg.perRun enchantments at a time (0 = all together),
+  // those somebody waited for first.
+  const order = [...state.values()].filter(t => t.fillIt).sort((a, b) => b.rush - a.rush);
+  const perRun = cfg.perRun > 0 ? cfg.perRun : Math.max(1, order.length);
+  step = N.FILL;
+  if (order.length && !stop && spare() <= 0) keptSay();
+  for (let i = 0; i < order.length && !stop && spare(N.FILL) > 0;) {
+    const group = [];
+    while (i < order.length && group.length < perRun) {
       check();
       const t = order[i++];
       const rem = await remainingOf(t);
@@ -667,14 +744,19 @@ async function runCycle(opts) {
       group.push(t);
     }
     if (!group.length) continue;   // i moved on: the next group, or the end
-    say(`buying ${group.map(t => `${t.name} (need ${t.remaining} more ${goalText(t)})`).join(", ")}`, "info");
-    await buyFor(new Set(group.map(t => books.key(t.name))));
-    await storeBooks();
+    for (;;) {
+      step = N.FILL;
+      say(`buying ${group.map(t => `${t.name} (need ${t.remaining} more ${goalText(t)})`).join(", ")}`, "info");
+      const r = await buyFor(new Set(group.map(t => t.k)));
+      await storeBooks();
+      if (r === "kept") keptSay();
+      if (r !== "kits") break;
+      await kitsFirst(); if (stop) break;
+    }
     for (const t of group) {
       if (t.remaining <= 0) { t.done = true; t.why = toChests ? `chest reached ${cfg.fillPercent}%` : `storage reached ${cfg.storageKeep}`; continue; }
       if (stop) break;
-      const n = sellerCount(books.key(t.name));
-      t.why = n ? `the ${plural(n, "librarian")} selling it ${n === 1 ? "is" : "are"} sold out for now` : "no librarian sells it (at your level and price)";
+      t.why = notNow(t);
       say(`${t.name}: ${t.why}; moving on`, "info");
     }
   }

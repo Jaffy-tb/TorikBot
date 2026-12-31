@@ -7,6 +7,8 @@ const inv = require("./inventory");
 const chests = require("./chests");
 const villagers = require("./villagers");
 const openLib = require("./chest-open");
+const { spareSlots, describe, isWood } = require("./leftovers");
+const { pace } = require("./core-lib");
 const fmt = p => `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
 
 // opts: { bot, cfg, goals, walk(goal, label, ms), say(text, kind), check(), store, output = "emerald" }
@@ -305,38 +307,59 @@ async function runCycle(opts) {
   // 1.4.11: crafting leftovers count as spare too (logs first, then planks): the bot was left
   // with 21 stacks of acacia planks and 5 of logs, no free slot, and every run stopped with
   // "No stick in the storage network". Keeps up to 4 stacks of planks or logs to craft from.
-  const isWood = n => /_planks$/.test(n) || /_(log|stem)$/.test(n);
-  async function makeRoom(why, need = Math.max(1, cfg.freeSlots)) {
-    const short = need - inv.emptyInventorySlots(bot);
+  // 1.4.23: first of all what it neither trades nor needs goes there (src/leftovers.js), and a bag
+  // that stays too full says so, and with what.
+  const crafts = opts.crafts ?? (cfg.whenOut === "craft" && item === "stick");   // logs and planks are for crafting sticks
+  const rules = { needs: i => i.name === item || i.name === OUT || i.name === "emerald" || (crafts && (i.name === "stick" || isWood(i.name))) || !!opts.keep?.(i), foods: bot.registry?.foodsByName };
+  const BAG = [...Array(36)].map((_, k) => 9 + k), inBag = s => bot.inventory?.slots?.[s];
+  // The slots the trade can use: all but the ones kept free for emeralds and the ones that hold other things.
+  const others = () => BAG.map(inBag).filter(i => i && !(i.name === item && inv.plain(i)) && !(cfg.whenOut === "craft" && item === "stick" && isWood(i.name)));
+  const usable = () => 36 - cfg.freeSlots - others().length;
+  // Crafting needs a slot for the planks and one for the sticks.
+  const tooFull = () => usable() < (cfg.whenOut === "craft" ? 2 : 1);
+  const fullText = () => `the bag is too full to take ${item}: ${describe(others())}`;
+  async function makeRoom(why, need = Math.max(1, cfg.freeSlots), want = 1) {
     const its = bot.inventory?.items?.() || [];
     const woodStacks = its.filter(i => isWood(i.name)).length;
-    if (short <= 0 || (!inv.countInInventory(bot, item) && woodStacks <= 4)) return 0;
-    const dump = store.dumpChestName(), spots = store.chestsNamed(dump);
-    if (!spots.length) { problem(`${why}, and there's no "${dump}" chest known to put spare ${item} into`); return 0; }
-    say(`${why}: putting ${short} stack${short === 1 ? "" : "s"} of ${item}${woodStacks > 4 ? " or spare logs and planks" : ""} into "${dump}" to make room`, "info");
+    const short = need - inv.emptyInventorySlots(bot);
+    const clear = short > 0 || usable() < want ? spareSlots(BAG, inBag, rules).length : 0;
+    const own = short > clear && (inv.countInInventory(bot, item) > 0 || woodStacks > 4);
+    if (!clear && !own) return 0;
+    const dump = store.dumpChestName();
+    // The dumpchest may stand just outside the walking area when the emeralds go somewhere else.
+    const spots = store.chestsNamed(dump), me = bot.entity.position;
+    opts.fence?.grow(spots.filter(p => Math.hypot(p.x - me.x, p.z - me.z) <= 64));
+    const what = [clear ? describe(spareSlots(BAG, inBag, rules).map(inBag)) : "", own ? `spare ${item}${woodStacks > 4 ? ", logs or planks" : ""}` : ""].filter(Boolean).join(", and ");
+    say(`${why}: putting ${what} into "${dump}" to make room`, "info");
     let moved = 0;
-    try {
-      moved = (await chests.useChest(bot, spots[0], { ...base, label: `"${dump}" chest at ${chests.fmt(spots[0])}` }, async w => {
-        let n = 0, wood = woodStacks;
-        const slots = inv.playerSlots(w);
-        const order = [s => w.slots[s]?.name === item, s => /_(log|stem)$/.test(w.slots[s]?.name || ""), s => /_planks$/.test(w.slots[s]?.name || "")];
-        for (const [k, pick] of order.entries()) for (const s of slots) {
-          if (n >= short) break;
-          if (!pick(s)) continue;
-          if (k > 0) { if (wood <= 4) break; wood--; }
-          check(); await bot.clickWindow(s, 0, 1); n++; await inv.wait(150);
-        }
-        return n;
-      })).value || 0;
-    } catch (e) { problem(`couldn't make room: ${e.message}`); }
+    const r = await chests.withNamedChest(bot, { ...base, name: dump, known: spots, remember: store.remember, forget: store.forget }, async w => {
+      const slots = inv.playerSlots(w), at = s => w.slots[s], free = () => inv.emptyInWindow(w);
+      const put = async list => {
+        const before = free();
+        for (const s of list) { check(); await bot.clickWindow(s, 0, 1); await pace(bot, "click", 100); }
+        if (list.length) await inv.sync(bot, w);
+        moved += Math.max(0, free() - before);
+      };
+      await put(spareSlots(slots, at, rules));
+      if (own) {
+        await put(slots.filter(s => at(s)?.name === item && inv.plain(at(s))).slice(0, Math.max(0, need - free())));
+        const wood = [/_(log|stem)$/, /_planks$/].flatMap(re => slots.filter(s => re.test(at(s)?.name || "") && inv.plain(at(s))));
+        await put(wood.slice(0, Math.max(0, Math.min(need - free(), wood.length - 4))));
+      }
+      return { done: !spareSlots(slots, at, rules).length && (!own || free() >= need) };
+    });
+    if (!moved) problem(`couldn't make room: ${r.problems.length ? r.problems.slice(0, 2).join("; ") : `nothing more fits into "${dump}"`}`);
     return moved;
   }
 
   // 1. Supplies.
   // Room to fill up or craft in (the slots for emeralds plus 8), not only the emerald slots.
-  await makeRoom("inventory full before the run", inv.countInInventory(bot, item) ? Math.max(1, cfg.freeSlots) : cfg.freeSlots + 8);
+  await makeRoom("inventory full before the run", inv.countInInventory(bot, item) ? Math.max(1, cfg.freeSlots) : cfg.freeSlots + 8, 8);
+  if (usable() < 8 && inv.countInInventory(bot, OUT)) await putAway(false);   // left over from a run that broke off
+  if (tooFull()) problem(fullText());
   if (inv.emptyInventorySlots(bot) > cfg.freeSlots) await refill();
   await makeRoom("inventory full after filling up");
+  if (!inv.countInInventory(bot, item) && tooFull()) throw new Error(`No room for ${item}: ${[...new Set([fullText(), ...result.problems])].slice(0, 3).join("; ")}`);
   if (!inv.countInInventory(bot, item)) throw new Error(`No ${item} in the ${cfg.supplyChests.length ? "supply chests" : "storage network"}${result.problems.length ? ` (${result.problems.slice(0, 2).join("; ")})` : ""}`);
 
   // 2. Villagers.
@@ -465,7 +488,7 @@ async function runCycle(opts) {
           if (["done", "sold-out"].includes(r.status)) { result.soldOut++; done.add(key); }
           if (r.status === "ignored") { result.failed++; done.add(key); }
           if (r.status === "no-input") { ranOut = true; ranOutAt = v.entity.position.clone?.() || v.entity.position; break; }
-          if (r.status === "full") { await putAway(false); if (inv.emptyInventorySlots(bot) < 1 && !(await makeRoom("no room for emeralds"))) { problem(`no room for ${OUT}s in the inventory; stopping this run`); break; } await toHall(); }
+          if (r.status === "full") { await putAway(false); if (inv.emptyInventorySlots(bot) < 1 && !(await makeRoom("no room for emeralds"))) { problem(`no room for ${OUT}s in the bag (${describe(BAG.map(inBag).filter(Boolean))}); stopping this run`); break; } await toHall(); }
         }
       } catch (e) {
         if (e && e.name === "CancelledError") throw e;
@@ -480,7 +503,7 @@ async function runCycle(opts) {
     // inventory is tight, refill, and carry on.
     refills++;
     if (inv.emptyInventorySlots(bot) <= cfg.freeSlots + 2) await putAway(false);
-    if (!(await refill())) { say(`${cfg.supplyChests.length ? "the supply chests are" : "the storage network is"} out of ${item}; stopping this run`, "alert"); break; }
+    if (!(await refill())) { if (tooFull()) problem(`${fullText()}; stopping this run`); else say(`${cfg.supplyChests.length ? "the supply chests are" : "the storage network is"} out of ${item}; stopping this run`, "alert"); break; }
     await makeRoom("inventory full after filling up");   // still at storage: cheap now
     if (inv.emptyInventorySlots(bot) < 1) await putAway(false);
     // 1.4.2: the refill may have taken it to storage, out of sight of the villagers (the

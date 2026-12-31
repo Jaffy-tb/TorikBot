@@ -49,9 +49,12 @@ function allFoods(bot) {
 // "Every safe food": all foods except the risky ones (golden apples stay in: they are only
 // ever eaten when health is low).
 const defaultSet = names => names.filter(n => !RISKY.has(n));
+// What a crew on its own still has to plant (Base building) is no food, unless the bot starves.
+const kept = (bot, cfg) => { const l = bot?.torikPlants?.(); return !l?.size || desperate(bot, cfg) ? [] : l; };
 function allowedSet(cfg, bot) {
   const set = new Set(cfg.foods?.length ? cfg.foods : defaultSet(allFoods(bot)));
   if (cfg.cookRaw) for (const n of [...set]) if (Object.hasOwn(COOKED, n)) set.add(COOKED[n]);   // raw beef ticked: it eats that cooked
+  for (const n of kept(bot, cfg)) set.delete(n);
   return set;
 }
 // May eat it (plain and on the list).
@@ -59,7 +62,7 @@ const allowed = (bot, item, cfg, set = allowedSet(cfg, bot)) => isFood(bot, item
 // May carry and fetch it: allowed, not a golden apple, and not something to cook first (raw: true = only that).
 const fetchable = (bot, item, cfg, set, { raw = false } = {}) => allowed(bot, item, cfg, set) && !GOLDEN.has(item.name) && isRaw(item.name, cfg) === raw;
 // Raw food worth cooking: plain, and the bot may eat what comes of it. Raw chicken counts too, cooked it is safe.
-const cookable = (bot, item, cfg, set = allowedSet(cfg, bot)) => !!item && isRaw(item.name, cfg) && set.has(COOKED[item.name]) && plain(item);
+const cookable = (bot, item, cfg, set = allowedSet(cfg, bot)) => !!item && isRaw(item.name, cfg) && set.has(COOKED[item.name]) && plain(item) && ![...kept(bot, cfg)].includes(item.name);
 const rawItems = (bot, cfg) => { const set = allowedSet(cfg, bot); return (bot.inventory?.items?.() || []).filter(i => cookable(bot, i, cfg, set)); };
 const rawCount = (bot, cfg) => rawItems(bot, cfg).reduce((n, i) => n + i.count, 0);
 // So hungry or hurt that raw food is better than none.

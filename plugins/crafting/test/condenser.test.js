@@ -61,7 +61,7 @@ function setup({ blocks = 0, keep = 0, state = { proven: true }, inside = [], co
     condenserState: () => cs, setCondenserState: s => { cs = s; }, chestRoleAt: () => role,
     add: (item, count, rule = null) => { const o = { id: id++, item, count, made: 0, status: "queued", rule: rule && JSON.stringify(rule), updated_at: new Date().toISOString().replace("T", " ").slice(0, 19) }; orders.set(o.id, o); return o; },
     ruleOf: o => JSON.parse(o?.rule || "null"), active: () => [...orders.values()].filter(o => ["queued", "waiting", "running"].includes(o.status)),
-    orders: () => [...orders.values()].reverse(), rules: () => rules, next: () => [...orders.values()].find(o => o.status === "queued"),
+    orders: () => [...orders.values()].reverse(), rules: () => rules,
     update: (i, f) => Object.assign(orders.get(i), f), order: i => orders.get(i), waiting: () => [], waitOf: () => null };
   const hooks = {};
   const worker = createWorker({ store, botOf: () => alive ? bot : null, botName: () => "crafter", now: () => clock, relog: (b, why) => { relogs.push(why); bot.currentWindow = null; near = false; },
@@ -289,4 +289,20 @@ test("a window that turns up after the bot has left is closed", async () => {
   s.showBox(); assert.ok(s.bot.currentWindow);
   await new Promise(r => setTimeout(r, 120));
   assert.strictEqual(s.bot.currentWindow, null);
+});
+
+test("a rule's batch: the bot leaves the condenser working for an urgent order, and collects afterwards", async () => {
+  const s = setup({ blocks: 500, convert: 60, rules: [{ id: "k", type: "keep", output: RED, target: 60, enabled: true }] });
+  const big = s.store.add(RED, 60, { id: "k", type: "keep" }); let kit;
+  s.hooks.pause = () => { if (!kit && s.state().phase === "loaded") kit = s.store.add("chest", 1); };
+  await s.worker.tick();
+  assert.strictEqual(s.store.order(big.id).status, "queued", s.store.order(big.id).message);
+  assert.match(s.store.order(big.id).message, /goes first/);
+  assert.strictEqual(s.state().pending, 380);
+  await s.worker.tick();
+  assert.notStrictEqual(s.store.order(kit.id).status, "queued", "its turn came");
+  await s.worker.tick();
+  assert.strictEqual(s.store.order(big.id).status, "done", s.store.order(big.id).message);
+  assert.strictEqual(s.redIn(s.dump), 60);
+  assert.strictEqual(s.loose(), 120);
 });

@@ -144,4 +144,4 @@ function changePassword(bot, from, to, waitMs = 10000) {
   });
 }
 
-module.exports = { changePassword, ACCOUNT_LIMIT, install, itemText, redactor, DEFAULT_COMMAND, DEFAULT_REGISTER_COMMAND };
+module.exports = { changePassword, ACCOUNT_LIMIT, ALREADY, install, itemText, redactor, DEFAULT_COMMAND, DEFAULT_REGISTER_COMMAND };

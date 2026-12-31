@@ -31,3 +31,12 @@ for (const [where, y, low] of [["at the surface", 64, 62.5], ["on the bottom", 4
     assert.ok(at - t0 < 2500, `sent after ${at - t0} ms`); if (y === 44) assert.ok(highest > 55, `only up to ${highest}`); assert.ok(lowest > low, `sank to ${lowest}`); assert.equal(bot.controlState.jump, false);
   } finally { w.close(); }
 });
+
+test("asked too soon, it waits as long as the server says and sends the command once more", async () => {
+  const { tooSoon } = require("../src/shared/teleport"), hooks = new Set(), say = m => { for (const f of [...hooks]) f(m); };
+  assert.equal(tooSoon("You must wait 17 seconds before using this again"), 17); assert.equal(tooSoon("Cooldown: 1 minute"), 60); assert.equal(tooSoon("Please wait 3.2s"), 4);
+  for (const m of ["Teleporting in 5 seconds, don't move", "<Somebody> wait 10 seconds", "Somebody: wait 10 seconds", "wait here"]) assert.equal(tooSoon(m), 0, m);
+  const bot = world({ isInWater: false, onGround: true }, b => { if (b.sent.length === 1) say("You need to wait 1 second before you can do that"); else setTimeout(() => { b.entity.position = new Vec3(900, 65, 0); }, 300); });
+  bot.on = (e, f) => hooks.add(f); bot.removeListener = (e, f) => hooks.delete(f);
+  assert.equal(await teleportStill(bot, "/rtp", { waitMs: 1500, minDistance: 32 }), true); assert.equal(bot.sent.length, 2); assert.ok(bot.sent[1][1] - bot.sent[0][1] >= 2400);
+});

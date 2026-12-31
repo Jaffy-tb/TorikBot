@@ -91,7 +91,7 @@ module.exports = {
       // Plain Drop inventory trips leave seeds with a farmer, so it can replant.
       keep: (item, id) => { const f = s.farm(s.bots()[id]); return !!f && Object.entries(f.crops).some(([n, c]) => c.on && crops.CROPS[n].seed === item.name && crops.CROPS[n].item !== item.name); }
     };
-    shared.farming = { bases: () => bases.view(), grows: build => bases.grows(build), isFarming: id => !!s.bots()[id] || bases.has(id), crops: () => crops.CROPS };
+    shared.farming = { bases: () => bases.view(), grows: build => bases.grows(build), tends: () => bases.tends(), isFarming: id => !!s.bots()[id] || bases.has(id), crops: () => crops.CROPS };
 
     ctx.bots.addRole?.(b => s.bots()[b.id] ? "farming" : null);
     ctx.bots.addStorageBotVeto?.((from, to) => s.bots()[to] ? "That bot is farming. Stop farming on it first (Farming page)." : null);

@@ -12,8 +12,8 @@ stub("mineflayer-pathfinder", { pathfinder() {}, Movements: class { constructor(
 process.env.TORIKBOT_VPNS = "";
 const { describe } = require("../src/bot/end-reason"), bots = require("../src/bot/bots");
 let n = 0;
-function run(auth, play) {
-  lines.length = 0; const { id } = bots.add({ name: `B${++n}`, username: `bot${n}`, auth }), s = bots.get(id); s.start(); play(made); made.emit("end", "socketClosed");
+function run(auth, play, more = {}) {
+  lines.length = 0; const { id } = bots.add({ name: `B${++n}`, username: `bot${n}`, auth }), s = bots.get(id); Object.assign(s.account, more); s.start(); play(made); made.emit("end", "socketClosed");
   const st = s.getState(); s.stop(); return { error: st.error, texts: lines.map(l => l.text).join("\n") };
 }
 test("a kick: the card keeps the server's words and says what to do; the log line has them too", () => {
@@ -40,6 +40,20 @@ test("a server that asks for /register or /login, and a bot without a saved pass
   assert.doesNotMatch(run("offline", says("Type /lobby to leave", "Bye")).error, /password/);
   const k = o => describe({ auth: "offline", kick: "Too slow", hasPassword: true, ...o }); assert.match(k({ asked: "register" }), /isn't registered there yet/); assert.equal(k({ asked: "login" }), 'Kicked by the server: "Too slow"');
   assert.match(describe({ kick: "You are banned", asked: "login" }), /banned this account/, "the server's own reason comes first");
+});
+// rc.173: bots that dropped off while logging in again were told their account wasn't registered, though it was.
+test("only a server that asks for /register alone means an account that isn't registered", () => {
+  const r = (...texts) => run("offline", b => { b.emit("login"); for (const t of texts) b.emit("messagestr", t, "system"); }, { loginPassword: "Abc12345" }).error;
+  assert.match(r("Please register: /register <password> <password>"), /isn't registered there yet/);
+  for (const texts of [["Use /login <password> or /register <password> <password>"], ["/register <password> <password>", "This account already exists"], ["That name is already registered, not you? /register another"], ["/login <password>", "New here? /register"]])
+    assert.match(r(...texts), /gave no reason/, texts.join()), assert.doesNotMatch(r(...texts), /registered there/, texts.join());
+});
+test("an account the server has let in is registered: a later drop is only a lost connection", () => {
+  const id = bots.add({ name: "Known", username: "known1", auth: "offline" }).id, s = bots.get(id); s.account.loginPassword = "Abc12345"; s.start();
+  made.emit("login"); made.emit("messagestr", "Please /register <password> <password>", "system"); made.emit("messagestr", "Successfully logged in!", "system");
+  made.emit("messagestr", "Tell your friends to /register", "system"); made.emit("end", "socketClosed"); assert.doesNotMatch(s.getState().error, /registered there/);
+  s.stop(); s.start(); made.emit("login"); made.emit("messagestr", "Please /register <password> <password>", "system"); made.emit("end", "socketClosed");
+  assert.match(s.getState().error, /^The server gave no reason: it may have restarted, or the internet connection dropped/); s.stop();
 });
 test("which words mean what", () => {
   const o = { auth: "offline", username: "Digger" }, k = kick => describe({ ...o, kick });

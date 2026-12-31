@@ -88,6 +88,9 @@ module.exports = {
       } catch { return false; }
     }
 
+    // What this bot's jobs want kept (Drop inventory's job registry; this plugin's own entry names the items of every trade).
+    const keptFor = (id, item) => Object.values(globalThis.TorikBotShared?.jobs || {}).some(j => { try { return !!j?.has?.(id) && !!j.keep?.(item); } catch { return false; } });
+
     // One result for a run of several trades: counts added up, each trade's message and problems labelled.
     function combine(parts) {
       const out = { finished: Date.now(), problems: [], trades: 0, emeralds: 0, villagers: 0, stored: 0, taken: 0, returned: 0, byTrade: parts.map(p => ({ label: p.label, ok: p.ok, message: p.message })) };
@@ -165,7 +168,7 @@ module.exports = {
           const sayT = cfgs.length > 1 ? (t, k) => say(`${c.label}: ${t}`, k) : say;
           x.trade = c.label;
           try {
-            const r = await fenceLib().fenced(bot, fence, () => runCycle({ bot, cfg: c, storage: globalThis.TorikBotShared?.storage || null, crafting: globalThis.TorikBotShared?.crafting || null, goals: ctx.bot.goals, walk: (goal, label, ms) => walkFree(id, bot, goal, ms, label, fence, trail, sayT), fence, say: sayT, check, store: s }));
+            const r = await fenceLib().fenced(bot, fence, () => runCycle({ bot, cfg: c, storage: globalThis.TorikBotShared?.storage || null, crafting: globalThis.TorikBotShared?.crafting || null, goals: ctx.bot.goals, walk: (goal, label, ms) => walkFree(id, bot, goal, ms, label, fence, trail, sayT), fence, say: sayT, check, store: s, keep: i => keptFor(id, i), crafts: cfgs.some(t => t.whenOut === "craft" && t.inputItem === "stick") }));
             parts.push({ label: c.label, ok: true, ...r });
           } catch (e) {
             if (e?.name === "CancelledError" || cfgs.length === 1) throw e;

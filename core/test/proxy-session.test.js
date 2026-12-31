@@ -89,3 +89,12 @@ test("a new account for a free proxy gets a random password when asked for", () 
   const own = bots.generateAccount({ vpn: "proxy:free", ownPassword: true }), usual = bots.generateAccount({});
   assert.match(own.account.loginPassword, /^[A-Za-z0-9]{16}$/); assert.equal(usual.account.loginPassword, "Default11"); assert.equal(usual.account.vpn, null);
 });
+// Live (2026-12-30): two builders went on for minutes with the connection they had before their proxy was changed.
+test("a changed proxy: plugins hear that the old connection is over before they get the new one, and hear it once", async () => {
+  const one = proxy(1), two = proxy(2), heard = [], live = new Map(); let count = 0;
+  bots.onConnect((b, { id }) => { b.nr = ++count; heard.push(`new ${b.nr}`); live.set(id, b); b.once("end", () => { heard.push(`end ${b.nr}`); if (live.get(id) === b) live.delete(id); }); });
+  const s = bot({ vpn: `proxy:${one}` }); s.start(); bots.update(s.id, { vpn: `proxy:${two}` }); assert.equal(made.length, 2);
+  assert.deepEqual(heard, ["new 1", "end 1", "new 2"]); assert.equal(live.get(s.id), made[1]); assert.equal(s.getState().vpnActive, "203.0.113.2:1080");
+  await tick(); assert.deepEqual(heard, ["new 1", "end 1", "new 2"], "the old one's own end came later"); assert.equal(live.get(s.id), made[1]); assert.equal(s.getState().vpnActive, "203.0.113.2:1080");
+  s.stop(); await tick(); assert.deepEqual(heard.slice(3), ["end 2"]); assert.equal(live.size, 0);
+});

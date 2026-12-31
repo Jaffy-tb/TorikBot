@@ -1,6 +1,6 @@
 # Crafting plugin (TorikBot)
 
-Tell it what to craft (Jobs → Crafting), one item or many at once. Orders run one after another.
+Tell it what to craft (Jobs → Crafting), one item or many at once. Orders run one after another, and those of the auto-crafting rules come last (see 1.10.0).
 
 Where ingredients come from (Settings → Get ingredients from):
 - **The whole storage network** (default, 1.1.0, needs storage 1.18.0): the crafting bot asks storage where the items are, walks to those storage chests, takes exactly what it needs, and before closing each chest hands its live contents to the storage plugin (`TorikBotShared.storage.reportContents`), so the storage counts are right straight away. Then it crafts at the crafting table nearest to it.
@@ -25,7 +25,7 @@ Tests: `NODE_PATH=<a folder with mineflayer 4.39 installed>/node_modules node --
 
 ## Auto-crafting rules (1.4.0)
 
-Like the smelting plugin's rules, they run whenever the order queue is empty:
+Like the smelting plugin's rules, they run when nothing urgent is queued:
 - **Craft all**: turn everything storage has into an item, keeping some of the ingredient back. Example: craft all diamonds into Blocks of Diamond, keep 640 diamonds.
 - **Keep in stock**: keep N of an item in Storage + Drop-Off chests and craft the shortfall.
 
@@ -61,3 +61,14 @@ A purchase is an order in the queue ("from the shop"), so it can be cancelled an
 1.8.2: the limit covers all money spent, checked against the worst case before each click. The first purchase of every order is the least the shop sells. The order shows how many really came and what was really paid (counted in the bag and by the balance). A surprise stops buying.
 
 1.9.0: buying goes by what an order is for (`src/purpose.js`). Other plugins say it with `request(item, count, { requester, purpose: "trade" })` when something is to be sold to villagers. Needs Controller 1.2.0 and Trading 1.4.22 for all of it.
+
+## 1.10.0: urgent orders go first
+- Orders from people and other plugins (kits, librarian, anvil...) go before the orders of auto-crafting rules, oldest first. So do purchases for them.
+- A rule's order is made in parts of about a minute. A part is a number of whole grids (64 crafts of most things), because a full stack goes into a grid slot with one swap and an odd amount takes many clicks. It starts with all the bot can carry, takes less if that lasts longer than 70 seconds, and goes back to more if the smaller part wasn't really quicker (1.10.1). Between two parts the bot steps aside for an urgent order, and carries on afterwards from what was made. Red matter for a rule goes on in the condenser meanwhile and is collected later.
+- Rules still get done: after 5 minutes of only urgent orders, a rule gets one part. While orders merely wait for ingredients, rules go on too, but leave what those orders need.
+- A round that is broken off (a restart, a crash, a lost connection) isn't made twice: the order remembers what the bot held before it, and what it made since then is counted once the bot is back.
+- Switching a rule off or removing it also cancels its order that waits in line.
+
+1.10.2: a shop that raises its price while the bot buys is followed: each try may cost 25% more than the last price, and never more than is left of the daily limit. It buys a stack at a time then, so a price that jumps costs at most what a stack was allowed to cost, and at one and a half times the starting price the purchase ends. While the price stays the same it buys more at once. When the shop still sold too few, the order makes what that is enough for and asks for the rest again later, at most five times.
+
+`src/turns.js` decides who goes next.

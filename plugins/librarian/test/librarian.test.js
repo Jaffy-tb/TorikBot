@@ -325,6 +325,16 @@ test("books running low: asks the crafting plugin; with none at all it waits for
   assert.ok(says.some(t => /crafting made 64 books/.test(t)));
 });
 
+test("waiting for crafted books: it goes as soon as storage has some, not only when the whole order is done (1.4.40)", async () => {
+  const chest = { items: Array(27).fill(null), title: "Storage A" }; let calls = 0;
+  const { bot } = fillWorld({ vs: [{ at: [12, 64, 0], offers: [{ id: ENCH.mending, price: 10, max: 4 }] }], books: 0, chestsExtra: { "6,64,-6": chest } });
+  const s = store.create(db()), says = [], cfg = s.setConfig({ wanted: [{ name: "Mending" }], carryBooks: 16, craftBooks: 64, craftWaitMinutes: 0.3 });
+  const crafting = { request: () => ({ id: 7 }), orderStatus: id => { if (++calls === 2) chest.items[0] = stack("book", 34); return { id, status: "running", made: 34, count: 64 }; } };
+  const storage = { stock: n => sum(chest, n), sources: n => sum(chest, n) ? [{ chest: { id: 4, x: 6, y: 64, z: -6, name: "Storage A" }, count: sum(chest, n) }] : [], reportContents: () => {} };
+  const r = await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, crafting, storage, nameOf: blindNamer() });
+  assert.equal(r.bought, 4, says.join("\n"));
+});
+
 test("storage network: the bot takes emeralds and books from the storage chests itself and reports what's left", async () => {
   const s1 = { items: [stack("emerald", 64), stack("emerald", 64), stack("book", 30)].concat(Array(24).fill(null)), title: "Storage A" };
   const dump = { items: Array(27).fill(null), title: "dumpchest" };
@@ -479,6 +489,76 @@ test("anvil needs: waiting Auto anvil orders and kits anvil jobs, only while the
   assert.deepEqual(s.anvilNeeds(), [{ name: "Fortune", level: 3, n: 5, who: "Kits" }], "kits alone counts");
   put("anvil_running", true);
   assert.deepEqual(s.anvilNeeds(), [{ name: "Fortune", level: 6, n: 23, who: "Auto anvil" }, { name: "Fortune", level: 3, n: 5, who: "Kits" }]);
+});
+
+// 1.4.39: kits' books first and exactly, then the anvil's, then the chests; and back after a full bag.
+const kitsNeed = (name, level, n, more = {}) => ({ name, level, n, ones: n * 2 ** (level - 1), who: "Kits", waited: true, at: 1, ...more });
+const boughtLines = says => says.map(t => /bought (\d+) (.+?) at /.exec(t)).filter(Boolean).map(m => `${m[1]} ${m[2]}`);
+test("exactly what kits wait for comes first, then the anvil's, then the chests are filled", async () => {
+  const vs = [{ at: [10, 64, 0], offers: [{ id: BLIND, level: 3, price: 1, max: 40 }] }, { at: [12, 64, 0], offers: [{ id: ENCH.mending, price: 1, max: 40 }] }];
+  const { bot, blind, mend } = fillWorld({ blindUsed: 0, mendUsed: 0, vs, books: 64 });
+  const s = store.create(db()), says = [];
+  const cfg = s.setConfig({ wanted: [{ name: "Blindness" }, { name: "Mending" }], carryBooks: 64 });
+  const rush = [{ name: "Blindness", level: 3, n: 4, who: "Auto anvil" }, kitsNeed("Mending", 1, 3), kitsNeed("Blindness", 1, 1, { waited: false })];
+  await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer(), rush, needs: () => rush, keepSupplies: true });
+  assert.deepEqual(boughtLines(says).slice(0, 3), ["3 Mending", "4 Blindness III", "1 Blindness III"], says.join("\n"));
+  assert.deepEqual([used(blind), used(mend)], [18, 18], "then both to 66%");
+});
+test("books of a higher level than asked: only as many as cover it; a restock of something else gets the kits' books too", async () => {
+  const vs = [{ at: [10, 64, 0], offers: [{ id: BLIND, level: 3, price: 1, max: 40 }] }, { at: [12, 64, 0], offers: [{ id: ENCH.mending, price: 1, max: 40 }] }];
+  const { bot, blind, mend } = fillWorld({ blindUsed: 20, mendUsed: 17, vs });
+  const s = store.create(db()), says = [], cfg = s.setConfig({ wanted: [{ name: "Blindness" }, { name: "Mending" }] }), rush = [{ ...kitsNeed("Blindness", 2, 5) }];
+  await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer(), only: new Set(["mending"]), rush, needs: () => rush });
+  assert.deepEqual(boughtLines(says), ["3 Blindness III", "1 Mending"], says.join("\n"));   // 10 in level I books = 2.5 books of level III
+  assert.deepEqual([used(blind), used(mend)], [23, 18]);
+});
+test("a kit that starts waiting while chests are filled goes next, once", async () => {
+  const offers = [{ id: BLIND, level: 1, price: 1, max: 2 }];
+  const vs = [{ at: [10, 64, 0], offers }, { at: [11, 64, 0], offers: [{ ...offers[0] }] }, { at: [12, 64, 0], offers: [{ id: ENCH.mending, price: 1, max: 40 }] }];
+  const { bot, mend } = fillWorld({ blindUsed: 0, mendUsed: 20, vs });
+  const s = store.create(db()), says = [], cfg = s.setConfig({ wanted: [{ name: "Blindness" }, { name: "Mending" }] });
+  const needs = () => boughtLines(says).length ? [kitsNeed("Mending", 1, 2)] : [];
+  await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer(), rush: [], needs });
+  assert.deepEqual(boughtLines(says), ["2 Blindness I", "2 Mending", "2 Blindness I"], says.join("\n"));
+  assert.equal(used(mend), 22);
+});
+test("emeralds kept for kits: the anvil's books stop at the limit in the middle of a run, kits' books go on to the floor (1.4.41)", async () => {
+  const run = async (total, rush) => {
+    const vs = [{ at: [10, 64, 0], offers: [{ id: BLIND, level: 1, price: 10, max: 40 }] }, { at: [12, 64, 0], offers: [{ id: ENCH.mending, price: 10, max: 40 }] }];
+    const { bot, blind, mend } = fillWorld({ blindUsed: 0, mendUsed: 0, vs }), s = store.create(db()), says = [];
+    const cfg = s.setConfig({ wanted: [{ name: "Blindness" }, { name: "Mending" }], hardEmeraldFloor: 100, kitsEmeralds: 50 });
+    const spent = () => says.map(t => /bought (\d+) /.exec(t)).filter(Boolean).reduce((n, m) => n + 10 * m[1], 0);
+    const spare = forKits => require("../src/floors").spare(cfg, total - spent(), forKits, "anvil rush");
+    const r = await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer(), rush, needs: () => rush, spare });
+    return { got: [used(blind), used(mend)], says: says.join("\n"), r };
+  };
+  const anvil = { name: "Blindness", level: 1, n: 9, who: "Auto anvil" };
+  const a = await run(185, [anvil, kitsNeed("Mending", 1, 1)]); assert.deepEqual(a.got, [2, 1], a.says); assert.match(a.says, /emeralds left are kept/);
+  const b = await run(135, [anvil, kitsNeed("Mending", 1, 9)]); assert.deepEqual(b.got, [0, 3], b.says);
+});
+test("kits' books nobody sells don't hold the others up", async () => {
+  const vs = [{ at: [10, 64, 0], offers: [{ id: BLIND, level: 1, price: 1, max: 3 }] }];
+  const { bot, blind } = fillWorld({ blindUsed: 0, mendUsed: 0, vs });
+  const s = store.create(db()), says = [], cfg = s.setConfig({ wanted: [{ name: "Blindness" }, { name: "Mending" }] }), rush = [kitsNeed("Mending", 1, 2)];
+  await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer(), rush, needs: () => rush });
+  assert.equal(used(blind), 3, says.join("\n"));
+});
+test("a full bag: it puts the books away and goes back to the same librarian for the rest", async () => {
+  const vs = [{ at: [10, 64, 0], offers: [{ id: ENCH.mending, price: 1, max: 40 }] }];
+  const { bot, mend } = fillWorld({ mendUsed: 0, vs });
+  for (let i = 0; i < 26; i++) bot.player[10 + i] = { name: "bread", count: 64, type: 999, stackSize: 64 };   // 10 slots left
+  const s = store.create(db()), says = [], cfg = s.setConfig({ wanted: [{ name: "Mending" }], keepFreeSlots: 2 });
+  await runCycle({ bot, cfg, goals, walk: walkOf(bot), say: t => says.push(t), store: s, nameOf: blindNamer() });
+  assert.equal(used(mend), 18, says.join("\n"));
+  assert.ok(boughtLines(says).length >= 2); assert.deepEqual(bot.dropped, []);
+});
+test("kits_needs (Kits 1.1.42) is read instead of the messages, also when nothing is missing", () => {
+  const d = db(), s = store.create(d), put = (k, v) => d.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(k, JSON.stringify(v));
+  put("kits_running", true);
+  put("kits_books", { "9:fortune:7": { name: "Fortune", status: "waiting", message: "not enough Fortune books yet: 5 more Fortune III needed" } });
+  put("kits_needs", { at: 5, books: [{ name: "Protection", level: 4, n: 3, ones: 24, waited: true }, { name: "Overload", level: 1, n: 2, ones: 2, waited: false }] });
+  assert.deepEqual(s.anvilNeeds(), [{ name: "Protection", level: 4, n: 3, who: "Kits", ones: 24, waited: true, at: 5 }, { name: "Overload", level: 1, n: 2, who: "Kits", ones: 2, waited: false, at: 5 }]);
+  put("kits_needs", { at: 6, books: [] }); assert.deepEqual(s.anvilNeeds(), []);
 });
 
 test("villagers sent again with new entities (the owner: 'the villager is gone' after a skin change) still trade", async () => {

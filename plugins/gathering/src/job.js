@@ -18,6 +18,7 @@ const { createEscape } = require("./escape");
 const { createTrips } = require("./trips");
 const { createLoot } = require("./loot");
 const { createBase } = require("./base");
+const { createPlace } = require("./place");
 const { heldByOther } = require("./hold");
 const { LAVA, WATER } = require("./cells");
 
@@ -41,7 +42,7 @@ function createJob(env) {
   let trip = null, atWork = !!env.batch?.there, startSpot = null, lastSpot = null;
   let toolsChecked = false, lastToss = 0, lastTossNote = 0, treeSince = 0, oceanAt = 0, keptFullTold = false, nearTold = false;
   let lastYield = Date.now(), noneSince = 0, heading = Math.floor(Math.random() * 4), searching = false, resting = false, levelFailures = 0;
-  let place = { at: Date.now(), trouble: 0 }, badPlaces = 0;
+  const place = createPlace({ plentiful: () => !!target && !target.band && !target.trees && !target.plants, band: () => !!(target?.band || target?.layer) });
   let finished = false, burst = 0, burstNote = 0, bonusAt = null, bonus = [];
   const failures = new Map(), trees = new Map();
 
@@ -104,7 +105,7 @@ function createJob(env) {
     holdBack: () => !mayToss() || memory.junkHome ? false : cfg.onlyWanted ? (lastSpot && base.nearHome(lastSpot) ? "room" : "always") : !!lastSpot && !state.finishing && !trip?.waiters.length && !base.nearHome(lastSpot) });
   const mayEdit = () => !base.nearHome();
   legs = createLegs({ ...env, run, terrain, foes, noEdits: p => base.nearHome(p) });
-  const digger = createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded: legs.guarded, stats: state, say, log });
+  const digger = createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded: legs.guarded, eating: () => !!ask(() => others.autoeat()?.isEating?.(id), false), stats: state, say, log });
   let minedWet = false;
   const burrow = createBurrow({ bot, run, legs, digger, terrain, goals, log, pileCost: c => loot.pileCost(c),
     tooHard: b => !!b.harvestTools && !tools.forBlock(b).ok && tools.carried("pickaxe").length > 0,
@@ -133,14 +134,14 @@ function createJob(env) {
     if (!oreByBiome()) return false;
     const far = await scout.far(), p = far?.p;
     if (!p) {
-      if (!memory.seesOre || Date.now() - place.at < 15000) return false;
+      if (!memory.seesOre || Date.now() - place.since() < 15000) return false;
       log("info", "no ore in sight anywhere around here; teleporting on"); atWork = false; noneSince = 0; return true;
     }
     memory.seesOre = true;
     setStatus("searching", `going to a place with more ${target.words.map(pretty).join(", ")}`);
     const near = () => between(p, bot.entity.position) < cfg.searchRadius * 0.7;
     try { await legs.walk(new goals.GoalNearXZ(p.x, p.z, 12), { ms: legs.timeFor(p), think: 2000 }); } catch (e) { run.rethrow(e); }
-    if (!near() && mayEdit() && await burrow.toBlock(p, near, { onStep: spotted }) === "blocked") { scout.giveUp(p); troubled(); }
+    if (!near() && mayEdit() && await burrow.toBlock(p, near, { onStep: spotted }) === "blocked") { scout.giveUp(p); place.trouble(); }
     return true;
   }
 
@@ -387,7 +388,7 @@ function createJob(env) {
     const back = !batch && cfg.afterHome === "last" && lastSpot;
     try {
       if (back) await trips.toSpot(lastSpot.floored(), 2);
-      else if (cfg.where === "rtp") { resting = true; try { if (!(await trips.toWorkByTeleport(() => !!batch && Date.now() > batch.deadline))) return; } finally { resting = false; } lastYield = Date.now(); noneSince = 0; arrived(); }
+      else if (cfg.where === "rtp") { resting = true; try { if (!(await trips.toWorkByTeleport(() => !!batch && Date.now() > batch.deadline))) return; } finally { resting = false; } lastYield = Date.now(); noneSince = 0; place.arrived(); }
       else if (cfg.where === "location") await trips.toSpot(cfg.location, 2);
       else if (between(startSpot, bot.entity.position) > 3) await trips.toSpot(startSpot.floored(), 1);
     } catch (e) {
@@ -401,7 +402,7 @@ function createJob(env) {
     for (let i = 0; i < 10; i++) {
       setStatus("travelling", "leaving the ocean");
       if (escape.inLiquid()) await escape.toLand();
-      if (await trips.random()) { atWork = !escape.lavaNear(); scout.reset(); lastYield = Date.now(); arrived(); if (terrain.waterShare() < 0.6) return; continue; }
+      if (await trips.random()) { atWork = !escape.lavaNear(); scout.reset(); lastYield = Date.now(); place.arrived(); if (terrain.waterShare() < 0.6) return; continue; }
       await rest(30000);
     }
   }
@@ -410,20 +411,13 @@ function createJob(env) {
   async function mineAt(p) {
     const b = terrain.at(p), wet = !!(terrain.look(p.x, p.y + 1, p.z) & WATER), r = await digger.breakAt(p);
     if (r === "mined") minedWet = wet;
-    if (r === "mined") { rooted = rootedPlaces = 0; place.trouble = 0; place.at = Date.now(); badPlaces = 0; activity = lastYield = Date.now(); noneSince = 0; lastSpot = bot.entity.position.clone(); loot.dug(p); failures.delete(keyOf(p)); scout.forget(p); return true; }
+    if (r === "mined") { rooted = rootedPlaces = 0; place.mined(); activity = lastYield = Date.now(); noneSince = 0; lastSpot = bot.entity.position.clone(); loot.dug(p); failures.delete(keyOf(p)); scout.forget(p); return true; }
     if (r === "gone") { scout.forget(p); return true; }
     if (r === "notool") toolLess = b;
     return false;
   }
-  // With random teleports there is no reason to hang on in a poor place, such as a swamp or a
-  // shore: trouble without mining anything in between adds up, and then it moves on. After one
-  // bad place it is a little more patient with the next, so it doesn't teleport all the time.
-  // Down at an ore's level a new place costs minutes of digging, so there it takes a lot more.
-  const troubled = () => { place.trouble++; };
-  const placeIsBad = () => cfg.where === "rtp" && place.trouble >= (target.band ? 12 : 4) && Date.now() - place.at > Math.min(300, (target.band ? 180 : 60) * Math.pow(1.5, badPlaces)) * 1000;
-  function arrived() { place = { at: Date.now(), trouble: 0 }; }
-  function failed(p, why) {
-    troubled();
+  function failed(p, why, took = 0) {
+    place.trouble(took);
     const k = keyOf(p), n = (failures.get(k) || 0) + 1, name = terrain.at(p)?.name || "a block";
     failures.set(k, n);
     if (n < (cfg.mineMode === "legit" ? 1 : 3)) return;
@@ -444,7 +438,7 @@ function createJob(env) {
     }
   }
   async function pursue(p) {
-    await calm();
+    const t0 = Date.now(); await calm();
     if (wrongSpot(p)) await stepAside(p);
     const b = terrain.at(p), name = b ? b.name : target.blocks[0], reachable = () => { const now = terrain.at(p); return !!now && digger.inReach(p) && !digger.overDrop(p) && !terrain.bringsDown(p) && (inSight(now) || touching(p)); };
     setStatus("working", `going for ${pretty(name)}`);
@@ -469,7 +463,7 @@ function createJob(env) {
     if (!tunnel) {
       // Not one way out for the planner, not even by digging: say what the bot stands in.
       if (/^No path/.test(why) && Date.now() - boxedNote > 5 * MINUTE) { boxedNote = Date.now(); log("info", `no way at all to ${pretty(name)}, ${p.y - burrow.footing().y} up: ${burrow.surroundings()}`); }
-      failed(p, why); return false;
+      failed(p, why, Date.now() - t0); return false;
     }
     const flat = Math.hypot(p.x - bot.entity.position.x, p.z - bot.entity.position.z);
     // A long way over open ground is quicker on foot; dig from there.
@@ -483,7 +477,7 @@ function createJob(env) {
       try { await legs.walk(new goals.GoalGetToBlock(p.x, p.y, p.z), { kind: "work", ms: legs.timeFor(p), think: 2000 }); if (reachable()) result = "done"; } catch (e) { run.rethrow(e); }
     }
     if (result === "done" && await mineAt(p)) return true;
-    failed(p, result === "done" ? "breaking it failed" : terrain.walledIn(p) ? "bedrock on every side" : "no safe way to dig there");
+    failed(p, result === "done" ? "breaking it failed" : terrain.walledIn(p) ? "bedrock on every side" : "no safe way to dig there", Date.now() - t0);
     if (terrain.walledIn(p)) scout.giveUp(p);
     if (result === "blocked" && escape.inLiquid()) { await unstick("under water, with no way to dig"); return false; }
     if (result !== "blocked") return false;
@@ -528,7 +522,7 @@ function createJob(env) {
   }
   let aim = null, hemmedIn = 0, noWayOn = 0;
   async function moveOn(blocks) {
-    troubled();
+    place.trouble();
     if (await wander(blocks)) { noWayOn = 0; return; }
     if (++noWayOn >= 3 && mayEdit()) { noWayOn = 0; return unstick("no way on from here"); }
     await run.pause(3000);
@@ -542,11 +536,13 @@ function createJob(env) {
     try {
       if (!cfg.explore) { setStatus("waiting", `no ${target.words.map(pretty).join(", ")} in range; looking again in 10 s`); await run.pause(10000); return; }
       setStatus("searching", `no ${target.words.map(pretty).join(", ")} in range`);
-      const level = cfg.branchY ?? target.band?.best ?? null;
+      // Only a world that goes down that far has the layer: not the Nether, the End or an old version's world.
+      const layer = target.layer && !(bot.game?.minY > target.layer.best) ? target.layer : null;
+      const level = cfg.branchY ?? (target.band || layer)?.best ?? null;
       const spotted = async () => { await scout.refresh(); return scout.candidates(1, worthMining).length > 0 || isFull(); };
-      if (level !== null && (cfg.mineMode === "xray" || cfg.branchY !== null) && mayEdit()) {
+      if (level !== null && (cfg.mineMode === "xray" || cfg.branchY !== null || layer) && mayEdit()) {
         try { if (await goFar(spotted)) return; } catch (e) { if (!e.needsTool) throw e; toolLess = e.needsTool; return needTool(); }
-        const y = burrow.footing().y, inBand = target.band ? y >= target.band.low && y <= target.band.high : false;
+        const y = burrow.footing().y, inBand = target.band ? y >= target.band.low && y <= target.band.high : !!layer && y <= layer.high;
         try {
           if (y !== level && !(levelFailures >= 3 && (inBand || cfg.branchY !== null))) {
             setStatus("searching", `digging to level ${level}`);
@@ -673,7 +669,7 @@ function createJob(env) {
     peril.last = Date.now();
     if (!moved) return;
     // Teleported: that is a new place to work at, if it works by random teleport anyway.
-    peril.at = null; lastYield = Date.now(); arrived(); scout?.reset();
+    peril.at = null; lastYield = Date.now(); place.arrived(); scout?.reset();
     atWork = cfg.where === "rtp" && moved !== "home" && !escape.lavaNear();
   }
   async function lastResort(kind) {
@@ -695,25 +691,25 @@ function createJob(env) {
     if (heldByOther(bot) && why.kind !== "dead") why = { kind: "held" };
     if (why.kind === "air") why = { kind: "danger", message: "drowning" };
     if (why.kind === "danger") {
-      state.escapes++; troubled();
+      state.escapes++; place.trouble();
       // The way to this block led into danger. Lava, fire or water: not that one again.
-      if (aim) { if (/^(lava|fire|burning|drowning)$/.test(why.message)) { scout?.giveUp(aim); troubled(); } else failed(aim, why.message); }
+      if (aim) { if (/^(lava|fire|burning|drowning)$/.test(why.message)) { scout?.giveUp(aim); place.trouble(); } else failed(aim, why.message); }
  state.phase = "escape"; setStatus("danger", why.message);
       log("info", `danger: ${why.message}`);
       try { await run.during("escape", () => getAway(why.message)); } finally { if (why.message === "mobs") guard.settle(); state.phase = "work"; state.danger = null; aim = null; }
     } else if (why.kind === "buried") {
-      state.escapes++; troubled(); log("info", `danger: ${why.message}`);
+      state.escapes++; place.trouble(); log("info", `danger: ${why.message}`);
       state.phase = "escape"; setStatus("danger", why.message);
       try {
         await run.during("digout", async () => {
           if (await escape.digOut()) return;
           say(`${why.message} at ${showPos(bot.entity.position)} and can't get out; using ${cfg.rtpCommand}`, "alert");
-          if (await trips.random({ quick: true })) { scout?.reset(); atWork = cfg.where === "rtp"; arrived(); }
+          if (await trips.random({ quick: true })) { scout?.reset(); atWork = cfg.where === "rtp"; place.arrived(); }
         });
       } finally { state.phase = "work"; state.danger = null; aim = null; }
     } else if (why.kind === "yield" || why.kind === "held") {
       // Combat came to get it out of the water: not down to that block again.
-      if (why.kind === "held" && aim && (bot.oxygenLevel ?? 20) <= 14) { scout?.giveUp(aim); troubled(); aim = null; }
+      if (why.kind === "held" && aim && (bot.oxygenLevel ?? 20) <= 14) { scout?.giveUp(aim); place.trouble(); aim = null; }
       const combat = others.combat(), fighting = () => !!ask(() => combat?.isFighting?.(id), false), escaping = () => !!ask(() => combat?.isEscaping?.(id), false);
       await run.during("waiting", async () => {
         while (heldByOther(bot) || fighting() || escaping()) { setStatus(fighting() ? "fighting" : "escaping", "Combat & safety has the bot"); await run.pause(500); }
@@ -784,7 +780,7 @@ function createJob(env) {
     if (!atWork) return goToWork();
     if (cfg.where === "rtp") {
       if (Date.now() - lastYield > 10 * MINUTE) { log("info", "ten minutes without mining anything; teleporting on"); atWork = false; return; }
-      if (placeIsBad()) { badPlaces++; log("info", "this is a poor place: nothing but trouble since the last block; teleporting on"); atWork = false; return; }
+      if (cfg.where === "rtp" && place.poor()) { place.left(); log("info", "this is a poor place, more trouble than blocks; teleporting on"); atWork = false; return; }
       if (Date.now() - oceanAt > 5000 && (escape.inLiquid() || Math.abs(bot.entity.position.y - 63) < 8)) { oceanAt = Date.now(); if (terrain.waterShare() >= 0.6) return leaveOcean(); }
     }
     await mine();

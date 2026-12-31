@@ -47,6 +47,11 @@ test("food rules: plain only, most filling first, risky last, golden only at low
   assert.equal(food.pick(bot, cfg()), null);
 });
 
+test("what a crew on its own still has to plant is no food and isn't cooked, unless the bot starves", () => {
+  const bot = { food: 12, health: 20, torikPlants: () => new Set(["potato", "carrot"]), inventory: { items: () => [{ name: "potato", count: 9 }] } }, cfg = { ...require("../src/store").DEFAULTS, cookRaw: true }, has = n => food.allowedSet(cfg, bot).has(n);
+  assert.ok(!has("carrot") && !has("potato") && has("bread") && has("baked_potato")); assert.equal(food.rawCount(bot, cfg), 0);
+  bot.food = 0; assert.ok(has("carrot")); bot.food = 12; bot.torikPlants = () => new Set(); assert.ok(has("carrot")); assert.equal(food.rawCount(bot, cfg), 9);
+});
 test("store: validation and per-bot switch default on", () => {
   const db = new Database(":memory:"); db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
   const s = store.create(db);
@@ -80,6 +85,19 @@ test("eater waits while a container is open or a block is being broken", async (
   bot.currentWindow = {}; await e.tick(); assert.equal(bot.ate.length, 0); assert.equal(e.state.status, "waiting");
   bot.currentWindow = null; bot.targetDigBlock = {}; await e.tick(); assert.equal(bot.ate.length, 0);
   bot.targetDigBlock = null; await e.tick(); assert.equal(bot.ate.length, 1);
+});
+
+test("a job that takes its tool back at the same moment: it tries again and still eats", async () => {
+  const start = (slot, times) => {
+    const bot = fakeBot([item("diamond_pickaxe", 1, 37), item("cooked_beef", 5, slot)]); bot.food = 10; bot.quickBarSlot = 0;
+    const click = bot.clickWindow; let n = 0;
+    const grab = () => { if (n++ < times) setTimeout(() => { bot.quickBarSlot = 1; }, 20); };
+    bot.clickWindow = async (...a) => { await click(...a); grab(); }; const set = bot.setQuickBarSlot; bot.setQuickBarSlot = q => { set(q); if (q !== 1) grab(); };
+    return { bot, e: createEater({ bot, config: () => cfg(), enabled: () => true }) };
+  };
+  let t = start(20, 1); assert.equal(await t.e.eatNow(), "cooked_beef", "the tool came while the food was moved into the empty place that was selected"); assert.deepEqual(t.bot.ate, ["cooked_beef"]);
+  t = start(40, 2); assert.equal(await t.e.eatNow(), "cooked_beef", "taken back twice"); assert.equal(t.bot.ate.length, 1);
+  t = start(40, 99); await assert.rejects(t.e.eatNow(), /couldn't get cooked_beef into the hand/); assert.deepEqual(t.bot.ate, [], "never eats something else");
 });
 
 test("eater off or managed: never eats", async () => {

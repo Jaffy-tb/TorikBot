@@ -1,6 +1,6 @@
 {
   "name": "torikbot-controller",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Lets a bot hold several jobs (Strict or Auto bots) and lets crafting, smelting and gathering ask each other for items.",
   "main": "index.js",

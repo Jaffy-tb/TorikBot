@@ -149,7 +149,7 @@ async function offDropSpots(bot, p, { goals, walk, say = () => {}, spots = dropS
 async function pickUpNearby(bot, { goals, walk, radius = 8, match = () => true, say = () => {} } = {}) {
   const me = bot.entity?.position;
   if (!me || !walk || !goals) return 0;
-  const lying = Object.values(bot.entities || {}).filter(e => e && e !== bot.entity && e.position && (e.name === "item" || e.objectType === "Item") && e.position.distanceTo(me) <= radius);
+  const lying = Object.values(bot.entities || {}).filter(e => e && e !== bot.entity && e.position && e.name === "item" && e.position.distanceTo(me) <= radius);
   let n = 0;
   for (const e of lying) {
     let it = null; try { it = typeof e.getDroppedItem === "function" ? e.getDroppedItem() : null; } catch {}

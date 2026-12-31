@@ -17,7 +17,7 @@ const HOME = new Vec3(100.5, 64, 0.5);
 // The pathfinder can't pass the fence; only a straight walk through the open gate gets in.
 function world({ at = new Vec3(4.5, 64, -5.5), inv = [], time = 1000 } = {}) {
   const bot = new EventEmitter(); let ids = 10, look = null;
-  const w = { bot, gate: false, gateLog: [], escapes: 0, bites: [], hits: [], swings: [], stock: {}, trips: [], notes: [], chat: [], overrides: new Map(), babies: 0 };
+  const w = { bot, gate: false, gateLog: [], escapes: 0, bites: [], meals: [], hits: [], swings: [], stock: {}, trips: [], notes: [], chat: [], overrides: new Map(), babies: 0 };
   const area = A.box({ x: 1, y: 64, z: 1 }, { x: 8, y: 64, z: 8 }), isIn = p => area.inside(p);
   bot.registry = registry; bot.username = "Tester"; bot.quickBarSlot = 0;
   bot.entity = { id: 1, position: at.clone(), eyeHeight: 1.62, velocity: { x: 0, y: 0, z: 0 }, onGround: true };
@@ -53,6 +53,7 @@ function world({ at = new Vec3(4.5, 64, -5.5), inv = [], time = 1000 } = {}) {
   bot.activateEntity = async e => {
     reachOk(e); const held = bot.heldItem?.name;
     if (e.name === "sheep" && held === "shears" && A.hasWool(bot, e)) { setMeta(e, "wool", 0x10); w.drop({ name: "white_wool", count: 2, type: 1, stackSize: 64 }, e.position); return; }
+    if (A.ANIMALS[e.name]?.feed.includes(held) && A.ageOf(bot, e) === "baby" && !e.sated) { take(1); w.meals.push({ id: e.id, name: e.name, held }); w.onMeal?.(e); return; }
     if (!A.ANIMALS[e.name]?.feed.includes(held) || A.ageOf(bot, e) !== "adult" || e.bred) return;
     take(1); e.bred = true; w.bites.push(e.id);
     if (w.bites.length % 2 === 0) { w.babies++; w.mob(e.name, e.position.x, e.position.z, { baby: true }); }
@@ -154,7 +155,7 @@ test("settings: validation, what's missing, pens and bots are remembered", () =>
   s.setPen(1, { animals: { cow: { keep: 6 } } });
   s.setBot(3, 1);
   const again = store.create(db);   // after a restart
-  assert.deepStrictEqual(again.pen(1).animals.cow, { on: true, keep: 6, max: 30, breed: true, kill: true, shear: true, targets: { beef: 5000 } });
+  assert.deepStrictEqual(again.pen(1).animals.cow, { on: true, keep: 6, max: 30, breed: true, kill: true, shear: true, feedYoung: false, targets: { beef: 5000 } });
   assert.deepStrictEqual(again.bots(), { 3: 1 });
   assert.throws(() => again.removePen(1), /Stop them first/);
 });
@@ -327,6 +328,61 @@ test("food: low Food chests that storage can't fill are a request", () => {
   db.exec("DELETE FROM shulker_contents; UPDATE chest_contents SET count=200 WHERE chest_id=1");
   assert.strictEqual(s.foodShort(foods), 0);   // above the refill minimum
   db.exec("DROP TABLE chests"); assert.strictEqual(s.foodShort(foods), 0);
+});
+
+// Feeding the young. A quiet pen: nothing to kill (no sword), nothing to breed unless a test says so.
+const young = (o = {}, pen = {}) => ({ ...cow({ breed: false, feedYoung: true, ...o }), ...pen });
+const waiting = async (w, r) => { r.start(); assert.ok(await until(() => r.state.status === "waiting"), w.notes.join("\n")); r.stop(); };
+const wheat = count => Array.from({ length: Math.ceil(count / 64) }, (_, i) => ({ name: "wheat", count: Math.min(64, count - i * 64) }));
+
+test("feeding the young: off by default; on, each gets its feedings and no named or grown one does", async () => {
+  const setup = () => { const w = world({ inv: wheat(100) }); w.stock.wheat = 2000; herd(w, 2); return { w, calves: [w.mob("cow", 6.5, 6.5, { baby: true }), w.mob("cow", 3.5, 6.5, { baby: true })], pet: w.mob("cow", 7.5, 7.5, { baby: true, custom_name: "Rex" }) }; };
+  let { w } = setup(); await waiting(w, w.run(young({ feedYoung: false }))); assert.strictEqual(w.meals.length, 0);
+  let calves; ({ w, calves } = setup()); const r = w.run(young({}, { youngFeeds: 6 })); await waiting(w, r);
+  assert.deepStrictEqual(calves.map(c => w.meals.filter(m => m.id === c.id).length), [6, 6]);
+  assert.strictEqual(w.meals.length, 12); assert.strictEqual(w.bites.length, 0); assert.strictEqual(r.state.fedYoung, 12);
+});
+test("feeding the young: every animal it can breed, with its own feed", async () => {
+  for (const [n, a] of Object.entries(A.ANIMALS).filter(([, x]) => x.feed.length)) for (const feed of a.feed) {
+    const w = world({ inv: [{ name: feed, count: 40 }] }); w.stock[feed] = 2000; w.mob(n, 3.5, 3.5, { baby: true });
+    await waiting(w, w.run({ animals: { [n]: { on: true, feedYoung: true } }, youngFeeds: 3 }));
+    assert.deepStrictEqual(w.meals.map(m => m.held), [feed, feed, feed], `${n}, ${feed}`);
+  }
+});
+test("feeding the young: breeding has its feed first, and one for each grown animal stays with the bot", async () => {
+  const w = world({ inv: wheat(20) }); w.stock.wheat = 2000; herd(w, 12); w.mob("cow", 7.5, 7.5, { baby: true });
+  const order = []; const bite = w.bites.push.bind(w.bites); w.bites.push = x => { order.push("breed"); return bite(x); }; w.onMeal = () => order.push("young");
+  const r = w.run(young({ breed: true, keep: 12, max: 15 }, { youngFeeds: 40 })); await waiting(w, r);
+  assert.strictEqual(w.bites.length, 4); assert.ok(order.lastIndexOf("breed") < order.indexOf("young"), order.join());
+  assert.strictEqual(w.bot.inventory.items().find(i => i.name === "wheat").count, 12);
+});
+test("feeding the young: never under what stays in storage, nor when the stock can't be read, nor food while food is short", async () => {
+  const go = async (feed, animal, change, extra) => { const w = world({ inv: [{ name: feed, count: 40 }] }); w.stock[feed] = 500; change?.(w); w.mob(animal, 3.5, 3.5, { baby: true }); const r = w.run({ animals: { [animal]: { on: true, feedYoung: true } } }, extra); await waiting(w, r); return [w.meals.length, r.state.notes.join()]; };
+  assert.strictEqual((await go("wheat", "cow"))[0], 10);
+  const low = await go("wheat", "cow", w => { w.stock.wheat = 499; }); assert.strictEqual(low[0], 0);
+  assert.strictEqual((await go("wheat", "cow", w => { delete w.shared.storage; }))[0], 0);
+  assert.strictEqual((await go("carrot", "pig", null, { foodNeed: () => 5 }))[0], 0); assert.strictEqual((await go("wheat", "cow", null, { foodNeed: () => 5 }))[0], 10);
+});
+test("feeding the young: only when grown ones are of use, and one that doesn't eat is left alone", async () => {
+  let w = world({ inv: wheat(60) }); w.stock.wheat = 2000; w.stock.leather = 500; herd(w, 2); w.mob("cow", 6.5, 6.5, { baby: true });
+  await waiting(w, w.run(young({ targets: { leather: 500 } }))); assert.strictEqual(w.meals.length, 0);
+  w = world({ inv: wheat(60) }); w.stock.wheat = 2000; const c = w.mob("cow", 6.5, 6.5, { baby: true }), d = w.mob("cow", 3.5, 6.5, { baby: true }); c.sated = true;
+  await waiting(w, w.run(young())); assert.deepStrictEqual([w.meals.filter(m => m.id === c.id).length, w.meals.filter(m => m.id === d.id).length], [0, 10]);
+});
+test("feeding the young: one that grows up meanwhile gets nothing more, and counts as fed for breeding", async () => {
+  const w = world({ inv: wheat(60) }); w.stock.wheat = 2000; const c = w.mob("cow", 6.5, 6.5, { baby: true }), desk = { claims: new Map(), fed: new Map(), love: [] };
+  w.onMeal = e => { if (w.meals.length === 3) e.metadata[META("cow").indexOf("baby")] = false; };
+  await waiting(w, w.run(young(), { desk })); assert.strictEqual(w.meals.length, 3); assert.strictEqual(w.bites.length, 0);
+  assert.ok(desk.fed.get(c.id) > Date.now()); assert.strictEqual(desk.love.length, 1);
+});
+test("feeding the young: fetches what storage can spare on top of the breeding feed", () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5) }); herd(w, 2); for (let i = 0; i < 6; i++) w.mob("cow", 2.5 + i, 7.5, { baby: true });
+  const r = w.run(young({ breed: true, max: 10 })), take = () => r._.shopping(r.pen).map(x => [x.item, x.need]); r.state.counts = { cow: { adults: 2, babies: 6, unknown: 0 } };
+  const ready = () => { const t = Date.now(); while (Date.now() - t < 40); r._.look(r.pen); }; r._.look(r.pen); ready();
+  w.stock.wheat = 2000; assert.deepStrictEqual(take(), [["wheat", 64 + 64]]);
+  w.stock.wheat = 540; assert.deepStrictEqual(take(), [["wheat", 64]]);   // only breeding
+  w.put({ name: "wheat", count: 64 }); w.stock.wheat = 2000; assert.deepStrictEqual(take(), []);   // enough on it to begin with
+  assert.strictEqual(store.validate({}).youngFloor, 500); assert.throws(() => store.validate({ youngFeeds: 0 }), /Feedings/);
 });
 
 test("shears sheep with wool, leaves lambs", async () => {

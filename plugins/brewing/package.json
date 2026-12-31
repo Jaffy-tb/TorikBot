@@ -1,6 +1,6 @@
 {
   "name": "torikbot-brewing",
-  "version": "1.3.5",
+  "version": "1.3.6",
   "private": true,
   "description": "Auto brewing: fills glass bottles with water, brews the potions you order in your brewing stands (right ingredient order, blaze powder fuel), takes ingredients from storage and asks crafting/smelting for what's missing.",
   "main": "index.js",

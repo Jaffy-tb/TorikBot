@@ -52,19 +52,25 @@ async function takeFromChest(bot, w, name, { keepFree = 3, check = () => {}, gap
       check();
       const it = w.slots[s];
       if (!isNamed(it, name) || !(pick ? pick(it) : plain(it))) continue;
-      if (before - start + planned >= max) break;
-      const left = max - (before - start + planned);
+      // rc.176: counted by the clicks, and by what lies in the bag by now (late answers come in between the clicks).
+      const have = Math.max(before - start + planned, countInWindow(w, name) - start), n = it.count;
+      if (have >= max) break;
+      const left = max - have;
       if (exact && it.count > left) {
         await sync(bot, w);
         const moved = await require("../clicks").create(bot, w, { delayMs: gapMs, check }).takeExact(s, left);
         clicked++; planned += moved;
         continue;
       }
-      await bot.clickWindow(s, 0, 1); clicked++; planned += it.count;
+      // n from before the click: the click tops up a part stack in the bag out of `it` itself, down to 0. Read
+      // afterwards, a bot with some wheat on it that wanted 4 stacks took all that fitted (19, 2026-12-30).
+      await bot.clickWindow(s, 0, 1); clicked++; planned += n;
       await speed.wait(bot, "click", gapMs);
     }
     if (!clicked) break;
     await sync(bot, w);
+    // Less than it clicked: the answer may be to an earlier click, with the others still on their way. Ask until two agree.
+    for (let i = 0, last = -1; i < 4 && countInWindow(w, name) < before + planned && countInWindow(w, name) !== last; i++) { last = countInWindow(w, name); await wait(300); await sync(bot, w); }
     if (countInWindow(w, name) <= before) break;       // the server ignored the clicks, or the chest ran out
   }
   return countInWindow(w, name) - start;

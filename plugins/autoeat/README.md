@@ -56,5 +56,10 @@ Whoever cooks for a bot on its own sets `bot.torikCooking = true` meanwhile, so 
 1.5.4: `shared.autoeat.ovens()` = the furnaces bots cook in right now, `[[x, y, z], ...]`, so another job leaves
 them alone. `restock()` takes `skip` too, and `skip` is asked again before each furnace.
 
+1.5.5: a job that takes a tool into the hand at the same moment no longer spoils the bite: it tries up to
+three times. Jobs should ask `isEating(id)` before they change what is held (Gathering 2.0.24 does).
+
+1.5.6: what a bot still has to plant for its base (`bot.torikPlants()`, a Set of item names) is neither eaten nor cooked, unless it starves.
+
 1.3.4: `src/hand.js` (food into the hand with a number-key swap) written anew. It reports kept
 and ignored clicks to the speed service.

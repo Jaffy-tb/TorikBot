@@ -48,6 +48,9 @@ fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(STAGE, "LICENSE.txt"));
 fs.copyFileSync(path.join(HERE, "README.txt"), path.join(STAGE, "README.txt"));
 fs.copyFileSync(path.join(HERE, "assets", "torikbot.ico"), path.join(STAGE, "torikbot.ico"));
 fs.rmSync(work, { recursive: true, force: true });
+// The installer moves the old files aside by name (Parts in installer.iss), so it has to know all of them.
+const known = fs.readFileSync(path.join(HERE, "installer.iss"), "utf8"), unknown = [...fs.readdirSync(STAGE).filter(f => f !== "app"), ...fs.readdirSync(app).map(f => `app\\${f}`)].filter(f => !known.includes(`'${f}'`));
+if (unknown.length) throw Error(`Parts in installer.iss doesn't name ${unknown.join(", ")}`);
 if (process.argv.includes("--stage-only")) { console.log(`Staged in ${STAGE}`); process.exit(0); }
 
 const inno = path.join(extract(fetchPinned("inno"), path.join(OUT, "inno")), "tools", "ISCC.exe");

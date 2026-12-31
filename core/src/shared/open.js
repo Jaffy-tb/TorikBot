@@ -16,6 +16,7 @@ const NOT_A_CHEST = /^(crafting_table|anvil|chipped_anvil|damaged_anvil|brewing_
 // Whether openChest opens this kind of block (plugins check before relying on a newer core).
 const canOpen = name => CONTAINER.test(String(name || ""));
 const speed = require("../bot/speed");
+const answers = require("./answers");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const key = p => `${p.x}, ${p.y}, ${p.z}`;
 const same = (a, b) => a && b && a.x === b.x && a.y === b.y && a.z === b.z;
@@ -291,6 +292,37 @@ function isStorage(pos) {
   if (Date.now() - ours.at > 10000) { let set = new Set(); try { set = new Set(require("../database/database").prepare("SELECT x,y,z FROM chests").all().map(key)); } catch {} ours = { at: Date.now(), set }; }
   return ours.set.has(key(pos));
 }
+// rc.172, clicks the server hadn't dealt with when the bot stopped waiting for them (see openChest).
+const LATE = { askMs: 15000, watchMs: 60000 };
+const owed = new WeakSet();   // bots with such a click
+// A window that opened late lacks the close() Mineflayer adds.
+function closable(bot, w) { if (w && typeof w.close !== "function") w.close = () => bot.closeWindow(w); return w; }
+const cursorFree = (bot, w) => !!w && !w.selectedItem && !bot.inventory?.selectedItem;
+// Before the next click: wait until the server has dealt with the old one, and close what it opened.
+async function settle(bot) {
+  const before = bot.currentWindow;
+  if (await answers.caughtUp(bot, LATE.askMs)) owed.delete(bot);
+  const w = bot.currentWindow;
+  if (w && w !== before && cursorFree(bot, w)) try { bot.closeWindow(w); } catch {}
+}
+// Nobody waits for that window any more: close it when it comes after all, unless something else has
+// begun to wait for a window meanwhile (it then gets this one, and has to deal with it).
+function closeWhenLate(bot) {
+  if (typeof bot.on !== "function" || typeof bot.listenerCount !== "function" || typeof bot.prependListener !== "function") return;
+  let waiting = 0;
+  const done = () => { clearTimeout(t); bot.removeListener("windowOpen", late); bot.removeListener("end", done); };
+  const late = w => {
+    const others = bot.listenerCount("windowOpen") > waiting;
+    if (!owed.has(bot) || others) return done();
+    if (bot.currentWindow === w && cursorFree(bot, w)) try { bot.closeWindow(w); } catch {}
+    // The other click may be answered too. The given-up waits this window ended no longer count.
+    queueMicrotask(() => { waiting = bot.listenerCount("windowOpen"); });
+  };
+  const t = setTimeout(done, LATE.watchMs); t.unref?.();
+  bot.prependListener("windowOpen", late); bot.on("end", done);
+  waiting = bot.listenerCount("windowOpen");
+}
+
 async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest at ${key(pos)}` } = {}) {
   if (bot.torikAlone?.() && isStorage(pos) && !globalThis.TorikBotShared?.storages?.owns?.(bot, pos)) throw new Error("this bot is on its own and doesn't use storage chests");
   let blocks = halves(bot, pos);
@@ -397,12 +429,14 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
   const me = bot.entity.position;
   say(`standing at ${Math.floor(me.x)}, ${Math.floor(me.y)}, ${Math.floor(me.z)}; opening the ${label} by its ${faceName(hit.direction)} face${hit.distance ? ` (${hit.distance.toFixed(1)} blocks)` : ""}`, "info");
 
+  if (owed.has(bot)) await settle(bot);   // a click from before that the server may still answer
+
   // Two tries. Watch the packets so the error can say what the server did.
   const c = bot._client; let opened = 0, items = 0;
   const onOpen = () => { opened++; }, onItems = () => { items++; };
   c?.on?.("open_window", onOpen); c?.on?.("window_items", onItems);
   try {
-    let last = "";
+    let last = "", unsure = false;   // unsure: an earlier click may still be answered
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (attempt > 1) {
         try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow); } catch {}
@@ -415,17 +449,29 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
       let t;
       try {
         const opening = NOT_A_CHEST.test(hit.block.name) ? bot.openBlock(hit.block, hit.direction, hit.cursor) : bot.openContainer(hit.block, hit.direction, hit.cursor);
-        return await Promise.race([opening,
+        const w = await Promise.race([opening,
           new Promise((_, rej) => { t = setTimeout(() => rej(new Error("timeout")), 8000); })]);
+        // It may be the answer to the first click; the second one's window then takes its place.
+        if (unsure && await answers.caughtUp(bot, LATE.askMs) && bot.currentWindow) return closable(bot, bot.currentWindow);
+        return w;
       } catch (e) {
+        // rc.172: a server that stands still answers the click later. A second click then opens a second
+        // window, which takes the place of the first or stays open after it. So ask first whether the
+        // server has dealt with the click: by then the chest is open, or that click did nothing.
+        if (e.message === "timeout") {
+          const dealt = await answers.caughtUp(bot, LATE.askMs);
+          if (opened && items && bot.currentWindow) { owed.delete(bot); return closable(bot, bot.currentWindow); }
+          if (!dealt && !opened) { unsure = true; owed.add(bot); }
+        }
         last = e.message === "timeout"
           ? (opened ? "the server opened it but never sent what's inside" : "the server didn't open it (no reply to the click)")
           : e.message;
         say(`the ${label} didn't open (try ${attempt} of 2): ${last}; clicked the ${faceName(hit.direction)} face from ${hit.distance ? hit.distance.toFixed(1) : "?"} blocks`, "alert");
       } finally { clearTimeout(t); }
     }
+    if (owed.has(bot)) closeWhenLate(bot);
     throw new Error(`the ${label} didn't open: ${last}`);
   } finally { c?.removeListener?.("open_window", onOpen); c?.removeListener?.("window_items", onItems); }
 }
 function faceName(d) { return d.y > 0 ? "top" : d.y < 0 ? "bottom" : d.x > 0 ? "east" : d.x < 0 ? "west" : d.z > 0 ? "south" : "north"; }
-module.exports = { reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead, avoided, usualSpot, _forget: () => { usualSpots.clear(); homeWays.clear(); } };
+module.exports = { LATE, reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead, avoided, usualSpot, _forget: () => { usualSpots.clear(); homeWays.clear(); } };

@@ -25,6 +25,8 @@ const DEFAULTS = Object.freeze({
   costCap: 39,              // the most levels a test server asks for one step (estimates and XP farming use it;
                             // a higher real price raises it; 0 = no cap)
   keepFree: 2,              // inventory slots kept free
+  leaveOut: true,           // a book or extra no bot can get for leaveOutMinutes: make the kit without it, unless it is a must (1.1.40)
+  leaveOutMinutes: 60,
   helpers: []               // extra bots (ids) that enchant pieces for the orders and put them in storage
 });
 const SHULKER_COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
@@ -47,13 +49,16 @@ function validate(input = {}, base = DEFAULTS) {
   if (has("packSpot")) c.packSpot = pos(input.packSpot, "Packing spot");
   if (has("anvil")) c.anvil = pos(input.anvil, "Anvil");
   if (has("botId")) { const n = input.botId === null || input.botId === "" ? null : Number(input.botId); if (n !== null && !(Number.isInteger(n) && n > 0)) throw bad("Pick a bot"); c.botId = n; }
-  for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks"]) if (has(k)) c[k] = !!input[k];
+  for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks", "leaveOut"]) if (has(k)) c[k] = !!input[k];
   if (has("helpers")) { if (!Array.isArray(input.helpers)) throw bad("helpers must be a list of bots"); c.helpers = [...new Set(input.helpers.map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 8); }
-  num("checkMinutes", 1, 240, "Look again every"); num("limit", 0, 10000, "Most levels for one anvil step"); num("costCap", 0, 10000, "The server's highest anvil price"); num("keepFree", 1, 20, "Free slots");
+  num("checkMinutes", 1, 240, "Look again every"); num("limit", 0, 10000, "Most levels for one anvil step"); num("costCap", 0, 10000, "The server's highest anvil price"); num("keepFree", 1, 20, "Free slots"); num("leaveOutMinutes", 5, 10080, "How long to wait before a kit goes without something");
   return c;
 }
 const cleanName = n => String(n ?? "").replace(/§[0-9a-fk-or]/gi, "").replace(/\s+(?:[IVX]{1,4}|\d{1,2})$/, "").trim();
 const text = (v, max, what) => { const s = String(v ?? "").trim(); if (!s || s.length > max) throw bad(`${what} must be 1 to ${max} characters`); return s; };
+
+// must: true | false as ticked on the page; not said = the usual ones (missing.js).
+const must = x => typeof x.must === "boolean" ? { must: x.must } : {};
 
 const VIEWS = new WeakMap();   // database -> the read-only order list (see ordersView)
 function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => true } = {}) {
@@ -82,7 +87,7 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
       if (!Number.isFinite(lv) || lv < 1 || lv > 30) throw bad(`${n}: the level must be from 1 to 30`);
       const k = n.toLowerCase().replace(/[^a-z0-9]+/g, "");
       if (seen.has(k)) throw bad(`${n} is in the list twice`);
-      seen.add(k); enchants.push({ name: n, level: lv });
+      seen.add(k); enchants.push({ name: n, level: lv, ...must(e) });
     }
     return { name, item, enchants };
   }
@@ -124,7 +129,7 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
       const item = itemName(x.item), n = Math.floor(Number(x.count ?? 1));
       if (/shulker_box$/.test(item)) throw bad("A shulker box can't go inside a shulker box");
       if (!Number.isFinite(n) || n < 1 || n > 27 * 64) throw bad(`${x.item}: how many must be 1 to 1728`);
-      const same = ex.find(y => y.item === item); if (same) same.count += n; else ex.push({ item, count: n });
+      const same = ex.find(y => y.item === item); if (same) { same.count += n; if (x.must) same.must = true; } else ex.push({ item, count: n, ...must(x) });
     }
     if (!g.length && !ex.length) throw bad("Put something in the kit");
     const k = { name, shulker, gear: g, extras: ex };
@@ -167,8 +172,15 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
     return view.list;
   }
   const saveOrders = list => { view.readThisTurn = false; put("kits_orders", list); };
+  // A name of its own for every preset and kit: ids are only counted up, so two copies of TorikBot have the same ones (1.1.41).
+  function stamp(key) {
+    const list = get(key) || []; if (list.every(x => x.uid)) return;
+    for (const x of list) x.uid = x.uid || require("node:crypto").randomUUID();
+    put(key, list);
+  }
   function addOrder({ type, ref, count = 1 }) {
     if (!["kit", "gear"].includes(type)) throw bad("Order a kit or a gear preset");
+    stamp("kits_gear"); stamp("kits_kits");
     const src = type === "kit" ? kits() : gear();
     const r = src.find(x => x.id === Number(ref)); if (!r) throw bad(`No such ${type === "kit" ? "kit" : "gear preset"}`);
     const n = Math.floor(Number(count));
@@ -193,6 +205,7 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
   function updateOrder(id, patch) { const list = orders(), o = list.find(x => x.id === id); if (!o) return null; Object.assign(o, patch); saveOrders(list); return o; }
   function removeOrder(id) { const list = orders(), next = list.filter(o => o.id !== id); if (next.length === list.length) return false; saveOrders(next); return true; }
   const due = (o, t) => ["queued", "running"].includes(o.status) || (o.status === "waiting" && !(o.retryAt > t));
+  const dueOrders = (t = Date.now()) => orders().filter(o => due(o, t));
   const nextOrder = (t = Date.now()) => orders().find(o => due(o, t)) || null;
 
   // Requests it made to other plugins: { "craft:<item>": { id, at }, "book:<name>|<level>": { id, at } }.
@@ -200,6 +213,8 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
   // Books a kits bot makes itself (anvil makeOn records): { "botId:enchant:level": { name, level, count, made, status, message } }.
   const bookJobs = () => get("kits_books") || {};
   const setBookJob = (k, rec) => { const all = bookJobs(); if (rec) all[k] = rec; else delete all[k]; put("kits_books", all); };
+  // The books open orders still lack: { at, books: [{ name, level, n, ones, waited }] } (runner.js openNeeds; the librarian reads it).
+  const setNeeds = v => put("kits_needs", v);
   function setAsk(k, v) { const all = asks(); if (v) all[k] = v; else delete all[k]; put("kits_asks", all); }
   // Chests found by name.
   const found = () => get("kits_found") || {};
@@ -216,9 +231,19 @@ function create(db, { itemName = n => n, stackSize = () => 64, isGear = () => tr
   function setBookChest(k, v) { const all = bookChests(); all[k] = v; put("kits_book_chests", all); }
   const chestSpotsOwn = () => ({ ...(get("librarian_found") || {}), ...(get("anvil_found") || {}), ...found() });
   const librarian = () => get("librarian_config") || null;
+  // What the librarian job saw each librarian sell, and what its last run said about an enchantment (by key).
+  const librarianOffers = () => Object.values(get("librarian_offers") || {});
+  function librarianSaid(k) {
+    const runs = Object.values(get("librarian_last") || {}).filter(r => Array.isArray(r?.targets)).sort((a, b) => (b.finished || 0) - (a.finished || 0));
+    for (const r of runs) { const t = r.targets.find(t => String(t.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "") === k); if (t) return t.why || ""; }
+    return "";
+  }
+  // Books and extras no bot can get right now (missing.js).
+  const missing = () => get("kits_missing") || {};
+  const setMissing = m => put("kits_missing", m);
   const lastRun = () => get("kits_last");
   const setLast = v => put("kits_last", v);
   return { config, setConfig, running, setRunning, gear, saveGear, removeGear, kits, saveKit, removeKit, slotsOf,
-    orders, ordersView, addOrder, updateOrder, removeOrder, nextOrder, bookJobs, setBookJob, recoverInterrupted, INTERRUPTED, asks, setAsk, found, remember, forget, registry, chestSpotsOwn, librarian, lastRun, setLast, bookChests, setBookChest, db };
+    orders, ordersView, addOrder, updateOrder, removeOrder, nextOrder, dueOrders, bookJobs, setBookJob, setNeeds, recoverInterrupted, INTERRUPTED, asks, setAsk, found, remember, forget, registry, chestSpotsOwn, librarian, librarianOffers, librarianSaid, missing, setMissing, lastRun, setLast, bookChests, setBookChest, db };
 }
 module.exports = { create, validate, cleanName, DEFAULTS, SHULKERS, SHULKER_COLORS };

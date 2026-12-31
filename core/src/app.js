@@ -308,12 +308,12 @@ function coreUpdateRefusal() {
   if (!settings.supervised) return "This install doesn't restart itself, and a core update needs that to install and to roll back. Under Docker, set TORIKBOT_SUPERVISED: \"true\" in docker-compose.yml (it is there by default).";
   return null;
 }
-app.post("/api/system/core/upload", express.raw({ type: () => true, limit: "60mb" }), (req,res) => {
+app.post("/api/system/core/upload", express.raw({ type: () => true, limit: "60mb" }), async (req,res) => {
   const refusal = coreUpdateRefusal();
   if (refusal) return res.status(403).json({ error: refusal });
   if (!req.body?.length) return res.status(400).json({ error: "Choose a .zip file" });
   try {
-    const r = coreUpdate.stageZip(req.body);
+    const r = await coreUpdate.stageZip(req.body);
     log("warn", `Core ${r.version || "?"} (build ${r.build}) uploaded from the dashboard; installs on restart`, { files: r.files, missingPackages: r.missingPackages, dependenciesChanged: r.dependenciesChanged });
     res.json({ result: r, ...pluginsInfo() });
   } catch (e) {

@@ -71,3 +71,5 @@ When it runs out with villagers left, it refills and goes back to the villager i
 1.4.12: sticks (or logs to craft them from) packed in compacted shulker boxes: the trader asks the storage bot to unpack them (storage api.unpack) and waits up to 10 minutes, instead of stopping the run "out of stick" with 36288 packed.
 
 1.4.22: other plugins can see what is sold to villagers (`TorikBotShared.trading.items()`), and orders to the crafting bot say that they are for trading, so nothing is bought for it. What was bought or made for something else (a build, books) stays in storage for a day.
+
+1.4.23: a trader whose bag is too full puts what it neither trades nor needs into the dumpchest itself (`src/leftovers.js`). It keeps its gear, one bow, food, what its jobs want kept, and everything with a name, lore, enchantment or data of its own. When there is still no room, the message says that the bag is full and with what, instead of "No stick in the storage network".

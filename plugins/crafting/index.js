@@ -104,7 +104,7 @@ module.exports = {
         config: cfg,
         storageApi: !!api,
         storageBotId: storageId,
-        bots: ctx.bots.list().map(b => ({ id: b.id, name: b.name, online: !!live.get(b.id)?.entity, storage: b.id === storageId })),
+        bots: ctx.bots.list().map(b => ({ id: b.id, name: b.name, online: !!live.get(b.id)?.entity || b.state?.status === "online", storage: b.id === storageId })),
         supplyChests,
         running: worker.status(),
         condenser: cfg.condenser ? { ...store.condenserState(), role: store.chestRoleAt(cfg.condenser) } : null,
@@ -112,7 +112,7 @@ module.exports = {
         buying: worker.buying.view(),
         rules: (() => { const notes = worker.ruleNotes(); return store.rules().map(r => {
           const ing = r.type === "all" ? Object.keys(require("./src/rules").reserveFor(reg, { ...r, keep: 1 })) : [];
-          return { ...r, label: labelOf(r.output), ingredients: ing.map(labelOf).slice(0, 3).join(" / "), note: notes[r.id] || (r.enabled ? "Checked when nothing else is queued" : "Off") };
+          return { ...r, label: labelOf(r.output), ingredients: ing.map(labelOf).slice(0, 3).join(" / "), note: notes[r.id] || (r.enabled ? "Checked when nothing urgent is queued" : "Off") };
         }); })()
       };
     }

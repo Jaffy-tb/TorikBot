@@ -22,9 +22,19 @@
   const enchText = es => es.length ? es.map(e => e.level === 1 && (maxOf[String(e.name).toLowerCase()] || 1) <= 1 ? e.name : `${e.name} ${roman(e.level)}`).join(", ") : "no enchantments";
   const estText = e => e.tooExpensive ? "an anvil step would go over the level limit (Settings: set most levels for one step to 0 if your server has no limit)" : e.steps ? `${e.steps} anvil steps, about ${e.levels} levels (${e.points} XP points), at most ${e.maxStep} at once${e.overLimit ? " — over your level limit: set \"most levels for one step\" to 0 if the server allows it" : ""}` : "no anvil work";
 
-  function enchRow(e = {}) { return `<div class="kt-ench" style="${row}"><label>Enchantment<input name="ename" list="kt-enchants" value="${TorikUI.esc(e.name || "")}" maxlength="40" placeholder="Protection"></label><label>Level<input name="elevel" type="number" min="1" max="30" value="${e.level || 1}" style="width:5em"></label><button class="action danger" type="button" data-rm>×</button></div>`; }
+  function enchRow(e = {}) { return `<div class="kt-ench" style="${row}"><label>Enchantment<input name="ename" list="kt-enchants" value="${TorikUI.esc(e.name || "")}" maxlength="40" placeholder="Protection"></label><label>Level<input name="elevel" type="number" min="1" max="30" value="${e.level || 1}" style="width:5em"></label><label class="inline" title="Ticked: a kit waits until this book is there. Not ticked: when no bot can get the book for a while, the kit is made without it."><input name="emust" type="checkbox" ${e.must ? "checked" : ""}> Must have</label><button class="action danger" type="button" data-rm>×</button></div>`; }
   function gearRow(d, x = {}) { return `<div class="kt-kg" style="${row}"><label>Gear preset<select name="gid">${d.gear.map(g => `<option value="${g.id}" ${g.id === x.gearId ? "selected" : ""}>${TorikUI.esc(g.name)}</option>`).join("")}</select></label><label>How many<input name="gcount" type="number" min="1" max="27" value="${x.count || 1}" style="width:5em"></label><button class="action danger" type="button" data-rm>×</button></div>`; }
-  function extraRow(x = {}) { return `<div class="kt-kx" style="${row}"><label>Item<input name="xitem" list="kt-items" value="${TorikUI.esc(x.label || x.item || "")}" placeholder="Golden Apple"></label><label>How many<input name="xcount" type="number" min="1" max="1728" value="${x.count || 1}" style="width:6em"></label><button class="action danger" type="button" data-rm>×</button></div>`; }
+  function extraRow(x = {}) { return `<div class="kt-kx" style="${row}"><label>Item<input name="xitem" list="kt-items" value="${TorikUI.esc(x.label || x.item || "")}" placeholder="Golden Apple"></label><label>How many<input name="xcount" type="number" min="1" max="1728" value="${x.count || 1}" style="width:6em"></label><label class="inline" title="Ticked: a kit waits until there is enough of it. Not ticked: when no bot can get it for a while, the kit is made with what there is."><input name="xmust" type="checkbox" ${x.must ? "checked" : ""}> Must have</label><button class="action danger" type="button" data-rm>×</button></div>`; }
+
+  // What no bot can get right now, why, and what that means for the kits.
+  const day = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  function missingRow(m, d) {
+    const { esc } = TorikUI, must = m.mustFor, opt = m.optionalFor, says = [];
+    if (must.length) says.push(`Kits wait for it: it's a must for ${must.join(", ")}.`);
+    if (opt.length || !must.length) says.push(d.config.leaveOut === false ? "Kits wait for it." : m.over ? `${must.length ? `${opt.join(", ")}: made` : "Kits are made"} without it until it's there again.` : `${must.length ? `${opt.join(", ")}: made` : "Kits are made"} without it from ${day(m.leaveAt)}, if it isn't there by then.`);
+    if (m.left) says.push(`${m.left} made without it so far.`);
+    return `<div class="bot-card kt-miss"><div class="bot-main"><div class="bot-title"><b>${esc(m.what)}</b> <span class="muted">· missing since ${esc(day(m.since))}</span></div><p class="muted">${esc(m.why.charAt(0).toUpperCase() + m.why.slice(1))}. ${esc(says.join(" "))}</p></div>${opt.length && !m.over && d.config.leaveOut !== false ? `<div class="bot-actions"><button class="action" data-leave="${esc(m.key)}">Don't wait for it</button></div>` : ""}</div>`;
+  }
 
   let timer = null;
   TorikUI.registerPage({
@@ -37,6 +47,7 @@
         <p class="plugin-error kt-warn" hidden></p>
         <div class="bot-card"><div class="bot-main"><div class="bot-title"><b class="kt-name"></b> <span class="muted kt-conn"></span></div><p class="muted kt-live"></p></div><div class="bot-actions kt-actions"></div></div>
         <div class="kt-helpers"></div>
+        <div class="kt-missing" hidden></div>
         <h3>Order</h3>
         <form class="bot-form kt-order" style="grid-template-columns:2fr 1fr auto">
           <label>Kit or gear preset<select name="what"></select></label>
@@ -87,6 +98,8 @@
           <label title="Leave at 0 when the server never says Too Expensive!">Most levels for one anvil step (0 = no limit)<input name="limit" type="number" min="0" max="10000"></label>
           <label title="Your server caps anvil prices instead of saying Too Expensive!. Estimates and XP farming use this; a higher real price raises it.">The server's highest anvil price (0 = no cap)<input name="costCap" type="number" min="0" max="10000"></label>
           <label>Free inventory slots to keep<input name="keepFree" type="number" min="1" max="20"></label>
+          <label><input type="checkbox" name="leaveOut"> Make a kit without what can't be had for a while (everything that isn't ticked "Must have")</label>
+          <label>How long to wait for it first (minutes)<input name="leaveOutMinutes" type="number" min="5" max="10080"></label>
           ${h3("Helper bots")}
           ${note("Extra bots share the work: each takes a piece whose gear and books are ready, enchants it at the same anvil and puts it in storage; the Auto anvil's bot packs the kits. Only one bot farms at an XP farm stand spot at a time (they'd fight over the mobs), so give a helper its own stand spot on the XP farm page to farm at the same time.")}
           <div class="kt-helper-picks" style="grid-column:1/-1;display:flex;gap:14px;flex-wrap:wrap"></div>
@@ -99,7 +112,7 @@
       f.addEventListener("input", () => { f.dataset.dirty = "1"; showChest(); });
       const showChest = () => { for (const el of f.querySelectorAll(".kt-chest")) el.style.display = f.output.value === "chest" ? "" : "none"; };
       const readCfg = () => ({ botId: f.botId.value ? Number(f.botId.value) : null, anvil: f.anvil.value.trim() || null, packSpot: f.packSpot.value.trim() || null, output: f.output.value, outputChest: f.outputChest.value.trim() || null,
-        bookFirst: f.bookFirst.value, craftGear: f.craftGear.checked, craftShulkers: f.craftShulkers.checked, namedShulkers: f.namedShulkers.checked, askAnvil: f.askAnvil.checked, mergeBooks: f.mergeBooks.checked, helpers: [...f.querySelectorAll("[name=helper]:checked")].map(x => Number(x.value)), checkMinutes: Number(f.checkMinutes.value), limit: Number(f.limit.value), costCap: Number(f.costCap.value), keepFree: Number(f.keepFree.value) });
+        bookFirst: f.bookFirst.value, craftGear: f.craftGear.checked, craftShulkers: f.craftShulkers.checked, namedShulkers: f.namedShulkers.checked, askAnvil: f.askAnvil.checked, mergeBooks: f.mergeBooks.checked, leaveOut: f.leaveOut.checked, leaveOutMinutes: Number(f.leaveOutMinutes.value), helpers: [...f.querySelectorAll("[name=helper]:checked")].map(x => Number(x.value)), checkMinutes: Number(f.checkMinutes.value), limit: Number(f.limit.value), costCap: Number(f.costCap.value), keepFree: Number(f.keepFree.value) });
       f.onsubmit = async e => { e.preventDefault(); try { await call("/config", "PUT", readCfg()); f.dataset.dirty = "0"; document.activeElement?.blur?.(); draw(); TorikUI.toast("Kits settings saved"); } catch (err) { TorikUI.toast(err.message); } };
       of.onsubmit = async e => {
         e.preventDefault();
@@ -108,20 +121,29 @@
       };
       gf.onsubmit = async e => {
         e.preventDefault();
-        const enchants = [...gf.querySelectorAll(".kt-ench")].map(r => ({ name: r.querySelector("[name=ename]").value, level: Number(r.querySelector("[name=elevel]").value) })).filter(x => x.name.trim());
+        const enchants = [...gf.querySelectorAll(".kt-ench")].map(r => ({ name: r.querySelector("[name=ename]").value, level: Number(r.querySelector("[name=elevel]").value), must: r.querySelector("[name=emust]").checked })).filter(x => x.name.trim());
         try { const r = await call("/gear", "POST", { id: gf.id.value ? Number(gf.id.value) : undefined, name: gf.name.value, item: gf.item.value, enchants }); TorikUI.toast(r.message); clearGear(); } catch (err) { TorikUI.toast(err.message); }
       };
       kf.onsubmit = async e => {
         e.preventDefault();
         const gear = [...kf.querySelectorAll(".kt-kg")].map(r => ({ gearId: Number(r.querySelector("[name=gid]").value), count: Number(r.querySelector("[name=gcount]").value) }));
-        const extras = [...kf.querySelectorAll(".kt-kx")].map(r => ({ item: r.querySelector("[name=xitem]").value, count: Number(r.querySelector("[name=xcount]").value) })).filter(x => x.item.trim());
+        const extras = [...kf.querySelectorAll(".kt-kx")].map(r => ({ item: r.querySelector("[name=xitem]").value, count: Number(r.querySelector("[name=xcount]").value), must: r.querySelector("[name=xmust]").checked })).filter(x => x.item.trim());
         try { const r = await call("/kits", "POST", { id: kf.id.value ? Number(kf.id.value) : undefined, name: kf.name.value, shulker: kf.shulker.value, gear, extras }); TorikUI.toast(r.message); clearKit(); } catch (err) { TorikUI.toast(err.message); }
       };
       function clearGear() { gf.id.value = ""; gf.name.value = ""; gf.item.value = ""; $(".kt-enchs").innerHTML = enchRow(); }
       function clearKit() { kf.id.value = ""; kf.name.value = ""; kf.shulker.value = "any"; $(".kt-kgs").innerHTML = ""; $(".kt-kxs").innerHTML = ""; }
       clearGear();
+      // A new name gets the usual tick for it, until the tick is set by hand.
+      section.addEventListener("change", e => {
+        const t = e.target, row = t.closest?.(".kt-ench,.kt-kx"); if (!row || !data) return;
+        if (/^[ex]must$/.test(t.name)) { row.dataset.set = "1"; return; }
+        if (row.dataset.set || !/^(ename|xitem)$/.test(t.name)) return;
+        const plain = t.value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+        if (t.name === "ename") row.querySelector("[name=emust]").checked = (data.mustNames || []).includes(plain);
+        else row.querySelector("[name=xmust]").checked = (data.mustItems || []).some(i => i.replace(/_/g, "") === plain);
+      });
       section.addEventListener("click", async e => {
-        const t = e.target.closest("[data-act],[data-del],[data-retry],[data-rm],[data-add-ench],[data-add-kg],[data-add-kx],[data-new-gear],[data-new-kit],[data-edit-gear],[data-del-gear],[data-edit-kit],[data-del-kit],[data-order]"); if (!t) return;
+        const t = e.target.closest("[data-act],[data-del],[data-retry],[data-rm],[data-add-ench],[data-add-kg],[data-add-kx],[data-new-gear],[data-new-kit],[data-edit-gear],[data-del-gear],[data-edit-kit],[data-del-kit],[data-order],[data-leave]"); if (!t) return;
         e.preventDefault();
         const d = t.dataset;
         try {
@@ -136,6 +158,7 @@
           if (d.delGear) { await call(`/gear/${d.delGear}`, "DELETE"); return TorikUI.toast("Preset removed"); }
           if (d.delKit) { await call(`/kits/${d.delKit}`, "DELETE"); return TorikUI.toast("Kit removed"); }
           if (d.order) { const [type, ref] = d.order.split(":"); const r = await call("/orders", "POST", { type, ref: Number(ref), count: 1 }); return TorikUI.toast(r.message); }
+          if (d.leave) { const r = await call(`/missing/${encodeURIComponent(d.leave)}/leave-out`); return TorikUI.toast(r.message); }
           if (d.del) { await call(`/orders/${d.del}`, "DELETE"); return TorikUI.toast("Order removed"); }
           if (d.retry) { await call(`/orders/${d.retry}/retry`); return TorikUI.toast("Queued again"); }
           const act = d.act;
@@ -163,6 +186,7 @@
         $(".kt-conn").textContent = d.bot ? `· ${d.bot.status} · level ${d.bot.xp}${d.job?.order ? ` · ${d.job.status === "farming XP" ? "farming XP at the XP farm" : d.job.status === "enchanting" ? "at the anvil" : d.job.status === "making books" ? "making books" : "on a kits order"}` : ""}` : "· not in game";
         $(".kt-live").textContent = statusLine(d);
         $(".kt-helpers").innerHTML = (d.helpers || []).map(h => `<div class="bot-card"><div class="bot-main"><div class="bot-title"><b>${esc(h.name)}</b> <span class="muted">· helper · ${h.online ? `level ${h.xp ?? "?"}` : "not in game"}</span></div><p class="muted">${esc(h.job ? statusLine({ running: d.running, job: h.job }) : d.running ? (h.online ? "starting…" : "waiting for it to log in") : "Off")}${h.xpReady ? ` · XP farm: ${esc(h.xpReady)}` : ""}</p></div></div>`).join("");
+        const miss = $(".kt-missing"); miss.hidden = !d.missing?.length; miss.innerHTML = d.missing?.length ? `<h3>Missing right now</h3>${d.missing.map(m => missingRow(m, d)).join("")}` : "";
         $(".kt-actions").innerHTML = d.running ? `<button class="action danger" data-act="stop">Stop</button>` : `<button class="button" data-act="start">Start</button>`;
         maxOf = Object.fromEntries(d.enchantments.map(e => [String(e.name).toLowerCase(), e.max || 1]));
         $("#kt-enchants").innerHTML = d.enchantments.map(e => `<option value="${esc(e.name)}">${e.custom ? "server enchant" : ""}${e.max > 1 ? ` (max ${roman(e.max)})` : ""}</option>`).join("");
@@ -173,10 +197,10 @@
         if (keep && [...of.what.options].some(o => o.value === keep)) of.what.value = keep;
         if (!kf.shulker.options.length) kf.shulker.innerHTML = `<option value="any">Any colour</option>` + d.shulkers.map(s => `<option value="${s}">${s.replace(/_/g, " ")}</option>`).join("");
         const rows = d.orders.map(o => `<tr><td><b>${esc(o.name)}</b> ${o.type === "kit" ? "kit" : ""} × ${o.count}</td>
-          <td>${esc(o.status)}${o.made ? ` · ${o.made}/${o.count}` : ""}<br><span class="muted">${esc(o.message || "")}</span></td>
+          <td>${esc(o.status)}${o.made ? ` · ${o.made}/${o.count}` : ""}<br><span class="muted">${esc(o.message || "")}${o.leftOut?.length && o.status !== "done" ? ` · so far without ${esc(o.leftOut.join(", "))}` : ""}</span></td>
           <td style="white-space:nowrap">${["failed", "waiting"].includes(o.status) ? `<button class="action" data-retry="${o.id}">${o.status === "waiting" ? "Look now" : "Try again"}</button>` : ""}<button class="action danger" data-del="${o.id}">Remove</button></td></tr>`).join("");
         $(".kt-orders").innerHTML = rows ? `<table class="table"><tbody>${rows}</tbody></table>` : '<p class="muted">No orders yet.</p>';
-        $(".kt-gear-list").innerHTML = d.gear.length ? `<table class="table"><tbody>${d.gear.map(g => `<tr><td><b>${esc(g.name)}</b><br><span class="muted">${esc(g.label)}</span></td><td>${esc(enchText(g.enchants))}<br><span class="muted">${esc(estText(g.estimate))}</span></td>
+        $(".kt-gear-list").innerHTML = d.gear.length ? `<table class="table"><tbody>${d.gear.map(g => `<tr><td><b>${esc(g.name)}</b><br><span class="muted">${esc(g.label)}</span></td><td>${esc(enchText(g.enchants))}${g.enchants.some(e => !e.must) && d.config.leaveOut !== false ? `<br><span class="muted">Can be left out: ${esc(enchText(g.enchants.filter(e => !e.must)))}</span>` : ""}<br><span class="muted">${esc(estText(g.estimate))}</span></td>
           <td style="white-space:nowrap"><button class="button" data-order="gear:${g.id}">Order one</button><button class="action" data-edit-gear="${g.id}">Edit</button><button class="action danger" data-del-gear="${g.id}">Remove</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No gear presets yet.</p>';
         const gName = id => d.gear.find(g => g.id === id)?.name || "?";
         $(".kt-kit-list").innerHTML = d.kits.length ? `<table class="table"><tbody>${d.kits.map(k => `<tr><td><b>${esc(k.name)}</b><br><span class="muted">${k.slots}/27 slots · ${esc(k.shulker === "any" ? "any shulker box" : k.shulker.replace(/_/g, " "))}</span></td>
@@ -188,8 +212,8 @@
           f.botId.innerHTML = `<option value="">Pick a bot</option>` + (d.bots || []).map(b => `<option value="${b.id}" ${b.id === c.botId ? "selected" : ""}>${esc(b.name)}</option>`).join("");
           f.anvil.value = xyz(c.anvil);
           f.packSpot.value = xyz(c.packSpot); f.output.value = c.output; f.bookFirst.value = c.bookFirst || "chest"; f.outputChest.value = xyz(c.outputChest);
-          for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks"]) f[k].checked = !!c[k];
-          for (const k of ["checkMinutes", "limit", "costCap", "keepFree"]) f[k].value = c[k];
+          for (const k of ["craftGear", "craftShulkers", "namedShulkers", "askAnvil", "mergeBooks", "leaveOut"]) f[k].checked = !!c[k];
+          for (const k of ["checkMinutes", "limit", "costCap", "keepFree", "leaveOutMinutes"]) f[k].value = c[k];
           $(".kt-helper-picks").innerHTML = (d.bots || []).filter(b => b.id !== c.botId).map(b => `<label><input type="checkbox" name="helper" value="${b.id}" ${(c.helpers || []).includes(b.id) ? "checked" : ""}> ${esc(b.name)}</label>`).join("") || '<span class="muted">No other bots yet.</span>';
           showChest();
         }

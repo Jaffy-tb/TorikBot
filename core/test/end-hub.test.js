@@ -45,3 +45,11 @@ test("removeListener/off, prepend, throwing listener and other events still work
   bot.removeAllListeners("end");
   assert.strictEqual(bot.listenerCount("end"), 0);
 });
+
+test("a connection that is replaced ends for everybody at once, and its late end tells nobody twice", () => {
+  const bot = new EventEmitter(), said = [], logs = []; hub.install(bot, (l, m) => logs.push(m));
+  bot.once("end", () => { throw new Error("boom"); }); bot.once("end", r => said.push(["once", r])); bot.on("end", r => said.push(["on", r]));
+  bot.__torikEndHub.finish("replaced"); assert.deepStrictEqual(said, [["once", "replaced"], ["on", "replaced"]]); assert.strictEqual(logs.length, 1);
+  bot.once("end", r => said.push(["later", r])); bot.emit("end", "closed"); assert.deepStrictEqual(said.slice(2), [["later", "closed"]]);
+  const other = new EventEmitter(); let n = 0; hub.install(other); other.on("end", () => n++); other.emit("end"); other.__torikEndHub.finish("replaced"); assert.strictEqual(n, 1);
+});

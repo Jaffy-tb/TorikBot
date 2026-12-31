@@ -24,6 +24,10 @@ const ANIMAL = new Set(["leather"]);   // has a recipe, but not from anything a 
 const NOT_FOUND = /^(string|book|cobweb|slime_block|honey_block|honeycomb_block|bone_block|dried_kelp_block|hay_block|resin_block|resin_clump|sponge|wet_sponge|dragon_egg|sniffer_egg|heavy_core|wither_rose|bell|beacon|conduit|lodestone|enchanting_table|brewing_stand|ender_chest|end_rod|sea_lantern|prismarine_crystals|.*_(head|skull|shulker_box)|shulker_box)$/;
 const EPS = 1e-6;
 const ODD = 1.25, COINS = 2;       // dearer than expected by more than this is a surprise; whole coins round
+// Some shops raise a price while somebody buys (live, 2026-12-30: the last piece was refused as too
+// dear, and that failed the whole order it was for). Each try may cost that much more than the last known price, and an order
+// ends when the price is RISEN times what it was at the start. The daily limit holds all the same.
+const RISE = 0.25, RISEN = 1.5;
 const cash = n => (Math.round(n * 100) / 100).toLocaleString("en-US");
 const SAY = r => r?.why || r?.code || "";
 const dayOf = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
@@ -129,7 +133,7 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
     const charge = n => { if (n > 0) { addSpent(n); billed("spent", n); } };
     const balance = async () => { const b = await s.balance(botId); io.check(); return Number.isFinite(b) ? b : null; };
     // More came, or more was paid, than asked for: what's there counts, and nothing more is bought.
-    const surprise = (n, each, came, spent) => came > n || spent > n * each * ODD + COINS ? `${n} ${L(item)} for ${cash(n * each)} were asked for, but ${came} came for ${cash(spent)}` : null;
+    const surprise = (n, each, came, spent, top = 0) => came > n || spent > n * Math.max(each * ODD, top) + COINS ? `${n} ${L(item)} for ${cash(n * each)} were asked for, but ${came} came for ${cash(spent)}` : null;
     const kept = keepSet(bot);
     // The shop's menu may still be open, or a purchase not settled: no chests until then.
     const quiet = async () => { for (let i = 0; i < 240 && s.busy?.(botId); i++) { await pace(bot, "wait", 500); io.check(); } if (s.busy?.(botId)) throw new Error("the shop's menu stays busy"); };
@@ -144,7 +148,7 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
       const noted = dayOf(now()) === was.day ? s.spentToday(PURPOSE) - was.spent : 0, paid = gone > COINS ? gone : Math.max(noted, came * each);
       charge(paid); pending(null); got(came);
       if (!came && paid > EPS) throw stop(`${was.n} ${L(item)} may have been paid for, but they didn't arrive`);
-      const odd = each ? surprise(was.n, each, came, paid) : null; if (odd) { const e = stop(odd); if (made < order.count) throw e; }
+      const odd = each ? surprise(was.n, each, came, paid, was.top) : null; if (odd) { const e = stop(odd); if (made < order.count) throw e; }
     }
     async function look() {
       setStage("reading the shop's prices");
@@ -160,6 +164,10 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
     // While Combat has the bot nothing is bought: it goes on when the bot is let go.
     const free = async () => { while (bot.torikHold) { io.check(); await pace(bot, "wait", 250); } };
     let taken = 0;
+    let first = 0;       // what one cost when this began
+    // A stack at a time, as the money allowed for many pieces would also buy a few at a far higher price.
+    // More at once while the price stays the same; then no rise is allowed for either.
+    const stack = recipes.stackSize(bot.registry, item); let chunk = stack;
     let tried = false;   // a purchase brought what was asked for, in this run
     while (made < order.count) {
       await free(); io.check();
@@ -173,7 +181,10 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
       const soldLeft = () => Math.max(0, lim.daily - soldToday());
       const full = () => new Later(`Today's limit is reached (${lim.daily} ${L(SELL)} a day). ${made ? `${made} of ${order.count} bought; the rest` : "It"} waits until tomorrow, or until you raise the limit`, tomorrow(now()));
       const few = () => new Later(`Waiting for ${L(SELL)} to sell: storage has ${api.stock(SELL, { plain: true })}, and ${lim.keep} always stay`, now() + BLOCKS_WAIT_MS);
-      const each = p.buyEach, worth = price(SELL)?.sellEach > 0 ? price(SELL).sellEach : state().worth || 0;
+      const each = p.buyEach; first ||= each;
+      if (each > first * RISEN + EPS) throw new Error(`${L(item)} went up from ${cash(first)} to ${cash(each)} each while buying`);
+      const top = Math.max(each, Math.min(each * (1 + RISE * (dear + 1)), first * RISEN));   // the most one may cost now
+      const worth = price(SELL)?.sellEach > 0 ? price(SELL).sellEach : state().worth || 0;
 
       async function sell(n) {
         setStage(`fetching ${n} ${L(SELL)} to sell`);
@@ -212,6 +223,7 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
       const lot = Math.max(1, Math.floor(p.lot) || 1), lots = m => Math.max(0, Math.floor(m / lot + EPS)) * lot;
       let n = Math.min(Math.ceil((order.count - made) / lot) * lot, Math.max(lot, lots(slots * recipes.stackSize(bot.registry, item))), lots(left / each));
       const low = (m, cost, why) => new Later(`${lim.daily} ${L(SELL)} a day is too low a limit for this: ${why}, for up to ${cash(cost)}. ${cost <= allowed + EPS ? `Only ${cash(Math.max(0, left))} of today's ${cash(allowed)} is left, so it waits until tomorrow, or until you raise the limit` : `They are worth ${cash(allowed)}. Set the limit to at least ${Math.ceil(cost / worth - EPS)}`}`, tomorrow(now()));
+      n = Math.min(n, Math.max(lot, lots(chunk)));
       if (n < 1) throw lot * each > allowed + EPS ? low(lot, lot * each, `the shop sells ${lot} ${L(item)} at once`) : full();
       // The first one shows what a click really does, so it's the least there is.
       // Not needed when the Shop plugin has bought it before and knows what a click brings (1.0.6).
@@ -237,13 +249,13 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
 
       setStage(`buying ${n} ${L(item)}`); message(`Buying ${n} ${L(item)} from the shop`);
       const before = held(bot, item);
-      pending({ n, each, had: everywhere(bot, api, item), money: told, spent: s.spentToday(PURPOSE), day: dayOf(now()) });
+      pending({ n, each, top, had: everywhere(bot, api, item), money: told, spent: s.spentToday(PURPOSE), day: dayOf(now()) });
       let r;
       // mostCost: what the worst case may cost (Shop 1.0.6). The bot can't lose more than it has.
-      try { r = await s.buy(botId, item, n, { maxCost: n * each + 0.005, mostCost: told !== null && told <= left ? Math.max(left, most * each + 0.005) : left, purpose: PURPOSE, check: io.check }); }
+      try { r = await s.buy(botId, item, n, { maxCost: (n > Math.max(stack, lot) ? n * each : Math.max(n * each, Math.min(n * top, left))) + 0.005, mostCost: told !== null && told <= left ? Math.max(left, most * each + 0.005) : left, purpose: PURPOSE, check: io.check }); }
       catch (e) {
         const came = held(bot, item) - before;
-        if (came > 0) { const paid = Math.max(came * each, s.spentToday(PURPOSE) - waitOf().buying.spent); pending(null); got(came); charge(paid); const odd = surprise(n, each, came, paid); if (odd) stop(odd); }
+        if (came > 0) { const paid = Math.max(came * each, s.spentToday(PURPOSE) - waitOf().buying.spent); pending(null); got(came); charge(paid); const odd = surprise(n, each, came, paid, top); if (odd) stop(odd); }
         // Taken over before anything was clicked (Shop 1.0.9 says so): nothing was bought, so it starts again.
         else if (e.code === "hurt" && s.settle && ++taken <= 20) { pending(null); await pace(bot, "wait", 1000); continue; }
         throw e;
@@ -266,12 +278,13 @@ function create({ store, shared, baseRoute, purpose = purposes.create({ store, s
       purse = Math.max(0, purse - paid);
       log("info", `[crafting] Order #${order.id}: bought ${came} ${item} for ${cash(paid)}${r?.code ? ` (${r.code})` : ""}`);
       if (lost) throw stop(`it isn't clear whether all ${n} ${L(item)} were paid for (${Math.max(0, came)} arrived, ${cash(paid)} spent)`);
-      const odd = surprise(n, each, came, paid) || (r?.code === "too-many" ? `the shop sold more ${L(item)} than asked for (${came} for ${cash(paid)})` : null);
+      const odd = surprise(n, each, came, paid, top) || (r?.code === "too-many" ? `the shop sold more ${L(item)} than asked for (${came} for ${cash(paid)})` : null);
       if (odd) { const e = stop(odd); if (made < order.count) throw e; break; }
       if (came > 0) {
-        sales = 0; dear = 0; short = 0; const first = !tried; tried = true;
+        sales = 0; dear = 0; short = 0; const once = !tried; tried = true;
         message(`Bought ${made} of ${order.count} ${L(item)} for ${cash(bill.spent)}`);
-        if (!first) await putAway();
+        if (r?.code || paid > came * each * 1.01 + COINS) chunk = stack; else if (n >= chunk) chunk *= 2;
+        if (!once && emptySlots(bot) < 6) await putAway();
         continue;
       }
       if (r?.code === "not-sold") throw new Error(`the shop doesn't sell ${L(item)}`);

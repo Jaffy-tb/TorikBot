@@ -19,17 +19,25 @@ function createEater({ bot, config, enabled, trip = async () => ({}), skip = () 
   // Eat one item. Returns its name, or null when there is nothing (allowed) to eat.
   async function eatOnce({ lowHealth = false, raw = false } = {}) {
     const cfg = config();
-    const item = food.pick(bot, cfg, { lowHealth, raw });
-    if (!item) return null;
-    if (bot.currentWindow) throw new Error("a container is open");
-    let before = null;
-    try { before = await hand.toHand(bot, item); }
-    catch (e) {
-      // Fallback: Mineflayer's own equip (cursor clicks).
-      log("warn", `Auto eat: ${e.message}; trying a normal equip`);
-      await bot.equip(item, "hand");
+    let item = null, before = null;
+    // A job can put a tool into the hand just as the food gets there (Gathering, going on to the
+    // next block): then once more when that block is done, up to three times.
+    for (let tries = 1; ; tries++) {
+      item = food.pick(bot, cfg, { lowHealth, raw });
+      if (!item) return null;
+      if (bot.currentWindow) throw new Error("a container is open");
+      try { const was = await hand.toHand(bot, item); before ??= was; }
+      catch (e) {
+        if (bot.currentWindow) throw e;
+        // Fallback: Mineflayer's own equip (cursor clicks).
+        log("warn", `Auto eat: ${e.message}; trying a normal equip`);
+        await bot.equip(item, "hand");
+      }
+      if (bot.heldItem?.name === item.name) break;
+      if (tries >= 3 || !bot.entity) throw new Error(`couldn't get ${item.name} into the hand`);
+      await wait(100);
+      for (const end = now() + 2000; bot.targetDigBlock && now() < end;) await wait(50);
     }
-    if (bot.heldItem?.name !== item.name) throw new Error(`couldn't get ${item.name} into the hand`);
     const f0 = bot.food;
     set("eating", item.name);
     let t;

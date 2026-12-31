@@ -1,6 +1,6 @@
 {
   "name": "torikbot-kits",
-  "version": "1.1.39",
+  "version": "1.1.44",
   "private": true,
   "description": "Kits: gear presets with enchantments and kits packed in shulker boxes, built at the Auto anvil with books put on in the cheapest order.",
   "main": "index.js",

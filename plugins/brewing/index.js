@@ -61,6 +61,7 @@ module.exports = {
     dog.unref?.();
     const stopDog = () => clearInterval(dog);
     ctx.bots.onConnect((bot, b) => {
+      if (runnerBot === b.id && live.get(b.id) !== bot) end();   // 1.3.6: replaced before its "end" came (a changed VPN), on a core older than rc.174
       live.set(b.id, bot);
       bot.once("end", () => {
         if (live.get(b.id) !== bot) return;

@@ -97,3 +97,45 @@ test('after going home for want of a way it walks to the same chest again, once'
   await access.open(bot,chest);assert.equal(trips,2);assert.ok(opened);
  }finally{home.wayBackIn=real;}
 });
+
+// 1.29.14: on 2026-12-30 the server stood still for a while and answered both of the bot's clicks after it.
+// The second window replaced the first in the middle of the work, or stayed open after it, and then the
+// queue started nothing for 19 minutes. This server handles the bot's packets in order, except while it
+// stands still, and every click that reaches it opens a new window.
+function slowServer({stallMs,answers=true,ignore=0}){
+ const {EventEmitter}=require('node:events');const c=new EventEmitter(),old={open:bot.openContainer,write:bot._client,close:bot.closeWindow};
+ const until=Date.now()+stallMs,waiting=[],closed=[];let id=0,clicks=0,left=ignore;
+ const run=()=>{while(Date.now()>=until&&waiting.length)waiting.shift()();};const packet=fn=>{waiting.push(fn);setTimeout(run,Math.max(0,until-Date.now())+2);};
+ const wins=new EventEmitter();
+ c.write=name=>{if(name==='client_command'&&answers)packet(()=>c.emit('statistics',{entries:[]}));};
+ bot._client=c;bot.closeWindow=w=>{closed.push(w.id);if(bot.currentWindow===w)bot.currentWindow=null;};
+ bot.openContainer=()=>{clicks++;const got=new Promise(r=>wins.once('open',r));
+  packet(()=>{if(left>0){left--;return;}const w={id:++id,title:'Chest',slots:[],selectedItem:null};bot.currentWindow=w;c.emit('open_window',{windowId:w.id});wins.emit('open',w);});return got;};
+ return {closed,clicks:()=>clicks,opened:()=>id,settle:()=>new Promise(r=>setTimeout(r,Math.max(0,until-Date.now())+60)),
+  restore(){bot.openContainer=old.open;bot._client=old.write;bot.closeWindow=old.close;bot.currentWindow=null;}};
+}
+test('a click the server answers late is not made twice, so no second window is left open (1.29.14)',async()=>{
+ const s=slowServer({stallMs:9500});
+ try{const w=await access.open(bot,chest);await s.settle();
+  assert.equal(s.clicks(),1);assert.equal(s.opened(),1);assert.equal(bot.currentWindow,w,'the window open() gave is the one that is open');
+  w.close();assert.equal(bot.currentWindow,null);assert.deepEqual(s.closed,[1]);
+ }finally{s.restore();}
+});
+test('a click the server did ignore is made again once the server says it has dealt with it (1.29.14)',async()=>{
+ const s=slowServer({stallMs:0,ignore:1});
+ try{const w=await access.open(bot,chest);assert.equal(s.clicks(),2);assert.equal(s.opened(),1);assert.equal(bot.currentWindow,w);}finally{s.restore();}
+});
+test('when the server never said so in time, the window of the last click is the one used (1.29.14)',async()=>{
+ const ms=access._answerWait.ms;access._answerWait.ms=300;const s=slowServer({stallMs:10500});
+ try{const w=await access.open(bot,chest);await s.settle();assert.equal(s.clicks(),2);assert.equal(s.opened(),2);assert.equal(bot.currentWindow,w);assert.equal(w.id,2);
+  w.close();assert.equal(bot.currentWindow,null);
+ }finally{access._answerWait.ms=ms;s.restore();}
+});
+test('a late window nobody waits for is closed before the next chest; one in use or with a cursor item is not (1.29.14)',async()=>{
+ const s=slowServer({stallMs:0});
+ try{
+  const stray={id:90,selectedItem:null};bot.currentWindow=stray;const w=await access.open(bot,chest);assert.deepEqual(s.closed,[90]);assert.equal(bot.currentWindow,w);
+  await assert.rejects(access.open(bot,chest),/already active/);assert.equal(bot.currentWindow,w);
+  bot.currentWindow={id:91,selectedItem:{name:'diamond',count:1}};await assert.rejects(access.open(bot,chest),/already active/);assert.deepEqual(s.closed,[90]);
+ }finally{s.restore();}
+});

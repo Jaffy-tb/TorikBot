@@ -30,6 +30,8 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
   function clearCooldownsFor(ref) { for (const r of store.requests(500)) if (r.refs.includes(ref)) clearCooldown(r.kind, r.item); }
   const nameOf = id => bots().find(b => b.id === id)?.name || `bot ${id}`;
   const online = id => !!botOf(id)?.entity;
+  // 1.2.1: a bot that another thread runs (core, "Several cores") is in the game too, though this program can't steer it.
+  const inGame = b => online(b.id) || b.state?.status === "online";
   const say = (id, text, kind = "info") => { try { notify(id, `Controller: ${text}`, kind); } catch {} };
   const kindOf = (name, j) => j?.kind || (ON_DEMAND.has(name) ? "on-demand" : "ongoing");
   const canPause = j => typeof j?.pause === "function" && typeof j?.resume === "function";
@@ -439,7 +441,7 @@ function createController({ store, shared = () => globalThis.TorikBotShared || {
       config: store.config(),
       bots: bots().map(b => {
         const s = slots.get(b.id);
-        return { id: b.id, name: b.name, online: online(b.id), storageBot: b.id === storageBotId(), ...store.bot(b.id), jobs: jobsOf(b.id),
+        return { id: b.id, name: b.name, online: inGame(b), storageBot: b.id === storageBotId(), ...store.bot(b.id), jobs: jobsOf(b.id),
           lease: s?.lease ? { reason: s.lease.reason, stage: s.lease.stage, since: s.lease.since } : null, waiting: s?.queue.length || 0,
           paused: s?.paused?.label || null };
       }),

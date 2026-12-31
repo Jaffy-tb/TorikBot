@@ -1,6 +1,6 @@
 {
   "name": "torikbot-trading",
-  "version": "1.4.22",
+  "version": "1.4.23",
   "private": true,
   "description": "Emerald trading: a bot takes the trade item from supply chests, trades it to villagers for emeralds on a timer, and puts the emeralds away.",
   "main": "index.js",

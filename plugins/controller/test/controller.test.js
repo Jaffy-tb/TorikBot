@@ -299,3 +299,11 @@ test("a bot that another job offers gathers what was asked for, Strict or not, a
   idle = true; await c.tick(); await tick(40);
   assert.equal(store.request(r.id).status, "done"); assert.deepEqual(events, ["pause building 1", "collect 1 8 cobblestone", "resume building 1"]);
 });
+
+test("1.2.1: a bot that another thread runs shows as online, and gets no requests", async () => {
+  const bots = [{ id: 1, name: "Here" }, { id: 2, name: "Elsewhere", state: { status: "online" } }, { id: 3, name: "Gone", state: { status: "offline" } }, { id: 9, name: "Storage" }];
+  const { c, store, holders, live, events } = setup({ bots }); live.delete(2); live.delete(3); holders.gathering.add(2); store.setBot(2, { mode: "auto" });
+  assert.deepEqual(c.view().bots.map(b => [b.name, b.online]), [["Here", true], ["Elsewhere", true], ["Gone", false], ["Storage", true]]);
+  c.request({ kind: "gather", item: "cobblestone", count: 64, from: "test", ref: "t:1" }); c.tick(); await tick(20);
+  assert.deepEqual(events, [], "it can't be steered from here"); assert.match(store.requests(1)[0].message, /Waiting for an Auto bot/);
+});

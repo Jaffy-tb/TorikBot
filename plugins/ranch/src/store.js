@@ -12,6 +12,8 @@ const PEN_DEFAULTS = Object.freeze({
   freeSlots: 3,                   // deliver when this many empty slots or fewer are left
   deliverIdleAt: 64,              // nothing to do: deliver when it carries at least this many products
   feedCarry: 64,                  // feed of each kind it takes from storage at a time
+  youngFeeds: 10,                 // feedings for each young animal that is fed; every one takes a tenth off the time it still needs
+  youngFloor: 500,                // feed of a kind that stays in storage: under that the young get none of it
   foodRequests: true,             // also kills for meat when food is asked for, stock targets met or not
   workAtNight: false,
   leaveAt: 11500,                 // working at night off: out from this time of day until sunrise
@@ -20,7 +22,7 @@ const PEN_DEFAULTS = Object.freeze({
   walkMax: 200,
   idleSeconds: 20
 });
-const ANIMAL_DEFAULTS = Object.freeze({ on: false, keep: 4, max: 30, breed: true, kill: true, shear: true, targets: {} });
+const ANIMAL_DEFAULTS = Object.freeze({ on: false, keep: 4, max: 30, breed: true, kill: true, shear: true, feedYoung: false, targets: {} });
 const bad = msg => Object.assign(new Error(msg), { status: 400 });
 
 function pos(v, name) {
@@ -40,7 +42,7 @@ function validate(input = {}, base = PEN_DEFAULTS) {
   if (has("gate")) c.gate = pos(input.gate, "The gate");
   if (c.corner1 && c.corner2 && (Math.abs(c.corner1.x - c.corner2.x) > 63 || Math.abs(c.corner1.z - c.corner2.z) > 63)) throw bad("A pen is at most 64 blocks across.");
   for (const k of ["workAtNight", "foodRequests"]) if (has(k)) c[k] = !!input[k];
-  for (const [k, lo, hi, name] of [["chunkMax", 2, 500, "Most animals per chunk"], ["freeSlots", 1, 30, "Empty slots"], ["deliverIdleAt", 1, 2304, "Deliver when idle at"], ["feedCarry", 2, 576, "Feed to carry"], ["leaveAt", 9000, 13000, "Leave the pen at (time of day)"],
+  for (const [k, lo, hi, name] of [["chunkMax", 2, 500, "Most animals per chunk"], ["freeSlots", 1, 30, "Empty slots"], ["deliverIdleAt", 1, 2304, "Deliver when idle at"], ["feedCarry", 2, 576, "Feed to carry"], ["youngFeeds", 1, 40, "Feedings for each young animal"], ["youngFloor", 0, 10000000, "Feed to leave in storage"], ["leaveAt", 9000, 13000, "Leave the pen at (time of day)"],
     ["returnWaitSeconds", 0, 120, "Teleport wait"], ["walkMax", 0, 5000, "Walk back distance"], ["idleSeconds", 5, 600, "Look again after"]]) if (has(k)) c[k] = num(input[k], lo, hi, name);
   if (has("returnCommand")) {
     const s = String(input.returnCommand ?? "").trim();
@@ -54,7 +56,7 @@ function validate(input = {}, base = PEN_DEFAULTS) {
       if (!Object.hasOwn(ANIMALS, n)) throw bad(`Unknown animal ${n}`);
       const a = { ...ANIMAL_DEFAULTS, ...(c.animals[n] || {}) }, label = ANIMALS[n].label;
       a.targets = { ...a.targets };
-      for (const k of ["on", "breed", "kill", "shear"]) if (v?.[k] !== undefined) a[k] = !!v[k];
+      for (const k of ["on", "breed", "kill", "shear", "feedYoung"]) if (v?.[k] !== undefined) a[k] = !!v[k];
       if (v?.keep !== undefined) a.keep = num(v.keep, 2, 200, `${label}: breeding stock`);
       if (v?.max !== undefined) a.max = num(v.max, 2, 400, `${label}: most in the pen`);
       if (a.max < a.keep) throw bad(`${label}: the most in the pen can't be below the breeding stock (${a.keep})`);

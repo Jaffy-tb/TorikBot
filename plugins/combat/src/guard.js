@@ -1,6 +1,7 @@
 // One guard per bot connection. It decides which features run now (the bot's own options, the
 // safe zone at home, what other plugins force), gives them their turn on the game tick, and
 // passes on what the server says. A bot with everything off has no work on the tick at all.
+const { Vec3 } = require("vec3");
 const lib = require("./core-lib");
 const creatures = require("./creatures");
 const { createNearby } = require("./nearby");
@@ -24,6 +25,7 @@ function createGuard({ bot, id, name, world }) {
   const tag = `[${name || `bot ${id}`}] `;
   guard.log = (level, text) => { try { ctx.log(level, tag + text); } catch {} };
   guard.tell = (text, kind = "alert") => { try { ctx.bots.notify(id, text, kind); } catch {} };
+  guard.gathers = () => !!world.gathers(id);
   guard.isStorageBot = () => { try { return ctx.bots.isStorageBot ? ctx.bots.isStorageBot(id) : ctx.bots.storageBotId?.() === id; } catch { return false; } };
   guard.taskRunning = () => guard.isStorageBot() && !!ctx.tasks?.busy?.(id);
   guard.eating = () => { try { return !!shared().autoeat?.isEating?.(id); } catch { return false; } };
@@ -35,12 +37,23 @@ function createGuard({ bot, id, name, world }) {
   guard.inTime = promise => { let t; return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(new Error("took over 10 s")), STEP_MS); })]).finally(() => clearTimeout(t)); };
   guard.stopMoving = () => { try { bot.pathfinder?.setGoal(null); } catch {} try { bot.clearControlStates?.(); } catch {} };
   // Walks here never dig, tower or place anything: they happen in the base.
-  function harmless(run) {
+  // careful: for running from something. No long drops, and as far from an edge as it can.
+  const open = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z), false); return !!b && b.boundingBox === "empty" && !/water|bubble_column|kelp|seagrass/.test(b.name); };
+  const drop = (x, y, z) => { for (let d = 0; d <= 4; d++) if (!open(x, y - d, z)) return false; return true; };   // lava counts: it's open too
+  function edgeAt(p) { for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) if ((x || z) && drop(p.x + x, p.y, p.z + z)) return true; return false; }
+  function atEdge() { const p = bot.entity.position.floored(); for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) if (drop(p.x + x, p.y, p.z + z)) return true; return false; }
+  function harmless(run, careful = false) {
     const pf = bot.pathfinder, before = pf?.movements;
     if (!before) return run();
     let m = null;
-    try { m = new before.constructor(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = []; m.allowParkour = false; m.canOpenDoors = before.canOpenDoors; if (before.exclusionAreasStep) m.exclusionAreasStep = [...before.exclusionAreasStep]; if (before.__torikZones) m.__torikZones = true; pf.setMovements(m); } catch { m = null; }
+    try { m = new before.constructor(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = []; m.allowParkour = false; m.canOpenDoors = before.canOpenDoors; if (careful) wary(m); if (before.exclusionAreasStep) m.exclusionAreasStep = [...m.exclusionAreasStep || [], ...before.exclusionAreasStep]; if (before.__torikZones) m.__torikZones = true; pf.setMovements(m); } catch { m = null; }
     return Promise.resolve().then(run).finally(() => { if (m) { try { pf.setMovements(before); } catch {} } });
+  }
+  function wary(m) {
+    const known = new Map(), at = p => { const k = `${p.x},${p.y},${p.z}`; let e = known.get(k); if (e === undefined) known.set(k, e = edgeAt(p)); return e; };
+    m.maxDropDown = 3; m.infiniteLiquidDropdownDistance = false;
+    if (atEdge()) m.allowSprinting = false;
+    m.exclusionAreasStep = [...m.exclusionAreasStep || [], b => b?.position && at(b.position) ? 12 : 0];
   }
   guard.walk = (goal, what, ms) => harmless(() => lib("hands").walker(bot)(goal, what, ms));
   guard.runFrom = async (from, blocks, ms, stop) => {
@@ -57,7 +70,7 @@ function createGuard({ bot, id, name, world }) {
         await sleep(50);
       }
       if (!hold.ended()) guard.stopMoving();
-    });
+    }, true);
   };
 
   // ---- where home is ----
@@ -91,7 +104,7 @@ function createGuard({ bot, id, name, world }) {
   // Worked out again only when the saved options, the zone or an override changed.
   // Endermen come back by teleport and can be far too strong. Only a mob farm hits them, or Kill Aura on
   // neutral mobs with a bot that neither gathers nor builds nor has a home out at a build.
-  const FARMS = ["mobfarm", "xpfarm"];
+  const FARMS = guard.FARMS = ["mobfarm", "xpfarm", "base-kit"];
   const spares = own => !overrides.owners(id).some(o => FARMS.includes(o)) && (!own.auraNeutral || world.gathers(id) || !!ownHome());
   guard.refresh = () => {
     const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && !ownHome() && guard.nearHome(), sparesEndermen = spares(own);   // a build out in the wild isn't a safe base
@@ -120,6 +133,10 @@ function createGuard({ bot, id, name, world }) {
   guard.jobs = createJobs({ id, hold, log: guard.log, shared });
   guard.hands = createHands(bot, hold.anyway);
   guard.mobs = createNearby(bot);
+  // Mobs that look like players and have hit this bot, for a minute.
+  const pretenders = new Map(), PRETEND_MS = 60000;
+  guard.pretends = e => creatures.pretender(bot, e, who);
+  guard.pretenders = radius => { const t = Date.now(), out = []; for (const [e, at] of pretenders) { if (t - at > PRETEND_MS || e.isValid === false || bot.entities[e.id] !== e) { pretenders.delete(e); continue; } const d = e.position?.distanceTo(bot.entity.position); if (d <= radius) out.push({ entity: e, distance: d }); } return out.sort((a, b) => a.distance - b.distance); };
   guard.people = createNearby(bot, { wanted: e => e.type === "player" });
   guard.escape = require("./escape")(guard);
   guard.flight = require("./flight")(guard);
@@ -198,7 +215,7 @@ function createGuard({ bot, id, name, world }) {
     if (ready) guard.refresh();
   });
   on(bot, "messagestr", (text, position) => { guard.hide.onLine(text, position); guard.gear.onLine(text); });
-  on(bot, "entityHurt", (entity, by) => { if (entity === bot.entity) creatures.attacked(by); guard.flee.onHurt(entity, by); if (ready) guard.rescue.onHurt(entity, by); });
+  on(bot, "entityHurt", (entity, by) => { if (entity === bot.entity) { creatures.attacked(by); if (by && guard.pretends(by)) pretenders.set(by, Date.now()); } guard.flee.onHurt(entity, by); if (ready) guard.rescue.onHurt(entity, by); });
   on(bot, "entityDead", e => guard.aura.died(e));
   on(bot, "entitySpawn", e => { guard.mobs.seen(e); guard.people.seen(e); });
   on(bot, "entityUpdate", e => { creatures.forget(e); if (!e?.type) return; guard.mobs.seen(e); });

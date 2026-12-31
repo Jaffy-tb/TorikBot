@@ -101,7 +101,7 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
     if (batch.closed) return; batch.closed = true;
     for (const g of batch.goals) {
       if (!g.done) s.carried.add(g.item);
-      settle(g, g.done ? { ok: true, got: g.got, message: "done" } : { ...result, got: g.got, message: result.message === "cancelled" ? "cancelled" : `${result.message}; brought ${g.brought || 0} of ${g.count} ${pretty(g.item)}` });
+      settle(g, g.done ? { ok: true, got: g.got, message: "done" } : { ...result, got: g.got, message: result.message === "cancelled" ? "cancelled" : `${result.message}; ${batch.keep ? "has" : "brought"} ${(batch.keep ? g.got : g.brought) || 0} of ${g.count} ${pretty(g.item)}` });
     }
     if (s.batch === batch) s.batch = null;
     changed();
@@ -111,13 +111,13 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
   // keep: the bot keeps what it gathered and the caller takes it from there; nothing is brought home.
   // there: the bot stands at a fresh place already, so it starts without a teleport.
   // hold: what it carries now belongs to that caller, so it isn't thrown away as junk.
-  function collect(id, { item, count, reason = "a request", where = "rtp", timeoutMs = 3600000, keep = false, there = false, hold = false } = {}) {
+  function collect(id, { item, count, reason = "a request", where = "rtp", timeoutMs = 3600000, keep = false, there = false, hold = false, rescue = null } = {}) {
     const s = station(id);
     item = String(item || "").replace(/^minecraft:/, ""); count = Math.max(1, Math.floor(Number(count) || 1));
     if (closed) return Promise.resolve({ ok: false, got: 0, message: "TorikBot is shutting down" });
     if (!inWorld(s)) return Promise.resolve({ ok: false, got: 0, message: "that bot is offline right now" });
     if (!catalog.canGather(s.bot.registry, item) && !catalog.resolve(s.bot.registry, [item]).blocks.length) return Promise.resolve({ ok: false, got: 0, message: `${pretty(item)} can't be gathered: nothing drops it` });
-    if (s.batch && (!joinable(s) || !!s.batch.keep !== !!keep)) return new Promise(done => { (s.waitingCollects ||= []).push(() => done(collect(id, { item, count, reason, where, timeoutMs, keep, there, hold }))); });
+    if (s.batch && (!joinable(s) || !!s.batch.keep !== !!keep)) return new Promise(done => { (s.waitingCollects ||= []).push(() => done(collect(id, { item, count, reason, where, timeoutMs, keep, there, hold, rescue }))); });
     return new Promise(done => {
       const deadline = Date.now() + timeoutMs;
       if (s.batch) {
@@ -131,7 +131,7 @@ function createService({ ctx, store, chestList, lib, speed, Movements }) {
       const batch = s.batch = { keep, there, goals: [{ item, count, got: 0, brought: 0, done: false, callers: [done] }], deadline, timeoutMs, finishing: false };
       const own = store.config(id);
       const cfg = { ...own, resources: [item], where: where === "job" && own.where !== "here" && (own.where !== "location" || own.location) ? own.where : "rtp",
-        ...(where === "here" ? { where: "here", rtpCommand: "" } : {}), quantity: 0, homeAfter: 0, biomes: [], rtpIfNoneMinutes: 0, dropUnwanted: "always", whenFull: "home", afterHome: "start" };
+        ...(where === "here" ? { where: "here", ...(rescue ? { rtpCommand: rescue } : { rtpCommand: "" }) } : {}), quantity: 0, homeAfter: 0, biomes: [], rtpIfNoneMinutes: 0, dropUnwanted: "always", whenFull: "home", afterHome: "start" };
       delete cfg.protect; delete cfg.dumpBeforeSwitch;
       if (hold) cfg.keepItems = [...new Set([...(cfg.keepItems || []), ...s.bot.inventory.items().map(i => i.name).filter(n => n !== item)])];
       if (keep) { cfg.homeCommand = ""; cfg.homePosition = null; }

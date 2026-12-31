@@ -34,6 +34,7 @@ const DEFAULTS = {
   lowPercent: 10,             // a chest under this full gets the same rush (the owner, 2026-12-17; 0 = off)       // a rush run this often while the anvil waits (5 min after one that bought nothing)
   fillCacheMinutes: 30,       // trust a chest's fill noted this recently instead of opening it again (0 = always open)
   emeraldFloor: 4000,         // under this many emeralds in storage, only rushed books are bought (0 = off)
+  kitsEmeralds: 0,            // 1.4.41: emeralds kept for kits, on top of hardEmeraldFloor: only books kits wait for may use them (0 = off)
   hardEmeraldFloor: 0,        // 1.4.30: under this many (storage + carried), no run buys books, rushed or not; Run now still does (0 = off)
   offerCacheMinutes: 30,      // remember what each librarian sells for this long, so runs walk straight to the sellers
   // 1.4.21: with no books, buy bookshelves from librarians and break them (3 books each).
@@ -110,7 +111,7 @@ function create(db) {
     for (const k of ["autoCraft", "restockOnTake", "anvilRush", "shelfBooks"]) if (input[k] !== undefined) next[k] = !!input[k];
     num("shelfMax", 0, 64); num("shelfMaxPrice", 1, 64); num("shelfEmeraldFloor", 0, 10000000);
     num("perRun", 0, 100); num("restockDelaySeconds", 0, 3600);
-    num("rushCycleSeconds", 10, 3600); num("lowPercent", 0, 100); num("fillCacheMinutes", 0, 1440); num("offerCacheMinutes", 0, 1440); num("emeraldFloor", 0, 1000000); num("hardEmeraldFloor", 0, 1000000);
+    num("rushCycleSeconds", 10, 3600); num("lowPercent", 0, 100); num("fillCacheMinutes", 0, 1440); num("offerCacheMinutes", 0, 1440); num("emeraldFloor", 0, 1000000); num("hardEmeraldFloor", 0, 1000000); num("kitsEmeralds", 0, 1000000);
     num("fillPercent", 1, 100); num("storageKeep", 1, 100000); num("craftBooks", 1, 640); num("craftWaitMinutes", 1, 600);
     num("carryEmeralds", 1, 1728); num("keepFreeSlots", 2, 30); num("carryBooks", 1, 640); num("cycleMinutes", 0, 24 * 60); num("searchRadius", 4, 96); num("fenceMargin", 0, 96); num("maxVillagers", 1, 200);
     put("librarian_config", next);
@@ -192,7 +193,10 @@ function create(db) {
       out.push({ name: o.name, level: m ? roman(m[3]) : 1, n: m ? Number(m[1]) : 0, who });
     };
     if (get("anvil_running")) for (const o of get("anvil_orders") || []) if (!o.assignedTo) add(o, "Auto anvil");
-    if (get("kits_running")) for (const o of Object.values(get("kits_books") || {})) add(o, "Kits");
+    // Kits 1.1.42 says exactly what is missing ({ at, books: [{ name, level, n, ones, waited }] }); before that only its messages do.
+    const kits = get("kits_running") ? get("kits_needs") : null;
+    if (Array.isArray(kits?.books)) { for (const b of kits.books) if (b?.name && b.ones > 0) out.push({ name: b.name, level: b.level || 1, n: b.n || 1, who: "Kits", ones: b.ones, waited: b.waited !== false, at: kits.at || 0 }); }
+    else if (get("kits_running")) for (const o of Object.values(get("kits_books") || {})) add(o, "Kits");
     return out;
   }
   const otherJob = id => (get("fishing_bots") || {})[id] ? "fishing" : (get("gathering_running") || {})[id] ? "gathering" : (get("trading_bots") || {})[id] ? "emerald trading" : jobElsewhere(id, "librarian");

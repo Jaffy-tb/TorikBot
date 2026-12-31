@@ -1,6 +1,6 @@
 {
   "minCore": "1.0.0-rc.120",
-  "minApp": "1.2.2",
+  "minApp": "1.2.3",
   "groups": [
     "Storage",
     "Making things",
@@ -82,7 +82,8 @@
       "recommends": {
         "storage": "Finds the building materials in all your chests.",
         "gathering": "Sends bots out for raw materials that are missing.",
-        "crafting": "Makes slabs, chests and other blocks the build needs."
+        "crafting": "Makes slabs, chests and other blocks the build needs.",
+        "shop": "Buys what is missing in the server's /shop, when you allow it for a build."
       }
     },
     "gathering": {
@@ -176,8 +177,9 @@
     },
     "shop": {
       "group": "Trading",
-      "summary": "Reads the server's /shop for other plugins.",
-      "about": "It has no page of its own and buys nothing by itself."
+      "minCore": "1.0.0-rc.126",
+      "summary": "Reads the server's /shop and its prices, and buys or sells for jobs you allow to.",
+      "about": "For servers with a /shop menu. It finds its way through the menu by reading it, and never buys anything by itself."
     },
     "payout": {
       "group": "Trading",

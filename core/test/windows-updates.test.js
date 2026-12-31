@@ -39,6 +39,10 @@ test("a checked installer is started once, quietly, and told how to come back", 
   await Promise.all([u.install({ how: "minimized" }), u.install({ how: "minimized" })]);
   assert.equal(started.length, 1); assert.ok(started[0].same); assert.ok(started[0].args.includes("/relaunch=minimized")); assert.match(started[0].file, /TorikBot-Setup-2\.0\.0\.exe$/); assert.equal(saved.installing.version, "2.0.0");
 });
+test("one installer at a time, also when the button is pressed while it is at work", async () => {
+  const { u, started } = setup(); await u.look(); await u.fetch("automatic"); await u.install({ by: "automatic" }); await u.look(); await u.install(); assert.equal(started.length, 1);
+  const setupFile = fs.readFileSync(path.join(__dirname, "..", "..", "packaging", "windows", "installer.iss"), "utf8"); assert.match(setupFile, /^SetupMutex=\S/m);
+});
 test("a changed, longer or cut-off download is never started and leaves nothing behind", async () => {
   const changed = Buffer.from(program); changed[5] ^= 1;
   for (const bytes of [changed, Buffer.concat([program, Buffer.from("x")]), program.subarray(0, 200000)]) {
@@ -52,6 +56,19 @@ test("an update that did not install is tried again at the next start and once a
   const real = Date.now; try { Date.now = () => real() + 23 * 3600000; assert.ok(!again.u.due()); Date.now = () => real() + 25 * 3600000; assert.ok(again.u.due()); } finally { Date.now = real; }
   const newer = setup({ saved, described: describe({ version: "2.0.1" }) }); await newer.u.look(); assert.ok(newer.u.due());
   const now = setup({ version: "2.0.0", saved }); assert.equal(now.u.outcome(), "installed"); assert.equal(saved.installing, null); assert.deepEqual(now.log, ["Update 1.1.0 -> 2.0.0, automatic: installed"]); assert.equal(log.length, 0);
+});
+test("another program was in the way: said why, tried again after 1, 2, 4 hours, at most a day", async () => {
+  const why = "Another program is using runtime\\node.exe: other.exe (process 12). Nothing was changed.", hour = 3600000, real = Date.now;
+  let { u, saved, folder } = setup(); await u.look(); await u.install({ by: "automatic" });
+  try {
+    for (const hours of [1, 2, 4, 8, 16, 24, 24]) {
+      const next = setup({ saved }); fs.writeFileSync(path.join(path.dirname(next.folder), "update-problem.txt"), "\uFEFF" + why);
+      assert.equal(next.u.outcome(), "failed"); assert.equal(next.u.state.blocked, why); assert.match(next.log[0], /not installed, still 1\.1\.0 \(Another program/);
+      await next.u.look(); assert.equal(next.u.state.blocked, why, "still told after the next look"); assert.ok(!fs.existsSync(path.join(path.dirname(next.folder), "update-problem.txt")));
+      const at = saved.installing.at; Date.now = () => at + (hours - 0.1) * hour; assert.ok(!next.u.due(), `${hours} h`); Date.now = () => at + hours * hour; assert.ok(next.u.due(), `${hours} h`);
+      await next.u.install({ by: "automatic" }); assert.equal(next.u.state.blocked, "");
+    }
+  } finally { Date.now = real; }
 });
 test("the installer shows itself only when somebody is using the window", async () => {
   for (const [how, silent] of [["shown", "/SILENT"], ["behind", "/VERYSILENT"], ["minimized", "/VERYSILENT"], ["hidden", "/VERYSILENT"]]) { const { u, started } = setup(); await u.look(); await u.install({ how }); assert.equal(started[0].args[0], silent); assert.ok(started[0].args.includes(`/relaunch=${how}`)); }

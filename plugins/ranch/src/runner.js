@@ -22,13 +22,14 @@ const HOSTILE = /^(zombie|zombie_villager|husk|drowned|skeleton|stray|bogged|spi
 const DIRS = { north: [0, -1], south: [0, 1], west: [-1, 0], east: [1, 0] };
 const plain = i => { try { return lib("clicks").plain(i); } catch { return !i?.customName; } };
 
-// opts: { bot, id, pen() -> settings, desk = { claims, fed, love } shared by the bots of one pen, online(), notify, log, goals }
+// opts: { bot, id, pen() -> settings, desk = { claims, fed, love, young } shared by the bots of one pen, online(), notify, log, goals }
 function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: new Map(), love: [] }, online, notify, log = () => {}, goals,
   foodNeed = () => 0, onFood = () => {}, kitsChest = () => null,
   shared = () => globalThis.TorikBotShared || {}, napScale = 1, watchMs = 2000, now = Date.now }) {
   let active = false, tripWanted = null, waiters = [], lastNote = "", outNow = false, watchTimer = null, outWhy = "", moves = null;
+  desk.young = desk.young || new Map();   // young id -> { n: feedings it took, no: times it refused, until, at }
   const naps = new Set(), aborts = new Set(), firstSeen = new Map(), noStock = new Map();
-  const state = { status: "starting", detail: "", bred: 0, killed: 0, sheared: 0, delivered: 0, trips: 0, since: now(), counts: {}, notes: [], lost: 0, lastLoss: "" };
+  const state = { status: "starting", detail: "", bred: 0, fedYoung: 0, killed: 0, sheared: 0, delivered: 0, trips: 0, since: now(), counts: {}, notes: [], lost: 0, lastLoss: "" };
   const nap = ms => new Promise(res => { const t = setTimeout(done, ms * napScale); function done() { clearTimeout(t); naps.delete(done); res(); } naps.add(done); });
   const pace = (kind, ms) => nap((() => { try { return lib.delay(bot, kind, ms); } catch { return ms; } })());
   const settle = r => { const w = waiters; waiters = []; for (const done of w) done(r); };
@@ -79,8 +80,8 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     return A.census(bot, areaOf(p), { protect: p.protectNames, nameOf: c?.nameOf || null, settled: e => t - firstSeen.get(e.id) >= 3000 * napScale });
   };
   const claimedByOther = e => { const c = desk.claims.get(e.id); return !!c && c.bot !== id && c.until > now(); };
-  // Still one of the pen's grown animals, checked again right before every feed, shear and hit.
-  const fresh = (p, e) => { const s = look(p)[e.name]; return s?.adults.find(x => x.id === e.id) || null; };
+  // Still one of the pen's grown animals (or its young: list "babies"), checked again right before every feed, shear and hit.
+  const fresh = (p, e, list = "adults") => look(p)[e.name]?.[list].find(x => x.id === e.id) || null;
 
   // Something that doesn't make animals follow the bot, and does nothing when used on a gate.
   const holdNeutral = () => { const h = lib("hands"); return h.holdSafe(bot, { isFood: (b, i) => h.isPlainFood(b, i) && !A.FEED.has(i.name) }); };
@@ -175,6 +176,21 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     await restock(p);
     return r;
   }
+  // ---- Feeding the young (1.0.7): each feeding takes a tenth off the time they still need to grow. Breeding
+  // comes first, storage keeps youngFloor of every feed, and with too little food for the bots nobody's meal goes to an animal.
+  const edible = name => !!bot.registry?.foodsByName?.[name];
+  // How much of this feed storage can spare for them (nothing when its stock can't be read).
+  // Below 0: storage is under what has to stay there.
+  function spare(p, feed) {
+    if (edible(feed) && foodNeed() > 0) return -1;
+    try { const n = shared().storage.stock(feed); return Number.isFinite(n) ? n - p.youngFloor : -1; } catch { return -1; }
+  }
+  // Carried feed that stays for breeding: one for every grown animal that eats it.
+  const forBreeding = (p, feed) => Math.max(8, Object.entries(look(p)).reduce((n, [k, s]) => n + (p.animals[k]?.on && p.animals[k].breed && ANIMALS[k].feed.includes(feed) ? s.adults.length : 0), 0));
+  const feedingsLeft = (p, e) => { const y = desk.young.get(e.id); return !y ? p.youngFeeds : y.no > 2 || y.until > now() ? 0 : Math.max(0, p.youngFeeds - y.n); };
+  // Is there a use for grown ones: something to kill, shear or lay for, or a breeding stock that isn't full?
+  const growWanted = (p, n, a, c) => !!a.feedYoung && ANIMALS[n].feed.length > 0 && (c.adults < a.keep || (a.kill && A.wanted(n, a, "kill", stock, foodLeft(p))) || (a.shear && A.wanted(n, a, "shear", stock)) || A.wanted(n, a, "lay", stock));
+  let nextYoungTrip = 0;
   // ---- The sword: Fire Aspect always, then the most Looting, then the most Sharpness.
   function rate(it) {
     if (!/_sword$/.test(it?.name || "") || (it.maxDurability && it.maxDurability - (it.durabilityUsed || 0) < 20)) return -1;
@@ -212,6 +228,18 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
         const best = feeds.filter(x => has(x)).sort((x, y) => st.stock(y) - st.stock(x))[0];
         if (best) out.push({ item: best, need: p.feedCarry });
       }
+      // The young: only what storage can spare, worth a trip of its own from 10 feedings on and at most every 5 minutes.
+      if (c && growWanted(p, n, a, c) && (home || nextYoungTrip <= now())) {
+        const young = inPen(p) ? look(p)[n]?.babies || [] : null;
+        const want = young ? young.reduce((s, e) => s + feedingsLeft(p, e), 0) : c.babies * p.youngFeeds;
+        const enough = feeds.some(x => spare(p, x) >= 0 && carried(x) - forBreeding(p, x) >= Math.min(10, want));
+        const best = feeds.filter(open).map(x => [x, spare(p, x)]).sort((x, y) => y[1] - x[1])[0];
+        const slots = (bot.inventory.emptySlotCount?.() ?? 36) - p.freeSlots - 2 + (home ? 0 : items().filter(dump).length);   // the products go out first
+        if (want >= Math.min(10, p.youngFeeds) && !enough && best?.[1] >= 64) {
+          const o = out.find(x => x.item === best[0]), extra = Math.min(best[1], Math.max(64, Math.min(192, want)), Math.max(0, slots - Math.ceil((o?.need || 0) / 64)) * 64);
+          if (extra >= 64) { if (o) { if (!o.young) { o.need += extra; o.young = true; } } else out.push({ item: best[0], need: extra, young: true }); }
+        }
+      }
       if (n === "sheep" && pl?.shear && !items().some(i => i.name === "shears") && has("shears", { plain: false })) out.push({ item: "shears", need: 1, pick: () => true });
     }
     const mine = sword();
@@ -247,6 +275,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
         const u = st.unpack(s.item, s.need, { ...o, requester: "ranch" });
         if (u?.task) await Promise.race([u.wait(), nap(180000)]);
       }
+      if (s.young) nextYoungTrip = now() + 5 * 60000;
       const r = await T.chests.takeFromNetwork(bot, { api: st, item: s.item, need: s.need, pick: s.pick || null, chests: s.chests || null, exact: !!s.pick, goals, walk: freeWalk, check, by: "ranch", keepFree: 1, say });
       if (!r.got) { noStock.set(s.item, now() + 5 * 60000); log("warn", `Animal farming: no ${s.item} from storage: ${r.problems.join("; ") || "none loose"}`); }
     }
@@ -259,10 +288,10 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
   // ---- Work on one animal
   const boxDistance = e => lib("trade").villagers.boxDistance(bot, e);
   // Walk up to the animal; null when it's gone, no longer a grown animal of this pen, or can't be reached.
-  async function approach(p, e, ms = 12000) {
+  async function approach(p, e, ms = 12000, list = "adults") {
     const end = now() + ms;
     while (!mustStop() && now() < end) {
-      const cur = fresh(p, e); if (!cur) return null;
+      const cur = fresh(p, e, list); if (!cur) return null;
       if (boxDistance(cur) <= REACH) return cur;
       const q = cur.position;
       try { await walk(new goals.GoalNear(Math.floor(q.x), Math.floor(q.y + 0.01), Math.floor(q.z), 1), 5000); }
@@ -307,6 +336,33 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
       await pace("click", 150);
     }
     return made;
+  }
+  async function feedYoung(p, species, young) {
+    let n = 0;
+    for (const [k, y] of desk.young) if (now() - y.at > 30 * 60000) desk.young.delete(k);
+    for (const e of [...young].sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))) {
+      if (mustStop()) break;
+      if (claimedByOther(e) || !feedingsLeft(p, e)) continue;
+      desk.claims.set(e.id, { bot: id, until: now() + 60000 });
+      try {
+        while (!mustStop() && feedingsLeft(p, e)) {
+          const feed = items().filter(i => ANIMALS[species].feed.includes(i.name) && plain(i) && spare(p, i.name) >= 0 && carried(i.name) > forBreeding(p, i.name)).sort((a, b) => b.count - a.count)[0];
+          if (!feed) return n;
+          if (!await approach(p, e, 8000, "babies")) break;
+          try { await bot.equip(feed, "hand"); } catch { break; }
+          // Grown up while the bot got ready? Then it isn't fed here: a grown one would go into love mode.
+          const cur = fresh(p, e, "babies"); if (!cur) break;
+          const before = carried(feed.name), ok = await use(cur, () => carried(feed.name) < before);
+          const y = desk.young.get(e.id) || { n: 0, no: 0, until: 0 }; y.at = now(); desk.young.set(e.id, y);
+          if (!ok) { y.no++; y.until = now() + 60000; break; }   // it didn't eat: another minute, and not a fourth time
+          y.n++; n++; state.fedYoung++;
+          // It grew up just before that bite: it counts as a grown one that was fed, like in breed().
+          if (bot.entities[e.id] && A.ageOf(bot, bot.entities[e.id]) === "adult") { desk.fed.set(e.id, now() + COOLDOWN); desk.love.push(now()); break; }
+          await pace("click", 150);
+        }
+      } finally { desk.claims.delete(e.id); }
+    }
+    return n;
   }
   async function shear(p, sheep) {
     let n = 0;
@@ -434,6 +490,12 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
       }
       await collect(p);
     }
+    // The young last, when all breeding has had its feed.
+    for (const [n, a] of on) {
+      if (mustStop() || full(p)) break;
+      const s = look(p)[n];
+      if (s?.babies.length && growWanted(p, n, a, { adults: s.adults.length })) done += await feedYoung(p, n, s.babies);
+    }
     if (!mustStop()) await holdNeutral().catch(() => {});
     return done;
   }
@@ -553,6 +615,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
       if (a.breed && feed.length && c.adults < 2) return `needs two grown ${L} to breed`;
       if (pl.breed && !feed.some(x => carried(x))) return `no feed for ${L} (${feed.join(" or ").replace(/_/g, " ")})`;
       if (pl.shear && !items().some(i => i.name === "shears")) return "no shears";
+      if (c.babies && growWanted(p, n, a, c) && !feed.some(x => spare(p, x) >= 0)) return `not feeding the young ${L}: ${feed.some(x => edible(x)) && foodNeed() > 0 ? "food is short" : `storage has less than the ${p.youngFloor} ${feed.join(" or ").replace(/_/g, " ")} that stay there`}`;
       if (a.breed && pl.wantKill && !pl.kill && !A.roomIn(bot, areaOf(p), p.chunkMax)) return `the chunk is full (${p.chunkMax} animals), waiting for the young ones to grow`;
       if (a.kill && !pl.wantKill) return `${L} at the stock target`;
       return null;
@@ -586,6 +649,6 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     tripWanted = reason; for (const d of [...naps]) d();
     return p;
   }
-  return { start, stop, requestTrip, state, view: () => ({ ...state, empty: bot.inventory?.emptySlotCount?.() ?? null }), _: { enter, kill, breed, look, step, shopping, sword, rate, sweepRisk, around, tally } };
+  return { start, stop, requestTrip, state, view: () => ({ ...state, empty: bot.inventory?.emptySlotCount?.() ?? null }), _: { enter, kill, breed, look, step, shopping, sword, rate, sweepRisk, around, tally, feedYoung } };
 }
 module.exports = { createRunner };

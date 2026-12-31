@@ -5,7 +5,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { spawnSync } = require("child_process");
+const { execFile } = require("child_process");
 const { readZip } = require("../plugins/zip");
 
 const ROOT = path.resolve(__dirname, "../../..");
@@ -53,23 +53,26 @@ function missingPackages(pkg, root) {
 }
 
 // Syntax-check the server-side JavaScript so an obvious mistake is refused at upload
-// time instead of costing a restart and a rollback.
-function syntaxErrors(dir) {
+// time instead of costing a restart and a rollback. rc.163: a few files at a time beside the running
+// program, which stood still for all of them before (every bot with it).
+const CHECKS = 4;
+const checkFile = file => new Promise(done => execFile(process.execPath, ["--check", file], { encoding: "utf8", timeout: 15000 }, (error, out, stderr) => done({ error, stderr })));
+async function syntaxErrors(dir) {
   const files = listFiles(path.join(dir, "src")).filter(f => f.endsWith(".js"));
   const errors = [];
-  for (const rel of files) {
-    const r = spawnSync(process.execPath, ["--check", path.join(dir, "src", rel)], { encoding: "utf8", timeout: 15000 });
-    if (r.status !== 0) {
+  const next = async () => { for (let rel; errors.length < 3 && (rel = files.shift());) {
+    const r = await checkFile(path.join(dir, "src", rel));
+    if (r.error) {
       const lines = String(r.stderr || r.error?.message || "").split("\n").map(l => l.trim()).filter(Boolean);
       const where = (lines[0] || "").match(/:(\d+)$/)?.[1];
       errors.push(`src/${rel}${where ? ` line ${where}` : ""}: ${lines.find(l => /Error\b/.test(l)) || "syntax error"}`);
     }
-    if (errors.length >= 3) break;
-  }
-  return errors;
+  } };
+  await Promise.all(Array.from({ length: CHECKS }, next));
+  return errors.slice(0, 3);
 }
 
-function stageZip(buffer, { root = ROOT, dataDir } = {}) {
+async function stageZip(buffer, { root = ROOT, dataDir } = {}) {
   const p = paths(root, dataDir);
   const files = readZip(buffer)
     .map(e => ({ ...e, parts: cleanPath(e.name) }))
@@ -97,7 +100,7 @@ function stageZip(buffer, { root = ROOT, dataDir } = {}) {
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, e.data());
     }
-    const errors = syntaxErrors(incoming);
+    const errors = await syntaxErrors(incoming);
     if (errors.length) throw new Error(`The new core has errors, so it was not staged: ${errors.join("; ")}`);
     const current = readJson(path.join(p.core, "package.json")) || {};
     const info = { version: pkg.version || null, build: buildId(incoming), uploadedAt: new Date().toISOString(), files: files.length,

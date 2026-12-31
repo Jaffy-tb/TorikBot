@@ -7,7 +7,7 @@ const created=[];
 stub('mineflayer',{createBot(opts){const b=new EventEmitter();b.opts=opts;b.loadPlugin=()=>{};b.end=r=>{setImmediate(()=>b.emit('end',r));};b.quit=b.end;created.push(b);return b;}});
 stub('mineflayer-pathfinder',{pathfinder:{},Movements:function(){return {exclusionAreasStep:[]};},goals:{}});
 stub('../src/bot/movement-test',{install(){},busy:()=>false});
-stub('../src/bot/auto-login',{install:()=>null,redactor:()=>t=>t});
+stub('../src/bot/auto-login',{ACCOUNT_LIMIT:/too many accounts/i,install:()=>null,redactor:()=>t=>t});
 const vpn=require('../src/bot/vpn');
 test('auto pick prefers the VPN fewest bots use and skips ones that failed for this bot',()=>{
  vpn._inUse.clear();vpn._failures.clear();
@@ -48,4 +48,25 @@ test('what the server offers for download goes through the VPN this connection u
  const b=createSession({id:9,name:'B',username:'B',auth:'offline',vpn:null});b.start();
  await assert.rejects(created[1].torikFetch('http://packs.example/p.zip'),/direct/);
  a.stop();b.stop();
+});
+// rc.161: 9 losses in 15 minutes, and the same VPN after each.
+const losses=require('../src/bot/losses');
+async function drops(t,how,{others=0,times=3,id=20}={}){
+ vpn._inUse.clear();vpn._failures.clear();losses._reset();created.length=0;t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:1e12});
+ const {createSession}=require('../src/bot/session'),s=createSession({id,name:'L',username:'L',auth:'offline',vpn:'auto'}),used=[];
+ t.mock.method(Math,'random',()=>0);s.start();
+ for(let i=0;i<times;i++){const b=created.at(-1);used.push(s.getState().vpnActive);b.entity=null;b.pathfinder={setMovements(){},setGoal(){}};b.clearControlStates=()=>{};b.emit('login');b.emit('spawn');t.mock.timers.tick(60000);
+  how(b);b.emit('end',b.why||'socketClosed');for(let o=1;o<=others;o++)losses.lost(100+o,'other',false);t.mock.timers.tick(15000);}
+ const last=s.getState();s.stop();t.mock.timers.reset();return {used,next:last.vpnActive,cooling:!!vpn._failures.size,last};
+}
+test('three losses in a few minutes: another VPN; also when the server only says "Timed out"',async t=>{
+ for(const how of [()=>{},b=>b.emit('error',new Error('read ECONNRESET')),b=>b.emit('kicked','"Timed out"',true),b=>b.emit('kicked','"An internal error occurred in your connection."',true),b=>{b.emit('error',new Error('client timed out after 30000 milliseconds'));b.why='keepAliveError';}]){const r=await drops(t,how);assert.equal(new Set(r.used).size,1);assert.ok(r.next);assert.notEqual(r.next,r.used[0]);}
+ const two=await drops(t,()=>{},{times:2});assert.equal(two.next,two.used[0]);
+});
+test('what the server says, what TorikBot ends itself and what hits everybody is not the VPN',async t=>{
+ for(const how of [b=>b.emit('kicked','"Server is restarting"',true),b=>b.emit('kicked','"You are already connected to this proxy!"',true),b=>b.emit('kicked','"Login timed out"',true),b=>{b.why='Cancelled with unresolved inventory window';}]){const r=await drops(t,how,{times:4});assert.equal(r.cooling,false);assert.equal(r.next,r.used[0]);}
+ const all=await drops(t,()=>{},{others:2,times:4});assert.equal(all.cooling,false);
+});
+test('the account limit is still a stop',async t=>{
+ const r=await drops(t,b=>b.emit('kicked','"Too many accounts registered from your IP"',true),{times:1});assert.equal(r.last.enabled,false);assert.equal(created.length,1);assert.equal(r.cooling,false);
 });

@@ -7,6 +7,7 @@ const fs = require("node:fs"), path = require("node:path"), crypto = require("no
 const MINUTE = 60 * 1000;
 const RETRY = [10 * MINUTE, 20 * MINUTE, 60 * MINUTE];   // how long automatic installing waits after a failed download
 const AGAIN = 24 * 60 * MINUTE;   // after an update that did not install: once a day, and at every start
+const BLOCKED = 60 * MINUTE;       // after one that another program was in the way of: 1, 2, 4, ... hours
 const QUIET = 5 * MINUTE, LATEST = 30 * MINUTE, NOTICE = MINUTE;   // moment()
 
 // -1, 0 or 1. 1.1.0 is newer than 1.1.0-beta.5, which is newer than 1.1.0-beta.4. null: not a version.
@@ -51,11 +52,17 @@ function moment({ now, since, used, inView, told }) {
 
 // source: update-source.js. saved/save: the window's own settings. onChange(state) after every step.
 function create({ edition, version, folder, source, saved, save, onChange = () => {}, log = () => {}, run = spawn, system = WINDOWS, onInstalled = null }) {
-  const state = { version, latest: null, notes: "", step: "idle", percent: 0, error: "", checkedAt: null, ready: null, installsAt: null };   // ready: the version that is downloaded and checked; step: idle, checking, downloading, installing
+  const state = { version, latest: null, notes: "", step: "idle", percent: 0, error: "", checkedAt: null, ready: null, installsAt: null, blocked: "" };   // ready: the version that is downloaded and checked; blocked: what was in the way of the last try; step: idle, checking, downloading, installing
   const set = change => { Object.assign(state, change); onChange(state); };
-  let found = null, busy = null, installing = null, waitUntil = 0, failed = 0, readyAt = 0, unreachable = 0, told = "";
+  let found = null, busy = null, installing = null, waitUntil = 0, failed = 0, readyAt = 0, unreachable = 0, told = "", running = false;   // running: an installer is at work
   // One line for each update: from, to, who started it, what came of it.
   const report = (to, by, result) => { const line = `Update ${version} -> ${to}, ${by || "by button"}: ${result}`; if (line !== told) log(told = line); };
+
+  // Why the installer changed nothing, in its own words (installer.iss): "" without a word from it.
+  const problemFile = path.join(path.dirname(folder), "update-problem.txt");
+  const problem = () => { try { const text = fs.readFileSync(problemFile, "utf8"); fs.rmSync(problemFile, { force: true }); return text.replace(/^\uFEFF/, "").trim().slice(0, 500); } catch { return ""; } };
+  // Remembers that another program was in the way, so the next try comes sooner than after a real failure.
+  const blocked = why => { set({ blocked: why }); const last = saved.installing; if (last) save({ installing: { ...last, blocked: (last.blocked || 0) + 1 } }); };
 
   async function look() {
     set({ step: "checking", error: "" });
@@ -109,16 +116,17 @@ function create({ edition, version, folder, source, saved, save, onChange = () =
   // by: "automatic" or "by button", for the log.
   async function install({ how = "shown", by = "by button" } = {}) {
     const { u, file } = await fetch(by);
-    save({ installing: { version: u.version, from: version, by, at: Date.now() } });
-    set({ step: "installing", installsAt: null });
-    const failure = why => { set({ step: "idle", error: why }); report(u.version, by, `not installed (${why})`); };
+    problem();   // an old one
+    save({ installing: { version: u.version, from: version, by, at: Date.now(), blocked: saved.installing?.version === u.version ? saved.installing.blocked : 0 } });
+    set({ step: "installing", installsAt: null, blocked: "" });
+    const failure = why => { running = false; set({ step: "idle", error: why }); report(u.version, by, `not installed (${why})`); };
     try {
       await new Promise((ok, no) => {
         const child = run(...system.start(file, how), { detached: true, stdio: "ignore", cwd: path.dirname(folder) });
-        child.once("error", no); child.once("spawn", () => { child.unref(); ok(); });
+        child.once("error", no); child.once("spawn", () => { running = true; child.unref(); ok(); });
         // Still here when the installer has ended: it stopped before it could replace anything.
         // onInstalled: this program goes on while the update is installed, and starts again after it.
-        child.once("exit", code => onInstalled && code === 0 ? onInstalled() : setTimeout(() => failure("The update was not installed"), 3000).unref?.());
+        child.once("exit", code => onInstalled && code === 0 ? onInstalled() : setTimeout(() => { const why = problem(); if (why) blocked(why); failure(why || "The update was not installed"); }, 3000).unref?.());
       });
     } catch (e) { failure(e.message); throw e; }
   }
@@ -127,20 +135,22 @@ function create({ edition, version, folder, source, saved, save, onChange = () =
   function outcome() {
     const last = saved.installing; if (!last) return null;
     const line = result => log(`Update ${last.from || "an older version"} -> ${last.version}, ${last.by || "by button"}: ${result}`);
-    if (compare(version, last.version) >= 0) { save({ installing: null }); fs.rmSync(folder, { recursive: true, force: true }); line("installed"); return "installed"; }
+    if (compare(version, last.version) >= 0) { save({ installing: null }); fs.rmSync(folder, { recursive: true, force: true }); problem(); line("installed"); return "installed"; }
     if (last.told) return null;
-    save({ installing: { ...last, told: true } }); line(`not installed, still ${version}`); return "failed";
+    const why = problem();
+    save({ installing: { ...last, told: true } }); if (why) blocked(why);
+    line(`not installed, still ${version}${why ? ` (${why})` : ""}`); return "failed";
   }
   // May it be installed without anybody asking? atStart: the program was just started, by a person.
   function due({ atStart = false } = {}) {
     if (!found || installing || source.page?.(found.described)) return false;
     if (atStart) return true;
     const last = saved.installing;
-    return Date.now() >= waitUntil && !(last?.version === found.version && Date.now() - (last.at || 0) < AGAIN);
+    return Date.now() >= waitUntil && !(last?.version === found.version && Date.now() - (last.at || 0) < (last.blocked ? Math.min(AGAIN, BLOCKED * 2 ** (last.blocked - 1)) : AGAIN));
   }
   return { state, set, look: () => alone(look), fetch: by => alone(() => fetch(by)), outcome, due,
-    // Waits for a check or a download under way, then installs. Pressing twice installs once.
-    install: o => installing ||= (async () => { while (busy) await busy.catch(() => {}); return alone(() => install(o)); })().finally(() => { installing = null; }),
+    // Waits for a check or a download under way, then installs. Pressing twice installs once, also while the installer is already at work.
+    install: o => running ? Promise.resolve() : installing ||= (async () => { while (busy) await busy.catch(() => {}); return alone(() => install(o)); })().finally(() => { installing = null; }),
     get found() { return found; }, get page() { return found ? source.page?.(found.described) || null : null; },
     // When to look for a new version again: soon after the website could not be reached, else as usual.
     nextLook: usual => unreachable ? Math.min(usual, 5 * MINUTE * 2 ** Math.min(unreachable - 1, 6)) : usual };

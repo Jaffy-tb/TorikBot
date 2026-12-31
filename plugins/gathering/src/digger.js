@@ -5,7 +5,7 @@ const { heldByOther } = require("./hold");
 
 const REACH = 4.4, SAFE_FALL = 3;
 const OFF_MINUTES = [10, 20, 40, 60];
-function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded = () => false, stats, say, log = () => {}, now = Date.now }) {
+function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded = () => false, eating = () => false, stats, say, log = () => {}, now = Date.now }) {
   let unanswered = 0, offUntil = 0, offTimes = 0;
   const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
   const inReach = p => eye().distanceTo(p.offset(0.5, 0.5, 0.5)) <= REACH;
@@ -52,6 +52,8 @@ function createDigger({ bot, run, cfg, speed, tools, handling, terrain, guarded 
     if (!terrain.mayBreak(block) || guarded(pos)) return "failed";
     const pick = tools.forBlock(block);
     if (!pick.ok) return "notool";
+    // A tool in the hand now would spoil the bite it is taking. Not when sand buries it or its air runs out.
+    for (let i = 0; i < 60 && !anyway && !((bot.oxygenLevel ?? 20) < 15) && eating(); i++) await run.pause(50);
     if (!pick.any && !(await run.race(handling.hold(pick.item)))) {
       if (pick.item) { await run.pause(300); return "failed"; }   // never fall back to a fist
     }

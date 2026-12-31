@@ -5,14 +5,14 @@
   const xyz = p => p ? `${p.x} ${p.y} ${p.z}` : "";
   const num = n => n == null ? "?" : Number(n).toLocaleString();
   const words = c => Object.entries(c || {}).map(([n, x]) => `${x.adults} grown + ${x.babies} baby ${n}${x.unknown ? ` + ${x.unknown} left alone` : ""}`).join(", ");
-  const NUMS = ["chunkMax", "freeSlots", "deliverIdleAt", "feedCarry", "leaveAt", "returnWaitSeconds", "walkMax", "idleSeconds"];
+  const NUMS = ["chunkMax", "freeSlots", "deliverIdleAt", "feedCarry", "youngFeeds", "youngFloor", "leaveAt", "returnWaitSeconds", "walkMax", "idleSeconds"];
 
   function statusLine(b) {
     const w = b.work;
     if (!b.pen) return b.storageBot ? "Storage bot (can't farm animals)" : b.otherJob ? (/[.]$/.test(b.otherJob) ? b.otherJob : `Busy ${b.otherJob}`) : "Not farming animals";
     if (b.paused) return "Paused for another job (back to the animals after)";
     if (!w) return b.status === "online" ? "Starting…" : "Waiting for the bot to connect";
-    return [w.detail || w.status, words(w.counts), w.bred && `${w.bred} pairs bred`, w.sheared && `${w.sheared} sheared`, w.killed && `${w.killed} killed`, w.delivered && `${w.delivered} delivered`, w.food && `food request: ${w.food}`, b.empty != null && `${b.empty} empty slots`].filter(Boolean).join(" · ");
+    return [w.detail || w.status, words(w.counts), w.bred && `${w.bred} pairs bred`, w.fedYoung && `${w.fedYoung} feedings for the young`, w.sheared && `${w.sheared} sheared`, w.killed && `${w.killed} killed`, w.delivered && `${w.delivered} delivered`, w.food && `food request: ${w.food}`, b.empty != null && `${b.empty} empty slots`].filter(Boolean).join(" · ");
   }
   function formHtml(animals) {
     const check = (n, k, t) => `<label class="inline"><input type="checkbox" data-a="${n}" data-k="${k}"> ${t}</label>`;
@@ -22,7 +22,7 @@
         <td style="padding:8px 12px 8px 0">${check(n, "on", `<b>${a.label}</b>`)}<div class="muted">${a.feed.length ? `eats ${a.feed.map(f => f.replace(/_/g, " ")).join(", ")}` : "the bot can't breed these"}</div></td>
         <td style="padding:8px 12px 8px 0"><input type="number" min="2" max="200" data-a="${n}" data-k="keep" style="${inp};width:5em"></td>
         <td style="padding:8px 12px 8px 0"><input type="number" min="2" max="400" data-a="${n}" data-k="max" style="${inp};width:5em"></td>
-        <td style="padding:8px 12px 8px 0">${a.feed.length ? `${check(n, "breed", "Breed")}<br>` : ""}${check(n, "kill", "Kill extras")}${n === "sheep" ? `<br>${check(n, "shear", "Shear")}` : ""}</td>
+        <td style="padding:8px 12px 8px 0">${a.feed.length ? `${check(n, "breed", "Breed")}<br>${check(n, "feedYoung", "Feed the young")}<br>` : ""}${check(n, "kill", "Kill extras")}${n === "sheep" ? `<br>${check(n, "shear", "Shear")}` : ""}</td>
         <td style="padding:8px 0">${goals.map(([k, p]) => `<label style="display:block">${p.label} <input type="number" min="0" data-a="${n}" data-t="${k}" placeholder="no limit" style="${inp};width:8em"> <span class="muted" data-stock="${n}.${k}"></span></label>`).join("")}</td></tr>`;
     }).join("");
     return `<form class="bot-form rn-form">
@@ -37,8 +37,11 @@
       <p class="muted" style="grid-column:1/-1;margin:0">The bot shuts the gate behind it and leaves with /home, so the gate is only open while it walks in. A pit pen needs no gate: the bot drops in, and it can climb out over a fence post with a carpet on top.</p>
       ${h3("Animals")}
       <label>Most animals per chunk (the server's limit)<input name="chunkMax" type="number" min="2" max="500"></label><span></span>
-      <p class="muted" style="grid-column:1/-1;margin:0">It never breeds past the chunk limit. Every animal in the chunk counts, babies and animals outside the pen too. It breeds up to "most in the pen" and kills only grown animals above the breeding stock. Once every stock target you set for an animal is met, it stops killing that animal and only keeps the breeding stock. Babies and other mobs are never touched. It kills with a Fire Aspect sword, the one with the highest Looting in storage, so meat comes out cooked.</p>
+      <p class="muted" style="grid-column:1/-1;margin:0">It never breeds past the chunk limit. Every animal in the chunk counts, babies and animals outside the pen too. It breeds up to "most in the pen" and kills only grown animals above the breeding stock. Once every stock target you set for an animal is met, it stops killing that animal and only keeps the breeding stock. Babies are never hurt, and other mobs are left alone. It kills with a Fire Aspect sword, the one with the highest Looting in storage, so meat comes out cooked.</p>
       <div style="grid-column:1/-1;overflow-x:auto"><table style="border-collapse:collapse;width:100%"><thead><tr style="text-align:left"><th>Animal</th><th>Breeding stock</th><th>Most in the pen</th><th>Do</th><th>Stock target (in storage now)</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <label>Feedings for each young animal (each takes a tenth off the time it still needs: 10 make about 7 minutes out of 20)<input name="youngFeeds" type="number" min="1" max="40"></label>
+      <label>Feed the young only while storage has more of that feed than<input name="youngFloor" type="number" min="0"></label>
+      <p class="muted" style="grid-column:1/-1;margin:0">"Feed the young" makes them grow faster, one piece of feed at a time. Breeding always comes first. It is off to begin with, because it uses up wheat, carrots, potatoes or seeds that you may want for something else.</p>
       <label style="grid-column:1/-1">Never touch animals named (comma between names)<input name="protectNames"></label>
       <label class="inline" style="grid-column:1/-1"><input name="foodRequests" type="checkbox"> <b>Also farm for food requests.</b> When food is asked for, or the Food chests are low and storage can't fill them, it kills for meat even if the stock targets are met. The breeding stock always stays.</label>
       ${h3("Night")}

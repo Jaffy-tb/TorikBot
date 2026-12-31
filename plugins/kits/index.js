@@ -10,6 +10,7 @@
 // Needs core rc.50, Auto anvil 1.1.0 (borrow/request), storage 1.21.1 (ProjectE items by key),
 // crafting 1.5.0 (ProjectE recipes), XP farm 1.0.7+.
 const store = require("./src/store");
+const missing = require("./src/missing");
 const { createRunner, newTeam } = require("./src/runner");
 const lib = require("./src/core-lib");
 let stopAll = () => {}, stopWatch = () => {};
@@ -51,7 +52,7 @@ module.exports = {
     const isGear = item => GEAR.test(CI().baseOf(item));
     const stackSize = item => registry()?.itemsByName?.[CI().baseOf(item)]?.stackSize || 64;
     const label = item => CI().isKey(item) ? CI().labelOf(item) : registry()?.itemsByName?.[item]?.displayName || item;
-    const s = store.create(ctx.db, { itemName, stackSize, isGear });
+    const s = store.create(ctx.db, { itemName, stackSize, isGear }), miss = missing.create(s);
     try { const n = s.recoverInterrupted(); if (n) ctx.log("info", `Kits: ${n} order${n === 1 ? "" : "s"} stopped by a restart went back to the queue`); } catch (e) { ctx.log("warn", `Kits: requeueing interrupted orders: ${e.message}`); }
 
     // The kits bot: its own (Kits page).
@@ -127,6 +128,9 @@ module.exports = {
       });
     } catch {}
     ctx.bots.onConnect((bot, b) => {
+      // 1.1.44: replaced before its "end" came (a changed VPN), on a core older than rc.174: the runner
+      // went on with the dead connection for an hour, and none was started for the new one.
+      if (live.has(b.id) && live.get(b.id) !== bot) { if (runnerBot === b.id) end(); endHelper(b.id); }
       live.set(b.id, bot);
       lib("trade").books.watchRegistry(bot, list => { serverEnchants = list; });
       bot.once("end", () => { if (live.get(b.id) !== bot) return; live.delete(b.id); if (runnerBot === b.id) end(); endHelper(b.id); });
@@ -201,8 +205,9 @@ module.exports = {
       const id = botId(), bot = live.get(id);
       return {
         config: s.config(), defaults: store.DEFAULTS, running: s.running(), shulkers: store.SHULKERS,
-        gear: s.gear().map(g => ({ ...g, label: label(g.item), estimate: estimate(g) })),
-        kits: s.kits().map(k => ({ ...k, slots: s.slotsOf(k), extras: k.extras.map(x => ({ ...x, label: label(x.item) })) })),
+        missing: miss.list(), mustNames: [...missing.MUST], mustItems: [...missing.MUST_ITEMS],
+        gear: s.gear().map(g => ({ ...g, enchants: g.enchants.map(e => ({ ...e, must: missing.mustEnchant(e) })), label: label(g.item), estimate: estimate(g) })),
+        kits: s.kits().map(k => ({ ...k, slots: s.slotsOf(k), extras: k.extras.map(x => ({ ...x, must: missing.mustExtra(x), label: label(x.item) })) })),
         orders: s.orders(), job: runner ? runner.view() : null,
         helpers: (s.config().helpers || []).map(hid => { const h = helpers.get(hid), b = live.get(hid); return { id: hid, name: nameOf(hid), online: !!b?.entity, xp: b?.experience?.level ?? null, xpReady: shared.xpfarm?.ready ? shared.xpfarm.ready(hid) : null, job: h ? h.runner.view() : null }; }),
         bots: ctx.bots.list().filter(b => !b.storageBot).map(b => ({ id: b.id, name: b.name })),
@@ -237,6 +242,15 @@ module.exports = {
       s.removeOrder(id);
     }));
     ctx.http.post("/kits/orders/:id/retry", handle(req => { if (!s.updateOrder(Number(req.params.id), { status: "queued", retryAt: null, message: "queued again" })) throw fail(404, "No such order"); }));
+    // Don't wait any longer for something missing: the kits that can go without it do so from now on.
+    ctx.http.post("/kits/missing/:key/leave-out", handle(req => {
+      const k = String(req.params.key), r = miss.get(k);
+      if (!r) throw fail(404, "That isn't missing any more");
+      if (s.config().leaveOut === false) throw fail(409, 'Tick "Make a kit without what can\'t be had for a while" in the settings first');
+      miss.leaveNow(k);
+      for (const o of s.orders()) if (o.status === "waiting") s.updateOrder(o.id, { retryAt: null });
+      return { message: `Kits are made without ${r.what} until it's there again` };
+    }));
     // Packing spot = on top of the block the bot looks at. Output chest = the chest it looks at.
     ctx.http.post("/kits/pack-here", handle(() => {
       const hit = botOf().blockAtCursor?.(5);

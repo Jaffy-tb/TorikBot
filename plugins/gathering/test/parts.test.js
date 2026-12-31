@@ -20,6 +20,7 @@ test("words become blocks", () => {
   const t = catalog.resolve(registry, ["diamond", "nonsense"]); assert.equal(t.unknown.length, 1); assert.ok(t.items.has("diamond") && t.items.has("diamond_ore"));
   assert.deepEqual(catalog.resolve(registry, ["diamond", "iron"]).band, { low: -64, high: 72, best: -58 });
   assert.equal(catalog.resolve(registry, ["diamond", "sand"]).band, null);
+  assert.deepEqual(b("cobbled_deepslate"), ["deepslate", "cobbled_deepslate"]); for (const w of ["deepslate", "cobbled_deepslate"]) assert.ok(catalog.resolve(registry, [w]).layer.best < 0); for (const w of ["stone", "sand", "diamond"]) assert.equal(catalog.resolve(registry, [w]).layer, null);
   assert.equal(catalog.canGather(registry, "cobblestone"), true); assert.equal(catalog.canGather(registry, "diamond_sword"), false);
 });
 
@@ -98,4 +99,22 @@ test("the ghost check goes off for 10, then 20 minutes after six silent breaks, 
     await d.breakAt(new Vec3(0, 0, 0)); assert.equal(stats.ghosts, 6); assert.equal(stats.mined, 1); gone = false;
     clock = 11 * 60000; for (let i = 0; i < 6; i++) await d.breakAt(new Vec3(0, 0, 0)); assert.match(says[1], /20 minutes/);
   } finally { global.setTimeout = real; }
+});
+test("the digger waits with its tool while the bot takes a bite, but not when it is buried or out of air", async () => {
+  const { Vec3 } = require("vec3");
+  const held = []; let eats = true; const bot = { entity: { position: new Vec3(0, 0, 2), onGround: true }, oxygenLevel: 20, digTime: () => 10, dig: async () => {} };
+  const terrain = { at: () => ({ name: "stone" }), mayBreak: () => true, bringsDown: () => false, fallFrom: () => 0 };
+  const d = createDigger({ bot, run: createRun(), cfg: {}, speed: { delay: () => 5 }, tools: { forBlock: () => ({ ok: true, item: { name: "iron_pickaxe" } }) }, handling: { hold: async i => { held.push([i.name, eats]); return true; } }, terrain, eating: () => eats, stats: { mined: 0, ghosts: 0 }, say() {} });
+  const at = new Vec3(0, 0, 0); setTimeout(() => { eats = false; }, 250); assert.equal(await d.breakAt(at), "mined"); assert.deepEqual(held, [["iron_pickaxe", false]]);
+  eats = true; await d.breakAt(at, { anyway: true }); assert.deepEqual(held[1], ["iron_pickaxe", true]); bot.oxygenLevel = 8; await d.breakAt(at); assert.equal(held.length, 3);
+  bot.oxygenLevel = 20; const t = Date.now(); await d.breakAt(at); assert.ok(Date.now() - t > 2500 && Date.now() - t < 6000, "never for ever");
+});
+
+test("a poor place: one block of rock now and then doesn't make up for all the tries that lead nowhere, an ore does", () => {
+  const { createPlace } = require("../src/place"); let t = 0;
+  // Tries of a minute that end nowhere, and one block after every second of them: seven in a quarter of an hour.
+  const stay = (rock, every = 2) => { const p = createPlace({ plentiful: () => rock, band: () => !rock, now: () => t }), from = t; p.arrived(); for (let k = 1; k <= 60; k++) { t += 60000; p.trouble(60000); if (p.poor()) break; if (k % every === 0) p.mined(); } return (t - from) / 60000; };
+  assert.ok(stay(true) <= 3, "rock"); assert.equal(stay(false), 60, "an ore now and then is what it came for"); assert.ok(stay(false, 99) <= 12, "nothing at all");
+  const p = createPlace({ plentiful: () => true, now: () => t }); p.arrived(); for (let k = 0; k < 300; k++) { t += 2000; p.mined(); if (k % 9 === 0) p.trouble(3000); assert.ok(!p.poor(), "a good place with a hitch now and then"); }
+  const q = createPlace({ now: () => t }); q.arrived(); for (let k = 0; k < 4; k++) q.trouble(); assert.ok(!q.poor(), "not in the first minute"); t += 61000; assert.ok(q.poor()); q.left(); q.arrived(); for (let k = 0; k < 4; k++) q.trouble(); t += 61000; assert.ok(!q.poor(), "more patient with the next one"); t += 30000; assert.ok(q.poor());
 });

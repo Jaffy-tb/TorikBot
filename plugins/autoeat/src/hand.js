@@ -29,7 +29,8 @@ async function toHand(bot, item) {
     report(bot, arrived() ? "click-ok" : "click-ignored", `${item.name} to the hotbar`);
     if (!arrived()) throw new Error(`the server didn't move ${item.name} to the hotbar`);
   }
-  if (place !== before) { bot.setQuickBarSlot(place); await pace(bot, "click", 80); }
+  // Compared with what is selected now: a job may have picked a tool since.
+  if (place !== bot.quickBarSlot) { bot.setQuickBarSlot(place); await pace(bot, "click", 80); }
   return before;
 }
 module.exports = { toHand };

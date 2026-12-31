@@ -27,8 +27,10 @@ fs.writeFileSync(path.join(probe, "index.js"), `const T = require("worker_thread
 }, shutdown() {} };`);
 const api = async (m, p, body) => { const r = await fetch(url + p, { method: m, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }), t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } if (!r.ok) throw new Error(`${m} ${p}: ${r.status} ${t.slice(0, 300)}`); return j; };
 const until = async (f, ms, what) => { let last; for (const end = Date.now() + ms; Date.now() < end;) { try { const v = await f(); if (v) return v; } catch (e) { last = e; } await wait(200); } throw new Error(`timed out: ${what} ${last?.message || ""}\n${out.slice(-2500)}`); };
-const start = async () => { exit = null; app = spawn(process.execPath, [path.resolve(__dirname, "../src/server.js")], { cwd: path.resolve(__dirname, "../.."), env, stdio: ["ignore", "pipe", "pipe"] }); for (const s of [app.stdout, app.stderr]) s.on("data", d => { out += d; }); app.on("exit", (c, by) => { exit = c ?? (process.platform === "win32" && by ? 0 : c); }); await until(() => api("GET", "/bots"), 40000, "the program"); };
-const stop = async () => { app.kill("SIGTERM"); await until(() => exit !== null || app.signalCode, 40000, "the end"); };
+// Windows ends a program at once on SIGTERM, so it is asked by message, as its window does (packaging/windows/window/stop-hook.js).
+const hook = path.join(dir, "stop-hook.js"); fs.writeFileSync(hook, 'process.on("message", m => { if (m === "stop") process.emit("SIGTERM", "SIGTERM"); }); process.channel?.unref();');
+const start = async () => { exit = null; app = spawn(process.execPath, ["--require", hook, path.resolve(__dirname, "../src/server.js")], { cwd: path.resolve(__dirname, "../.."), env, stdio: ["ignore", "pipe", "pipe", "ipc"] }); for (const s of [app.stdout, app.stderr]) s.on("data", d => { out += d; }); app.on("exit", c => { exit = c; }); await until(() => api("GET", "/bots"), 40000, "the program"); };
+const stop = async () => { app.send("stop"); await until(() => exit !== null || app.signalCode, 40000, "the end"); };
 const states = async () => Object.fromEntries((await api("GET", "/bots")).bots.map(b => [b.name, b.state])), online = async (...names) => { const s = await states(); return names.every(n => s[n].status === "online"); };
 const look = n => api("GET", `/probe/${ids[n]}`), where = async n => (await look(n)).main ? "main" : "thread", names = ["keeper", "idle", "auto", "digger", "miner"];
 const setting = (key, v) => { const db = new Database(env.DB_PATH); db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, typeof v === "string" ? v : JSON.stringify(v)); db.close(); };
@@ -51,7 +53,9 @@ test("switched on, the bots that only gather are written down; they move at the 
   assert.deepEqual(saved("core_threads_bots").sort(), [ids.digger, ids.miner].sort()); await stop(); assert.equal(exit, 0);
   await start(); await until(() => online(...names), 40000, "all online"); assert.deepEqual(await Promise.all(names.map(where)), ["main", "main", "main", "thread", "thread"]);
   const t = await until(async () => { const t = (await api("GET", "/system/health")).threads; return t[0]?.ready && t; }, 10000, "ready"); assert.deepEqual([t.length, t[0].name, t[0].work], [1, "Gathering", true]);
-  assert.equal((await api("GET", "/gathering")).bots.filter(b => b.running).length, 3, "one page for all of them");
+  // Only the program that runs a bot knows its pickaxes. (Whether it still gathers says nothing: with nothing set to gather it stops by itself within a second or so.)
+  assert.deepEqual((await api("GET", "/gathering")).bots.filter(b => !Array.isArray(b.pickaxes)).map(b => b.name), [], "one page for all of them");
+  for (const page of ["controller", "crafting", "smelting"]) assert.deepEqual((await api("GET", `/${page}`)).bots.filter(b => !b.online).map(b => b.name), [], `${page}: the ones in the thread are in the game too`);
 });
 test("what a bot in the thread leaves in a chest is in the storage's list, as if a bot of the main program had left it", T, async () => {
   const items = [[0, "diamond", 40], [3, "diamond", 24], [5, "iron_pickaxe", 1]], c = ids.chest, rows = () => { const db = new Database(env.DB_PATH, { readonly: true }), r = db.prepare("SELECT slot,fingerprint,item_name,display_name,item_json,count FROM chest_contents WHERE chest_id=? ORDER BY slot").all(c); db.close(); return r; };

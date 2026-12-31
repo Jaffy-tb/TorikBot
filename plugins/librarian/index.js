@@ -6,6 +6,8 @@ const store = require("./src/store");
 const { runCycle, scan } = require("./src/runner");
 const { villagerProfession } = require("./src/professions");
 const books = require("./src/books");
+const home = require("./src/home");
+const { spare } = require("./src/floors");
 const { CONTAINERS } = require("./src/chests");
 let stopAll = () => {}, stopWatch = () => {};
 const fenceLib = () => require("./src/core-lib")("trade").fence;
@@ -69,21 +71,19 @@ module.exports = {
 
 
     // The owner (2026-12-14): the bot was far outside its walking area, near the
-    // world spawn (it died, or the server moved it). Try the home command once per stretch
-    // away; the walking area is checked again after it.
+    // world spawn (it died, or the server moved it). The home command, and the walking area is checked again after it.
     const where = p => `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
-    async function comeHome(id, bot, say) {
-      const x = st(id);
-      if (x.homeTried && Date.now() - x.homeTried < 60 * 60000) return false;   // once an hour at most
-      x.homeTried = Date.now();
-      const cmd = s.homeCommand();
-      say(`the bot is at ${where(bot.entity.position)}, away from its walking area (did it die?); trying ${cmd}`, "alert");
-      ctx.log("warn", `[${nameOf(id)}] Librarian: bot is at ${where(bot.entity.position)}, outside its walking area; trying ${cmd}`);
-      try {
-        const moved = await require("./src/core-lib")("teleport").teleportStill(bot, cmd, { interrupted: () => x.cancel || live.get(id) !== bot, say });
-        if (moved) ctx.log("info", `[${nameOf(id)}] Librarian: ${cmd} took the bot to ${where(bot.entity.position)}`);
-        return moved;
-      } catch { return false; }
+    const held = (id, bot) => home.heldBy(bot, id, combat());
+    async function comeHome(id, bot, say, arrived) {
+      const x = st(id), cmd = s.homeCommand(), from = where(bot.entity.position);
+      const tried = await home.comeHome({ bot, x, command: cmd, arrived, say, held: () => held(id, bot), interrupted: () => x.cancel || live.get(id) !== bot,
+        homeStill: (...a) => {
+          say(`the bot is at ${from}, away from its walking area (did it die?); trying ${cmd}`, "alert");
+          ctx.log("warn", `[${nameOf(id)}] Librarian: bot is at ${from}, outside its walking area; trying ${cmd}`);
+          return require("./src/core-lib")("teleport").homeStill(...a);
+        } });
+      if (tried && bot.entity && arrived()) ctx.log("info", `[${nameOf(id)}] Librarian: the bot is back at ${where(bot.entity.position)}`);
+      return tried;
     }
 
     // ---- Anvil rush (the owner, 2026-12-17) ----
@@ -104,10 +104,18 @@ module.exports = {
           const f = fills[books.key(w.name)];
           if (!f || !(f.slots > 0)) continue;
           const floor = Math.ceil(f.slots * cfg.lowPercent / 100);
-          if (f.used < floor) needs.push({ name: w.name, level: w.minLevel, n: floor - f.used, who: `chest under ${cfg.lowPercent}% (${f.used}/${f.slots})` });
+          if (f.used < floor) needs.push({ name: w.name, level: w.minLevel, n: floor - f.used, low: true, who: `chest under ${cfg.lowPercent}% (${f.used}/${f.slots})` });
         }
       }
       return needs;
+    }
+
+    // Emeralds in storage (blocks count as 9) and on the bot; Infinity when storage can't say.
+    function emeraldsNow(bot) {
+      const api = globalThis.TorikBotShared?.storage;
+      let have = Infinity;
+      try { if (api?.stock) have = api.stock("emerald") + 9 * (api.stock("emerald_block") || 0); } catch {}
+      return have + bot.inventory.items().filter(i => i.name === "emerald").reduce((n, i) => n + i.count, 0);
     }
 
     async function run(id, reason, { only = null } = {}) {
@@ -130,20 +138,26 @@ module.exports = {
         if (combat()?.isEscaping?.(id)) throw new Error("Combat & safety is escaping from a player");
       };
       // 1.4.37: in the server's waiting world (core rc.157) it is near 0, 0 and nothing is there.
-      while (bot.torikParked || bot.torikWaiting) { try { check(); } catch (e) { x.running = false; throw e; } await new Promise(r => setTimeout(r, 250)); }
+      // 1.4.38: the same while Combat & safety has it (it ran from a mob and is on its way home).
+      const free = async () => { try { await home.whenFree({ bot, held: () => bot.torikWaiting || held(id, bot), check, say }); } catch (e) { x.running = false; throw e; } };
+      await free();
       if (!(await waitPlaced(bot))) {
         x.running = false;
         throw fail(409, "The server hasn't sent where the bot stands yet (it just joined). Try again in a moment.");
       }
       // 1.4.27 (2026-12-26: a bot had fallen well below the hall; the walk area
       // then grew down to take it in). Well below the hall but near it: go home first.
-      const hs = cfg.hallSpot, me = bot.entity.position;
-      if (hs && reason !== "scan" && me.y < hs.y - 8 && Math.hypot(me.x - hs.x, me.z - hs.z) < 300) {
-        ctx.log("warn", `[${nameOf(id)}] Librarian: the bot is at y ${Math.floor(me.y)}, well below the villager hall (y ${hs.y}); going home first`);
-        await comeHome(id, bot, say);
+      const hs = cfg.hallSpot;
+      const below = () => { const me = bot.entity.position; return !!hs && me.y < hs.y - 8 && Math.hypot(me.x - hs.x, me.z - hs.z) < 300; };
+      const arrived = () => !below() && !areaFor(bot, cfg).outside;
+      if (reason !== "scan" && below()) {
+        ctx.log("warn", `[${nameOf(id)}] Librarian: the bot is at y ${Math.floor(bot.entity.position.y)}, well below the villager hall (y ${hs.y}); going home first`);
+        await comeHome(id, bot, say, arrived); await free();
       }
-      let area = areaFor(bot, cfg);
-      if (area.outside && reason !== "scan" && await comeHome(id, bot, say)) area = areaFor(bot, cfg);
+      // Looked at again each time: Combat & safety may have brought it home meanwhile.
+      while (reason !== "scan" && bot.entity && !x.cancel && areaFor(bot, cfg).outside && await comeHome(id, bot, say, arrived)) await free();
+      if (!bot.entity || x.cancel) { x.running = false; check(); }
+      const area = areaFor(bot, cfg);
       const fence = area.fence;
       const outside0 = area.outside && !cfg.hallSpot ? `${area.outside}. No villager hall spot is set: stand the bot among the librarians and press "Set hall spot here"` : area.outside;
       const outside = outside0 && `${outside0} (the bot is at ${where(bot.entity.position)})`;
@@ -183,6 +197,18 @@ module.exports = {
           return null;
         }
         x.hardLogged = false;
+        // 1.4.41: the emeralds kept for kits: with nothing kits wait for, such a run takes nothing out of storage.
+        const total = emeraldsNow(bot), kitsWait = rush.some(n => n.who === "Kits" && n.waited !== false);
+        if (!kitsWait && spare(cfg, total, false, reason) <= 0) {
+          x.running = false; x.rushNext = Date.now() + 30000;
+          const msg = `Waiting: ${total} emeralds, and what is under ${(Number(cfg.hardEmeraldFloor) || 0) + cfg.kitsEmeralds} is kept for kits, which need no books now`;
+          s.setLast(id, { ok: true, finished: Date.now(), message: msg });
+          if (s.bots()[id] && reason === "timer") s.setNext(id, Date.now() + Math.max(5, cfg.cycleMinutes || 0) * 60000);
+          if (!x.keptLogged) { say(msg.toLowerCase(), "info"); ctx.log("info", `[${nameOf(id)}] Librarian: ${msg}`); }
+          x.keptLogged = true;
+          return null;
+        }
+        x.keptLogged = false;
       }
       // Emerald saver (2026-12-18: the librarian spent about 2,400 emeralds an hour, the stick
       // traders earn about 670, storage fell from 20,300 to 9,100 in 4 hours). With fewer than
@@ -219,7 +245,7 @@ module.exports = {
       const onDeath = () => { x.died = true; };
       bot.on("death", onDeath);
       try {
-        const r = await fenceLib().fenced(bot, fence, () => runCycle({ ...common, only, rush, keepSupplies: rush.length > 0, storage: globalThis.TorikBotShared?.storage || null, crafting: globalThis.TorikBotShared?.crafting || null }));
+        const r = await fenceLib().fenced(bot, fence, () => runCycle({ ...common, only, rush, needs: () => rushNeeds(), spare: forKits => spare(cfg, emeraldsNow(bot), forKits, reason), keepSupplies: rush.length > 0, storage: globalThis.TorikBotShared?.storage || null, crafting: globalThis.TorikBotShared?.crafting || null }));
         s.setLast(id, { ok: true, ...r });
         x.lastBought = r.bought;
         say(`done: ${r.message}`, r.problems.length ? "alert" : "info");
@@ -302,7 +328,7 @@ module.exports = {
       if (due) for (const key of Object.keys(s.bots())) {
         const id = Number(key), bot = live.get(id);
         if (!bot?.entity || !placed(bot) || st(id).running || info(id)?.state?.status !== "online") continue;
-        if (combat()?.isFighting?.(id) || combat()?.isEscaping?.(id)) continue;
+        if (combat()?.isFighting?.(id) || held(id, bot)) continue;
         const names = [...due].map(k => restock.get(k).name);
         for (const k of due) restock.delete(k);
         ctx.log("info", `[${nameOf(id)}] Librarian: restocking ${names.join(", ")} (books were taken)`);
@@ -314,7 +340,7 @@ module.exports = {
         const id = Number(key), bot = live.get(id), x = st(id);
         if (!bot?.entity || !placed(bot) || x.running || info(id)?.state?.status !== "online") continue;
         if (Date.now() < (x.rushNext || 0)) continue;
-        if (combat()?.isFighting?.(id) || combat()?.isEscaping?.(id)) continue;
+        if (combat()?.isFighting?.(id) || held(id, bot)) continue;
         run(id, "anvil rush", { only: new Set(rush.map(n => books.key(n.name))) }).catch(() => {});
         return;
       }
@@ -323,7 +349,7 @@ module.exports = {
         if (!bot?.entity || !placed(bot) || st(id).running || info(id)?.state?.status !== "online") continue;
         if (cfg.cycleMinutes <= 0 && j.nextAt !== 0) continue;
         if (Date.now() < (j.nextAt || 0)) continue;
-        if (combat()?.isFighting?.(id) || combat()?.isEscaping?.(id)) continue;
+        if (combat()?.isFighting?.(id) || held(id, bot)) continue;
         run(id, j.nextAt ? "timer" : "job started").catch(() => {});
       }
     });

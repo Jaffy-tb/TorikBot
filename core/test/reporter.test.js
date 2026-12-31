@@ -212,6 +212,12 @@ test("a dropped connection and a console word kept out of the chat are not repor
   assert.equal(seen("[Digger_99] Chat guard: refused coordinates in public chat; not sent"), 1, "coordinates are still reported");
   assert.equal(seen("Task #5 failed: Sorting stopped after 0/1 Drop-Off chests; the bot lost 64 and the chest gained 0 (sort_dropoffs)"), 1);
 });
+test("a server that hangs up at once, and a chest with a block on its lid, are not reported", () => {
+  const seen = m => make().preview([entry(m)]).length, chest = "[New base] Task #5 failed: Container Dump chest 2 (#12) did not open";
+  assert.equal(seen("[Alt] Minecraft bot error: Connection closed before the server sent a status response"), 0);
+  assert.equal(seen(`${chest}: cobbled_deepslate stands on its lid at 12,12,12. Take it away, or put a slab or glass there`), 0);
+  assert.equal(seen(`${chest} (clicked 3 times; the server never answered)`), 1, "one that doesn't open for another reason still is");
+});
 test("killed while running is reported at the next start, killed during an asked-for stop is not", () => {
   const crashes = r => [...r._entries.values()].filter(e => /without shutting down/.test(e.message)).length;
   // make() without stop() stands for a process that was killed.

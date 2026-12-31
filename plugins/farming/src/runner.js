@@ -414,7 +414,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
         if (!active) break;
         const F = lib("finder");
         const finder = Object.assign(o => F.findBlocks(bot, o), { get lastTruncated() { return F.findBlocks.lastTruncated; } });
-        const scanned = crops.scan(bot, { area, enabled, want, memory, slice: slice(), finder, layout: f.layout, rowAxis: f.rowAxis });
+        const scanned = crops.scan(bot, { area, enabled, want, memory, slice: slice(), finder, layout: f.layout, rowAxis: f.rowAxis, plan: f.plan });
         state.seen = scanned.seen;
         // 1.1.0 (the owner: "no seeds" while crops stood ripe): ripe crops first, they give the seeds;
         // empty soil only where it has a seed for (the row's crop, else another crop that fits).

@@ -200,6 +200,11 @@ test("farmTo: another job (the auto anvil) farms with this bot until a level, th
   assert.equal(done, true); assert.ok(!x.isFarming(1));
   const g = x.farmTo(1, 50); g.stop();
   await assert.rejects(g.done, /stopped/);
+  // 1.5.12: a new connection that comes before the old one's end: the other job hears of it at once.
+  const h = x.farmTo(1, 50), next = fakeBot(); onConnect(next, { id: 1 });
+  await assert.rejects(Promise.race([h.done, wait(1000)]), /left the game/); assert.ok(!x.isFarming(1));
+  const i = x.farmTo(1, 50); bot.emit("end"); assert.ok(x.isFarming(1), "the old one's end, late, stops nothing");
+  i.stop(); await assert.rejects(i.done, /stopped/);
   plugin.shutdown();
 });
 

@@ -3,6 +3,7 @@
 // meanwhile (hold.js). It steers by itself instead of asking the pathfinder, which doesn't plan
 // for a bot that is stuck in a block or under water.
 const { Vec3 } = require("vec3");
+const lib = require("./core-lib");
 const creatures = require("./creatures");
 const items = require("./items");
 const OWNER = "rescue";
@@ -13,12 +14,13 @@ const LONGEST_MS = 25000, CELLS = 1500;
 const WALKS_PER_S = 4, BURNS_MS = 8000, LAVA_BURNS_MS = 15000, SAY_MS = 8000;
 const STUCK_MS = 1200;                         // no nearer for this long: that way doesn't work
 const COMMANDS_MS = 9000;                     // what /home and the like may take
+const OUT_MS = 5000;                           // still being hurt by then: a command too
 const FAR = 5;                                 // moved this far at once: teleported
 const FIGHT_MS = 10000, RUN_REST_MS = 8000, LOW = 8, BLAST = 4;
 const FROM = { drown: "water", in_wall: "wall", cramming: null, lava: "burn", in_fire: "burn", on_fire: "burn", campfire: "burn", hot_floor: "burn", cactus: "burn", sweet_berry_bush: "burn", freeze: "burn" };
 // Hurt by something that goes on for as long as the bot stays there.
 const ATTACKS = /^(mob_|player_attack|arrow|trident|magic|indirect_magic|wither|explosion|player_explosion|sonic_boom|dragon_breath|fireball|spit|sting|thrown|fireworks)/;
-const DRAIN_MS = 1500, FAST = 5, LEAVE_UNDER = 3, WITHER_AT = 12, NO_COMMAND_MS = 60000, LEAVE_REST_MS = 8000, HEAL_MS = 60000;
+const DRAIN_MS = 1500, FAST = 5, LEAVE_UNDER = 3, WITHER_AT = 12, NO_COMMAND_MS = 60000, LEAVE_REST_MS = 8000, HEAL_MS = 120000;
 const HEATS = new Set(["lava", "in_fire"]);
 const HARMFUL = /^(lava|fire|soul_fire|campfire|soul_campfire|cactus|sweet_berry_bush|wither_rose|powder_snow|magma_block|cobweb)$/;
 const WET = /^(water|kelp|kelp_plant|seagrass|tall_seagrass)$/;
@@ -38,6 +40,8 @@ module.exports = function createRescue(guard) {
   const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0);
   const name = p => bot.blockAt(p, false)?.name ?? null;
   const wetAt = p => { const b = bot.blockAt(p, false); if (!b) return false; if (WET.test(b.name)) return true; if (b.name === "bubble_column") return false; try { const w = b.getProperties?.().waterlogged; return w === true || w === "true"; } catch { return false; } };
+  // Bubbles over magma pull down onto it, faster than a bot swims up. Those over soul sand lift.
+  const pulls = b => { if (b?.name !== "bubble_column") return false; try { const d = b.getProperties?.().drag; return !(d === false || d === "false"); } catch { return true; } };
   const chokes = b => !!b && b.boundingBox === "block" && !SEE_THROUGH.test(b.name) && !HARMFUL.test(b.name);
   // The cells the head is in: near an edge the eyes reach into the next one.
   function wall() {
@@ -53,8 +57,13 @@ module.exports = function createRescue(guard) {
   const burning = () => ((typeof bot.entity.metadata?.[0] === "number" ? bot.entity.metadata[0] : 0) & 1) === 1;
   function air() {
     const guess = AIR_FULL - (Date.now() - underSince) / AIR_MS;
-    return typeof bot.oxygenLevel === "number" ? bot.oxygenLevel : guess;
+    // Drowning hurts only when there is no air left, whatever number was sent last. It comes back within four seconds.
+    return Math.min(typeof bot.oxygenLevel === "number" ? bot.oxygenLevel : guess, (Date.now() - drownedAt) / 1000 * 5.4);
   }
+  // Places that look like air where the server gave it none (the bot can know a block wrong), for half a minute.
+  let drownedAt = -Infinity; const noAir = new Map(), at_ = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+  const airless = p => wetAt(p) || (noAir.get(at_(p)) || 0) > Date.now();
+  const facts_ = () => { try { return ` (health ${Math.round(bot.health)}, air ${Math.max(0, Math.round(air()))} of ${AIR_FULL}, height ${Math.floor(bot.entity.position.y)}, eyes in ${name(eye()) || "?"})`; } catch { return ""; } };
 
   // ---- the look around, a few times a second ----
   function run(o) {
@@ -64,7 +73,7 @@ module.exports = function createRescue(guard) {
     if (bot.torikFlying) { if (busy && !busy.sent && busy.what !== "mobs") died(); floating = false; return LOOK_EVERY; }
     if (busy || !bot.entity || bot.vehicle || bot.isSleeping || o.flight) { if (floating && !busy) sink(); return LOOK_EVERY; }
     if (o.rescue) {
-      const top = eye(), under = wetAt(top);
+      const top = eye(), under = airless(top);
       if (!under) underSince = 0; else underSince ||= Date.now();
       // Where it has been since it last breathed: a way back that is known to work.
       const here = cell(bot.entity.position);
@@ -84,9 +93,10 @@ module.exports = function createRescue(guard) {
   // The air left at which it has to go up now. A bot nobody steers only sinks, so it goes at once.
   function needs(top, alone) {
     if (alone) return AIR_FULL - 2;
+    const weak = bot.health <= 10 ? 4 : 0;   // no second chance: earlier
     let up = 0; for (const p = top.clone(); up < 40 && wetAt(p); p.y++) up++;
     const open = bot.blockAt(top.offset(0, up, 0), false)?.boundingBox === "empty";
-    return Math.min(AIR_FULL - 3, (up / BLOCKS_PER_S + MARGIN_S + (open ? 0 : 5)) * 1000 / AIR_MS);
+    return Math.min(AIR_FULL - 3, (up / BLOCKS_PER_S + MARGIN_S + (open ? 0 : 5) + weak) * 1000 / AIR_MS);
   }
   function sink() { floating = false; try { bot.setControlState("jump", false); } catch {} }
 
@@ -99,6 +109,7 @@ module.exports = function createRescue(guard) {
     if (HEATS.has(kind)) heat.until = Date.now() + (kind === "lava" ? LAVA_BURNS_MS : BURNS_MS);
     const by = p.sourceCauseId > 0 ? bot.entities?.[p.sourceCauseId - 1] : null;
     if (by && by !== bot.entity) hitBy = by.id;
+    if (kind === "drown") drownedAt = Date.now();
     if (kind) { hits.push({ t: Date.now(), kind, by: by && by !== bot.entity ? who(by) : null, lost: 0 }); if (hits.length > 6) hits.shift(); }
     if (kind) { last.kind = kind; hurtBy(kind in FROM ? FROM[kind] : null); last.kind = kind; }
   }
@@ -113,7 +124,7 @@ module.exports = function createRescue(guard) {
   function onHealth() {
     const h = bot.health, old = wasHealth, less = typeof h === "number" && old !== null && h < old; wasHealth = h;
     const t = Date.now(); levels = levels.filter(l => t - l.t <= DRAIN_MS); if (less) { levels.push({ t, h: old }); hit(old - h, t); } if (typeof h === "number") levels.push({ t, h });
-    if (less && h > 0 && kinds) drained(h, t, old - h);
+    if (less && h > 0 && (kinds || last.kind)) drained(h, t, old - h);
     if (!less || kinds || !(h > 0)) return;
     const p = cell(bot.entity.position);
     if (burning() && Date.now() > heat.until) heat.until = Date.now() + BURNS_MS;
@@ -128,12 +139,22 @@ module.exports = function createRescue(guard) {
     calm(); leftAt = Date.now();
     begin("drain", { kind, lost, h });
   }
+  const farming = () => guard.overrides.owners(guard.id).some(x => guard.FARMS.includes(x));
+  const friend = e => !!e?.username && (guard.who.own(e.username) || guard.who.trusted(e.username));
+  // Something nothing but distance helps against: by command, and where none works on foot.
+  function goAway(by) {
+    const o = guard.options;
+    if (mayLeave(o)) { hitBy = by.id; leave(by.type === "player" ? "player_attack" : "mob_attack", 0, bot.health); }
+    else if ((o.rescue || o.rescueFight) && !busy && !o.flight && !bot.vehicle && !atBase() && !guard.flee.active() && !guard.hide.active() && !(o.fleeLow && guard.nearHome()) && Date.now() - ranAt > RUN_REST_MS) begin("mobs", [by]);
+  }
   // Two more blows like this one, or a second and a half like the last, and it is dead.
   function drained(h, t, blow) {
     const kind = last.kind;
     if (!kind || t - last.at > 1000 || !ATTACKS.test(kind) || !mayLeave(guard.options)) return;
     const lost = Math.max(...levels.map(l => l.h)) - h;
-    if (kind.startsWith("wither") ? h <= WITHER_AT || lost >= FAST : (blow >= FAST && h < 2 * blow) || (lost >= FAST && h - lost < LEAVE_UNDER) || h <= LEAVE_UNDER) leave(kind, lost, h);
+    // On a trip half its health is where it leaves; near home "Run away when hurt" says so, and at a farm mobs are the job.
+    const low = h < guard.options.fleeHealth && !guard.nearHome() && !farming() && !friend(bot.entities?.[hitBy]);
+    if (low || (kind.startsWith("wither") ? h <= WITHER_AT || lost >= FAST : (blow >= FAST && h < 2 * blow) || (lost >= FAST && h - lost < LEAVE_UNDER) || h <= LEAVE_UNDER)) leave(kind, lost, h);
   }
   function hurtBy(from) {
     last = { from, at: Date.now() };
@@ -145,8 +166,11 @@ module.exports = function createRescue(guard) {
   }
   function onHurt(entity, by) {
     const o = guard.options;
+    if (!kinds && entity === bot.entity && by && by !== bot.entity) { hitBy = by.id; last = { from: null, at: Date.now(), kind: "mob_attack" }; }
     // An enderman isn't fought (guard.js says when), and nothing outruns one: it teleports.
-    if (entity === bot.entity && by?.name === "enderman" && (o.sparesEndermen || !o.killAura) && bot.health > 0) { if (mayLeave(o)) { hitBy = by.id; leave("mob_attack", 0, bot.health); } else if (o.rescueFight && !busy && !o.flight && !atBase() && !guard.flee.active() && !guard.hide.active() && Date.now() - ranAt > RUN_REST_MS) begin("mobs", [by]); return; }
+    if (entity === bot.entity && by?.name === "enderman" && (o.sparesEndermen || !o.killAura) && bot.health > 0) return goAway(by);
+    // Neither is a mob that looks like a player: it is one of the strong ones, and no weapon rule fits it.
+    if (entity === bot.entity && bot.health > 0 && guard.pretends(by)) return goAway(by);
     if (entity !== bot.entity || !o.rescueFight || busy || o.flight || !(bot.health > 0) || atBase()) return;
     const kind = by && by !== bot.entity ? creatures.kindOf(by) : null;
     if (kind !== "hostile" && kind !== "neutral") return;
@@ -170,12 +194,12 @@ module.exports = function createRescue(guard) {
   const ACTIONS = { drain: leaveNow, water: comeUp, wall: getOut, burn: leaveFire, mobs: getAway };
   const TITLE = { water: "under water and running out of air", wall: "its head is in a block", burn: "in fire or on fire", mobs: "a mob attacks and it can't fight well now", drain: "losing health too fast to stay" };
   const WAS = { water: "under water", wall: "stuck in a block", burn: "in fire or on fire", drain: "losing health too fast" };
-  function note(what, text) { self.last = text; if (Date.now() - (told[what] || 0) < SAY_MS) return false; told[what] = Date.now(); guard.log("info", `Combat: saving itself: ${text}`); return true; }
+  function note(what, text, soon = false) { self.last = text; if (Date.now() - (told[what] || 0) < (soon ? 1000 : SAY_MS)) return false; told[what] = Date.now(); guard.log("info", `Combat: saving itself: ${text}`); return true; }
   function begin(what, extra) {
     if (busy || guard.closed || bot.torikFlying) return;
     if (floating) sink();
     const job = busy = { what, over: false, alone: idle(), at: Date.now(), until: Date.now() + LONGEST_MS };
-    self.count++; const said = note(what, TITLE[what]);
+    self.count++; const said = note(what, TITLE[what] + (what === "water" ? facts_() : ""), what === "water" && bot.health <= 12);
     hold.take(OWNER);
     hold.anyway(async () => {
       let ok = false;
@@ -183,8 +207,8 @@ module.exports = function createRescue(guard) {
       catch (e) { if (!guard.closed && !job.over) guard.log("warn", `Combat: saving itself (${TITLE[what]}): ${e.message}`); }
       if (job.over) return;
       steer(null); busy = null;
-      if (!ok) { failedAt = Date.now(); if (bot.entity) note(`${what}!`, `${TITLE[what]}, and it found no way out yet, health ${Math.round(bot.health)}/20`); }
-      else if (said && what !== "mobs" && !guard.closed && bot.entity && bot.health > 0) guard.log("info", `Combat: saved itself: it was ${WAS[what]}, after ${Math.round((Date.now() - job.at) / 1000)} s, health ${Math.round(bot.health)}/20`);
+      if (!ok) { failedAt = Date.now(); if (bot.entity) note(`${what}!`, `${TITLE[what]}, and it found no way out yet, health ${Math.round(bot.health)}/20${what === "water" ? facts_() : ""}`); }
+      else if (said && what !== "mobs" && !guard.closed && bot.entity && bot.health > 0) guard.log("info", `Combat: saved itself: it was ${WAS[what]}, after ${Math.round((Date.now() - job.at) / 1000)} s, health ${Math.round(bot.health)}/20${what === "water" ? facts_() : ""}`);
       hold.drop(OWNER);
       // Nobody else moves it: it stays up by itself.
       if (what === "water" && job.alone && !guard.closed && bot.entity && wetAt(bot.entity.position)) { floating = true; try { bot.setControlState("jump", true); } catch {} }
@@ -193,8 +217,11 @@ module.exports = function createRescue(guard) {
   const going = job => !job.over && !guard.closed && !!bot.entity && bot.health > 0 && Date.now() < job.until;
   // The next tick of the bot's body, or a moment when that stands still.
   const tick = () => new Promise(done => { const t = setTimeout(fin, 150); function fin() { clearTimeout(t); bot.removeListener("physicsTick", fin); done(); } bot.on("physicsTick", fin); });
-  function steer(to, { jump = false, forward = true } = {}) {
+  let dives = false;
+  function steer(to, { jump = false, forward = true, down = false, low = false } = {}) {
     try {
+      // Down in the water like a player who holds sneak: by itself it only sinks half a block a second.
+      if (down || low || dives) { dives = down || low; bot.setControlState("sneak", dives); if (down) bot.entity.velocity.y -= 0.04; }
       if (!to) { bot.setControlState("forward", false); bot.setControlState("jump", false); return; }
       const p = bot.entity.position, x = to.x - p.x, z = to.z - p.z;
       if (forward) bot.look(Math.atan2(-x, -z), 0, true)?.catch?.(() => {});
@@ -205,12 +232,12 @@ module.exports = function createRescue(guard) {
   // ---- ways ----
   // The cells it can get to, near ones first. good(cell, facts): is this one it? Resolves to the way
   // there, or null. The cell it is in now may be anything.
-  function way(good, { cells = CELLS, avoid = true, climb = true, bad = null } = {}) {
+  function way(good, { cells = CELLS, avoid = true, climb = true, bad = null, bubbles = !avoid } = {}) {
     const start = cell(bot.entity.position), seen = new Map(), key = p => `${p.x},${p.y},${p.z}`;
     const facts = p => {
       const k = key(p); let f = seen.get(k); if (f) return f;
-      const b = bot.blockAt(p, false), n = b?.name, harm = !!n && HARMFUL.test(n);
-      seen.set(k, f = { open: !!b && (b.boundingBox === "empty" || n === "powder_snow") && !(harm && avoid), harm, wet: wetAt(p), swim: wetAt(p) || n === "lava" || n === "bubble_column", solid: b?.boundingBox === "block" });
+      const b = bot.blockAt(p, false), n = b?.name, harm = !!n && HARMFUL.test(n), pull = pulls(b);
+      seen.set(k, f = { open: !!b && (b.boundingBox === "empty" || n === "powder_snow") && !(harm && avoid) && !(pull && !bubbles), harm, pull, wet: wetAt(p), swim: wetAt(p) || n === "lava" || n === "bubble_column", solid: b?.boundingBox === "block" });
       return f;
     };
     const fits = p => facts(p).open && facts(p.offset(0, 1, 0)).open;
@@ -219,11 +246,12 @@ module.exports = function createRescue(guard) {
       const at = list[i], p = at.p, below = p.offset(0, -1, 0), up = p.offset(0, 1, 0), swims = facts(p).swim || facts(up).swim, stands = facts(below).solid;
       if (i && good(p, facts, stands)) { const out = []; for (let n = at; n.from; n = n.from) out.unshift(n.p); return out; }
       const add = (q, fell = 0) => { const k = key(q); if (!had.has(k) && !(bad && (bad.has(k) || bad.has(`${key(p)}>${k}`)))) { had.add(k); list.push({ p: q, from: at, fell }); } };
-      if (swims && fits(up)) add(up);
+      const pulled = facts(p).pull || facts(up).pull;
+      if (swims && !pulled && fits(up)) add(up);
       if (stands || swims || !i) for (const [x, z] of SIDES) {
         const q = p.offset(x, 0, z);
         if (fits(q)) add(q);
-        else if (climb && (facts(up.offset(0, 1, 0)).open || (!i && !fits(p))) && fits(q.offset(0, 1, 0))) add(q.offset(0, 1, 0));
+        else if (climb && !(pulled && swims) && (facts(up.offset(0, 1, 0)).open || (!i && !fits(p))) && fits(q.offset(0, 1, 0))) add(q.offset(0, 1, 0));
       }
       if (!stands && fits(below) && at.fell < 3) add(below, facts(below).swim ? 0 : at.fell + 1);
     }
@@ -245,7 +273,9 @@ module.exports = function createRescue(guard) {
         const swims = bot.entity.isInWater || bot.entity.isInLava;
         // Round a corner it is in line first: a current holds a bot that only leans on the edge.
         const side = !swims || flat < 0.3 ? null : q.x !== came.x && Math.abs(to.z - p.z) > 0.18 ? "z" : q.z !== came.z && Math.abs(to.x - p.x) > 0.18 ? "x" : null;
-        steer(side === "z" ? new Vec3(p.x, to.y, to.z) : side === "x" ? new Vec3(to.x, to.y, p.z) : to, { forward: flat > 0.15, jump: swims ? up > -0.05 : up > 0.4 });   // a passage two high leaves 0.2 over its head
+        // Magma doesn't hurt who sneaks over it.
+        const low = bot.entity.onGround && onMagma() && up > -0.4 && up < 0.4;
+        steer(side === "z" ? new Vec3(p.x, to.y, to.z) : side === "x" ? new Vec3(to.x, to.y, p.z) : to, { forward: flat > 0.15, jump: swims ? up > -0.05 && !low : up > 0.4, down: bot.entity.isInWater && !bot.entity.onGround && up < -0.4 && flat < 0.5, low });   // a passage two high leaves 0.2 over its head
         await tick();
       }
       came = q;
@@ -268,6 +298,8 @@ module.exports = function createRescue(guard) {
     if (busy) busy.until = Math.max(busy.until, Date.now() + 150000);
     const o = guard.options, home = o.traceReturnCommand || "/home";
     for (const command of new Set(quick ? [o.fleeCommand, home, o.traceHideCommand] : [home, o.traceHideCommand, o.fleeCommand])) {
+      if (!command) continue;
+      try { if (lib("teleport").missing?.(bot, command)) continue; } catch {}   // the server doesn't know it
       const from = bot.entity?.position.clone(); if (!from || guard.closed || stop()) return false;
       if (!quick) steer(null);
       bot.chat(command); let was = from;
@@ -287,36 +319,61 @@ module.exports = function createRescue(guard) {
 
   // ---- out of the water ----
   async function comeUp(job) {
-    const breathes = () => !!bot.entity && !wetAt(eye()), breath = () => (q, facts) => facts(q.offset(0, 1, 0)).open && !facts(q.offset(0, 1, 0)).wet;
+    const breathes = () => !!bot.entity && !airless(eye()), breath = () => (q, facts) => { const top = q.offset(0, 1, 0); return facts(top).open && !airless(top) && !facts(top).pull && !harms(q); };
     // The nearest air it can swim to; where that way doesn't work, another one, then back the way it
     // came, then through the roof. Out of air and still under water, it asks for a command meanwhile.
     const bad = new Set(); let back = trail.length > 1;
-    for (let i = 0; i < 200 && going(job) && !breathes() && !job.away; i++) {
-      if (lifeLeft() < COMMANDS_MS) askAway(job, breathes);
-      const over = () => job.away || breathes() || (!job.asking && lifeLeft() < COMMANDS_MS);
-      const path = way(breath(), { cells: 4000, bad });
-      await tick(); if (!bot.entity) break;
-      if (back && (i > 0 || !path)) { back = false; if (await follow(job, wayBack(), over)) continue; }
-      if (path) { if (path.length) await follow(job, path, over, bad); continue; }
-      if (await digUp(job) || job.away) continue;
-      // Nothing left: a command, and meanwhile all of it once more.
-      bad.clear(); askAway(job, breathes); await guard.nap(200);
+    for (let places = 0; ; places++) {
+      for (let i = 0; i < 200 && going(job) && !breathes() && !job.away; i++) {
+        if (lifeLeft() < COMMANDS_MS) askAway(job, breathes);
+        const over = () => job.away || breathes() || (mayAsk(job) && lifeLeft() < COMMANDS_MS);   // a command just didn't work: it swims on
+        const path = way(breath(), { cells: 4000, bad }) || way(breath(), { cells: 4000, bad, bubbles: true });
+        await tick(); if (!bot.entity) break;
+        if (back && (i > 0 || !path)) { back = false; if (await follow(job, wayBack(), over)) continue; }
+        if (path) { if (path.length) await follow(job, path, over, bad); continue; }
+        if (await digUp(job) || job.away) continue;
+        // Nothing left: a command, and meanwhile all of it once more.
+        bad.clear(); askAway(job, breathes); await guard.nap(200);
+      }
+      if (job.asking && (job.away || bot.entity)) await Promise.race([job.asking, guard.nap(breathes() ? 1000 : 13000)]);
+      if (job.away) { steer(null); if (job.away === "back") await guard.goHome(3); return true; }
+      if (!breathes()) return false;
+      if (await breathIn(job, breathes)) break;
+      if (!going(job) || places > 5) return false;
+      job.until = Math.max(job.until, Date.now() + 12000);
     }
-    if (job.asking && (job.away || bot.entity)) await Promise.race([job.asking, guard.nap(breathes() ? 1000 : 13000)]);
-    if (job.away) { steer(null); if (job.away === "back") await guard.goHome(3); return true; }
-    if (!breathes()) return false;
-    // Stay up until it has its breath back.
-    const p = bot.entity.position.clone();
-    for (const end = Date.now() + 6000; going(job) && Date.now() < end && typeof bot.oxygenLevel === "number" && bot.oxygenLevel < AIR_FULL - 1;) { steer(p, { forward: false, jump: bot.entity.isInWater }); await tick(); }
-    if (job.alone && going(job)) {
-      const shore = way((q, facts, stands) => stands && !facts(q).wet && !facts(q.offset(0, 1, 0)).wet);
+    if ((job.alone || bot.health <= 10) && going(job)) {   // weak: out of the water before its job goes on
+      const shore = way((q, facts, stands) => stands && !harms(q) && !facts(q).wet && !facts(q.offset(0, 1, 0)).wet);
       if (shore) await follow(job, shore);
     }
     return true;
   }
+  // The whole pocket, as far as it's close by.
+  function mistrust(start) {
+    const until = Date.now() + 30000, list = [start]; for (const [k, u] of noAir) if (u < Date.now()) noAir.delete(k); noAir.set(at_(start), until);
+    for (let i = 0; i < list.length && i < 400; i++) for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const q = list[i].offset(...d); if (noAir.has(at_(q)) || q.distanceTo(start) > 4 || wetAt(q) || bot.blockAt(q, false)?.boundingBox !== "empty") continue; noAir.set(at_(q), until); list.push(q);
+    }
+  }
+  // Stays up until it has its breath back, which is what counts and not how it looks. Where the air doesn't rise, or
+  // it goes on drowning, there is none, and it looks for another place: two rescues in a row had ended without any
+  // air, and the bot was dead (live, 2026-12-30). Resolves to: has it got it back?
+  async function breathIn(job, breathes) {
+    const from = Date.now(), told_ = typeof bot.oxygenLevel === "number"; let best = air(), rose = from, up = from;
+    while (going(job)) {
+      const t = Date.now(), a = air(); if (breathes()) up = t; else if (t - up > 800) return false;
+      if (a >= AIR_FULL - 1 && breathes()) return true;
+      if (!told_ && t - from > 4000) return true;
+      if (a > best) { best = a; rose = t; }
+      if (drownedAt > from + 700 || t - rose > 1800) { if (up === t) mistrust(cell(eye())); return false; }   // breathing gives it a step of air every 0.2 s
+      steer(bot.entity.position, { forward: false, jump: bot.entity.isInWater }); await tick();
+    }
+    return false;
+  }
   // Commands, while it goes on trying by itself. job.away: one of them took it out.
+  const mayAsk = job => !job.asking && Date.now() - (job.askedAt ?? -Infinity) >= 15000;
   function askAway(job, stop) {
-    if (job.asking || Date.now() - (job.askedAt ?? -Infinity) < 15000) return;
+    if (!mayAsk(job)) return;
     job.asking = sendAway(true, () => job.over || !(bot.health > 0) || stop(), false, true).catch(() => false).then(ok => { job.away = ok; job.asking = null; job.askedAt = Date.now(); if (!ok) busy && (busy.sent = false); });
   }
   // From the place on its trail nearest to it, back to where it last breathed.
@@ -352,7 +409,7 @@ module.exports = function createRescue(guard) {
     const failed = new Set();
     while (going(job)) {
       await tick(); if (!bot.entity) return false;
-      if (!wetAt(eye())) return true;
+      if (!airless(eye())) return true;
       const p = cell(bot.entity.position);
       let up = 2, over = bot.blockAt(p.offset(0, up, 0), false);
       while (up < 12 && over?.boundingBox === "empty" && !HARMFUL.test(over.name)) over = bot.blockAt(p.offset(0, ++up, 0), false);
@@ -371,8 +428,8 @@ module.exports = function createRescue(guard) {
       job.until = Math.max(job.until, Date.now() + Math.min(ms, 120000) + 5000);
       if (how === "bottom") { steer(null); for (const end = Date.now() + down * 2500 + 500; going(job) && !bot.entity.onGround && Date.now() < end;) await tick(); }
       else {
-        if (up > 2 && !await follow(job, [roof], () => !wetAt(eye()))) return false;
-        if (!wetAt(eye())) return true;
+        if (up > 2 && !await follow(job, [roof], () => !airless(eye()))) return false;
+        if (!airless(eye())) return true;
         steer(roof.offset(0.5, 0, 0.5), { forward: false, jump: true });
         if (how === "block") { for (let i = 0; i < 20 && going(job) && bot.entity.position.y < roof.y + 0.1; i++) await tick(); await standUp(job, roof); }
       }
@@ -424,6 +481,7 @@ module.exports = function createRescue(guard) {
   }
 
   // ---- out of fire, lava and the like ----
+  const onMagma = () => { const p = bot.entity.position; for (const x of [-0.29, 0.29]) for (const z of [-0.29, 0.29]) if (name(p.offset(x, -0.2, z)) === "magma_block") return true; return false; };
   const harms = p => [0, 1].some(d => HARMFUL.test(name(p.offset(0, d, 0)) || "")) || name(p.offset(0, -1, 0)) === "magma_block";
   const standsIn = () => { const p = bot.entity.position; for (const x of [-0.29, 0.29]) for (const z of [-0.29, 0.29]) if (harms(cell(p.offset(x, 0, z)))) return true; return false; };
   // Water it can get to before it stops burning by itself.
@@ -436,13 +494,21 @@ module.exports = function createRescue(guard) {
   // Water evaporates in the Nether, and near a base none is poured.
   const canPour = () => Date.now() - pouredAt > 10000 && !NO_WATER_IN.test(String(bot.game?.dimension)) && !!waterBucket() && !guard.mayNotDig();
   async function leaveFire(job) {
-    while (going(job)) {
+    const bad = new Set(), out = () => !!bot.entity && !standsIn();
+    while (going(job) && !job.away) {
       if (standsIn()) {
-        const beside = (q, facts) => SIDES.some(([x, z]) => [0, 1].some(y => facts(q.offset(x, y, z)).harm)), safe = (q, facts, stands) => (stands || facts(q).wet) && !harms(q);
-        const path = way((q, f, s) => safe(q, f, s) && !beside(q, f), { cells: 400, avoid: false }) || way(safe, { cells: 400, avoid: false });
-        if (path) await follow(job, path); else return sendAway(true);
+        // Still being hurt after a few seconds: a command as well, while it goes on trying.
+        if (Date.now() - last.at < 2000 && (Date.now() - job.at > OUT_MS || bot.health <= LOW)) askAway(job, out);
+        const beside = (q, facts) => SIDES.some(([x, z]) => [0, 1].some(y => { const f = facts(q.offset(x, y, z)); return f.harm || f.pull; }));
+        const safe = (q, facts, stands) => (stands || facts(q).wet) && !harms(q) && !facts(q).pull && !facts(q.offset(0, 1, 0)).pull;
+        const path = way((q, f, s) => safe(q, f, s) && !beside(q, f), { cells: 400, avoid: false, bad }) || way(safe, { cells: 400, avoid: false, bad });
+        if (path) await follow(job, path, () => job.away, bad);
+        else if (onMagma()) await waitLow(job, out, bad);
+        else if (bad.size) { bad.clear(); askAway(job, out); await guard.nap(200); }
+        else if (!job.asking) return sendAway(true);
         await tick(); continue;
       }
+      steer(null);   // or it walks on, over a small safe spot into the next one
       // The server says a moment later that it burns.
       for (let i = 0; i < 6 && !burning() && going(job); i++) await tick();
       if (!burning()) return true;
@@ -453,7 +519,21 @@ module.exports = function createRescue(guard) {
       if (await follow(job, path, () => !burning())) for (const end = Date.now() + 1500; burning() && going(job) && Date.now() < end;) await tick();
       await tick();
     }
+    steer(null);
+    if (job.away) { if (job.away === "back") await guard.goHome(3); return true; }
     return !standsIn() && !burning();
+  }
+  // No way off the magma: low down, where it doesn't hurt, it asks for a command and digs to the side.
+  async function waitLow(job, out, bad) {
+    const low = () => steer(null, { low: true });
+    low(); bad.clear(); askAway(job, out);
+    const p = cell(bot.entity.position), at = q => bot.blockAt(q, false);
+    const sides = SIDES.map(([x, z]) => [p.offset(x, 1, z), p.offset(x, 0, z)].map(at)).filter(two => two.every(b => b && (b.boundingBox === "empty" ? !HARMFUL.test(b.name) && !pulls(b) : mayDig(b) && !HARMFUL.test(b.name))) && at(two[1].position.offset(0, -1, 0))?.name !== "magma_block")
+      .map(two => two.filter(b => b.boundingBox !== "empty")).filter(two => two.length).map(two => ({ two, ms: two.reduce((n, b) => n + digMs(b, true), 0) })).sort((a, b) => a.ms - b.ms);
+    const side = !job.dugFor && sides[0]; if (!side || side.ms > 90000) { for (let i = 0; i < 10 && going(job) && !job.away; i++) { low(); await tick(); } return; }
+    job.until = Math.max(job.until, Date.now() + side.ms + 8000);
+    let done = false; const gone = (async () => { while (!done && !job.away) { low(); await tick(); } return "gone"; })();
+    try { for (const b of side.two) { const dug = await Promise.race([dig(b, digMs(b, true) + 2000), gone]); if (job.away) { try { bot.stopDigging(); } catch {} break; } if (!dug) { job.dugFor = true; break; } } } finally { done = true; }
   }
   // Water over its own feet, and back into the bucket before it runs far.
   async function pour() {
@@ -492,6 +572,7 @@ module.exports = function createRescue(guard) {
     const o = guard.options, by = guard.mobs.within(16, e => creatures.kindOf(e) === "hostile").slice(0, 3).map(f => `${creatures.label(bot, f.entity)} ${Math.round(f.distance)} blocks away`);
     guard.log("warn", `Combat: health ${Math.round(h)}/20${lost ? `, ${Math.round(lost)} lost within ${DRAIN_MS / 1000} s` : ""} (${kind.replace(/_/g, " ")}${by.length ? `; near: ${by.join(", ")}` : ""}${lastHits() ? `; hits: ${lastHits()}` : ""}): leaving by command`);
     guard.stopMoving();
+    const trip = guard.gathers() && !guard.nearHome(), world = String(bot.game?.dimension);
     // Where commands work it is gone in a moment; where they don't, it had better not stand there.
     let gone = false; const hitter = bot.entities?.[hitBy], from = guard.mobs.within(12, e => creatures.kindOf(e) === "hostile").slice(0, 5).map(f => f.entity);
     if (hitter?.position && hitter.position.distanceTo(bot.entity.position) < 12 && !from.includes(hitter)) from.unshift(hitter);
@@ -503,14 +584,16 @@ module.exports = function createRescue(guard) {
     // Nobody walks back in there before it has healed, as far as it can.
     const eat = guard.shared().autoeat, came = Date.now(); let ate = 0;
     while (!job.over && !guard.closed && bot.health > 0 && bot.health < o.fleeReturnHealth && Date.now() - came < HEAL_MS) {
-      if (last.at > came + 1000 && Date.now() - last.at < 1000 && bot.health <= LEAVE_UNDER && ATTACKS.test(last.kind || "") && !last.kind.startsWith("wither") && Date.now() - leftAt > LEAVE_REST_MS) { leftAt = Date.now(); await sendAway(true, () => job.over, false, true); }
+      if (last.at > came + 1000 && Date.now() - last.at < 1000 && (bot.health < o.fleeHealth || guard.pretends(bot.entities?.[hitBy])) && ATTACKS.test(last.kind || "") && !last.kind.startsWith("wither") && Date.now() - leftAt > LEAVE_REST_MS) { leftAt = Date.now(); await sendAway(true, () => job.over, false, true); }
       // It may have come out in water or in a fire.
-      if (wetAt(eye())) { job.until = Math.max(job.until, Date.now() + LONGEST_MS); await comeUp(job); steer(null); continue; }
+      if (airless(eye())) { job.until = Math.max(job.until, Date.now() + LONGEST_MS); await comeUp(job); steer(null); continue; }
       if (standsIn()) { job.until = Math.max(job.until, Date.now() + LONGEST_MS); await leaveFire(job); steer(null); await guard.nap(200); continue; }
       if (bot.food < 20 && Date.now() - ate > 4000 && typeof eat?.eatNow === "function") { ate = Date.now(); try { await guard.limited(eat.eatNow(bot), 8000, "eating"); } catch {} }
       await guard.nap(500);
     }
     if (job.over || guard.closed || !(bot.health > 0)) return true;
+    // A trip goes on from here: its job looks for what it needs wherever it is.
+    if (trip && left === "back" && String(bot.game?.dimension) === world) { guard.log("info", `Combat: got away, health ${Math.round(bot.health)}/20; its trip goes on from here`); return true; }
     if (guard.home() && !guard.nearHome()) await guard.goHome(3);
     return true;
   }
@@ -527,7 +610,7 @@ module.exports = function createRescue(guard) {
     }
     ranAt = Date.now();
     // No way to run: hit it, whatever is in the hand.
-    if (bot.entity && bot.entity.position.distanceTo(start) < 3) { const e = near().find(x => x.name !== "creeper" && x.name !== "enderman" && x.position.distanceTo(bot.entity.position) < 5); if (e) { hold.drop(OWNER); fight(e); } }
+    if (bot.entity && bot.entity.position.distanceTo(start) < 3) { const e = near().find(x => x.name !== "creeper" && x.name !== "enderman" && x.type !== "player" && x.position.distanceTo(bot.entity.position) < 5); if (e) { hold.drop(OWNER); fight(e); } }
     return true;
   }
 

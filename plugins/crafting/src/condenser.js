@@ -236,7 +236,7 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
 
   // Wait until no diamond blocks are left and two looks in a row are the same. When a known batch
   // is inside, less red matter than it should give gets another minute without a change first.
-  async function settle(bot, cfg, io, expected = 0) {
+  async function settle(bot, cfg, io, expected = 0, idle = () => {}) {
     const startedAt = now(); let last = null, changedAt = now(), itemsAt = now(), pause = 2000;
     for (;;) {
       io.check();
@@ -252,6 +252,7 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
         return a;
       });
       if (s.done) return s;
+      idle();
       if (!last || s.sig !== last.sig) { itemsAt = changedAt = now(); if (last) pause = 2000; }
       else {
         if (s.emc !== last.emc) changedAt = now();   // the EMC number counts as progress too
@@ -279,8 +280,8 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
   }
 
   // Finish whatever is inside and take it out.
-  async function collect(bot, cfg, io, expected = 0) {
-    await settle(bot, cfg, io, expected);
+  async function collect(bot, cfg, io, expected = 0, idle = () => {}) {
+    await settle(bot, cfg, io, expected, idle);
     setStage("taking red matter out of the condenser");
     let got = 0, left;
     for (let i = 0; i < 3; i++) { const r = await takeOut(bot, cfg, io); got += r.got; left = r.left; if (!left.red) break; io.check(); }
@@ -290,7 +291,9 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
   // Make `count - made` red matter. onMade(n) is called as soon as n more is in the bot's hands.
   // collectOnly: just empty it (blocks an interrupted order left there). hold(): why no new batch
   // may start now (a restart is coming, crafting is paused), or null; the order then waits.
-  async function run({ bot, cfg, api, io, order, onMade, message, collectOnly = false, hold = () => null }) {
+  // loaded(): a batch went in. between() and idle() throw when something else goes first: before a new
+  // batch, and while the condenser works (its window is closed then; what's inside is collected later).
+  async function run({ bot, cfg, api, io, order, onMade, message, collectOnly = false, hold = () => null, loaded = () => {}, between = () => {}, idle = () => {} }) {
     const holding = () => { const why = hold(); if (why) throw Object.assign(new Error(why), { requeue: true }); };
     if (!cfg.condenser) throw new Error("set the Matter Condenser's position on the Crafting page first");
     if (state().stopped) throw new Error(`the condenser is stopped: ${state().stopped}. Press Resume on the Crafting page`);
@@ -304,13 +307,14 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
       io.check();
       // Anything already inside first: an earlier batch (a restart, a death) or blocks someone put in.
       const st = state();
-      const first = await collect(bot, cfg, io);
+      const first = await collect(bot, cfg, io, 0, idle);
       count(first.got);
       if (st.phase === "loaded" && round === 1 && first.got < redFor(st.pending)) log("warn", `[crafting] The condenser held ${first.got} red matter from the ${st.pending} blocks put in earlier; someone may have taken the rest`);
       save({ pending: 0, phase: null });
       if (invSlots(bot).some(([i]) => !keepSet(bot).has(i))) await handIn();
       if (collectOnly || made >= order.count) return made;
       holding();
+      between();
 
       const room = Math.max(0, 54 - first.left.used - ROOM_FOR_OUTPUT);
       if (room < 1) throw stop(`the condenser is full of items it can't use (${[...new Set(first.left.other.map(it => it.name))].slice(0, 5).join(", ")})`);
@@ -342,11 +346,12 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
       if (!inUse && inBox <= 0) { save({ pending: 0, phase: null }); throw stop("the condenser didn't take any diamond blocks"); }
       if (inUse) { save({ pending: 0, phase: null }); await handIn(); if (round > 20) throw new Error("the condenser is always in use"); continue; }
       save({ pending: inBox, phase: "loaded" });
+      loaded();
       log("info", `[crafting] Order #${order.id}: put ${inBox} diamond blocks into the condenser`);
 
       // Whole sets of 19 come out exact; an odd amount may leave its last bit as something smaller.
       const expected = Math.max(1, redFor(inBox) - (inBox % PER ? 1 : 0));
-      const out = await collect(bot, cfg, io, expected);
+      const out = await collect(bot, cfg, io, expected, idle);
       count(out.got);
       save({ pending: 0, phase: null });
       log("info", `[crafting] Order #${order.id}: the condenser made ${out.got} red matter from ${inBox} diamond blocks (expected ${expected})`);

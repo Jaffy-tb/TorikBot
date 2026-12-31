@@ -8,14 +8,15 @@
 const { PerformanceObserver, performance: perf } = require("node:perf_hooks");
 const v8 = require("node:v8");
 const meter = require("./meter");
-const { createMachine } = require("./machine");
+const { createMachine } = require("./machine"), bus = require("../../threads/bus");
 
 const BEAT_MS = 100, SLOT_MS = 5000, SLOTS = 12, MINUTES = 24 * 60;
 const FREEZE_MS = 250, FREEZES = 300;
 const ASLEEP_MS = 5 * 60000;          // longer than this: the computer slept
 const KEEP_MS = 0.5;                  // an owner's time in a slot below this is only counted in the total
 
-const cpuMs = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+// With bots in several threads (threads/hub.js) only this thread's, where Node can tell.
+const cpuMs = () => { const u = bus.active() && process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 function createHistory({ machine = createMachine(), wallNow = Date.now } = {}) {
   const beatBase = new Float64Array(meter.MAX), slotBase = new Float64Array(meter.MAX), fresh = new Float64Array(meter.MAX);

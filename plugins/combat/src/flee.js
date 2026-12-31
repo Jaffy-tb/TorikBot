@@ -42,11 +42,18 @@ function createFlee(guard) {
   function listed(e) {
     const list = mode().fleeMobs;
     if (wantedFrom !== list) { wantedFrom = list; wanted = list.map(squash).filter(Boolean); tracks.clear(); }
-    if (!wanted.length || e.type === "player" || !e.name) return false;
-    const own = squash(e.name);
+    if (e.type === "player" && !guard.pretends(e)) return false;
+    if (!wanted.length || !e.name) return false;
+    const own = squash(e.type === "player" ? e.username : e.name);
     if (wanted.includes(own)) return true;
     const tag = squash(creatures.tag(bot, e));
     return !!tag && wanted.some(w => tag.includes(w));
+  }
+  // Those on the list, and mobs that look like players and have hit it.
+  function dangers(radius) {
+    const out = guard.mobs.within(radius, listed), had = new Set();
+    for (const f of [...guard.pretenders(radius), ...guard.people.within(radius, listed)]) if (!had.has(f.entity)) { had.add(f.entity); out.push(f); }
+    return had.size ? out.sort((a, b) => a.distance - b.distance) : out;
   }
   const hostile = e => creatures.kindOf(e) === "hostile";
 
@@ -65,7 +72,7 @@ function createFlee(guard) {
 
   // Why the bot should leave now, or null.
   function danger() {
-    const o = mode(), near = guard.mobs.within(o.fleeMobDistance, listed), t = Date.now();
+    const o = mode(), near = dangers(o.fleeMobDistance), t = Date.now();
     for (const { entity: e, distance: d } of near) {
       const name = creatures.label(bot, e), why = threat(e, d, t);
       if (why) return { mob: true, why: `a ${name} is ${Math.round(d)} blocks away (${why})` };
@@ -103,7 +110,7 @@ function createFlee(guard) {
   function watch(t) {
     if (!mode().fleeWatch || t - notedAt < WATCH.everyMs) return;
     notedAt = t; guard.watch.tidy();
-    for (const { entity: e } of guard.mobs.within(WATCH.radius, e => listed(e))) guard.watch.note(e, creatures.label(bot, e), id, guard.name);
+    for (const { entity: e } of dangers(WATCH.radius)) guard.watch.note(e, creatures.label(bot, e), id, guard.name);
   }
   // Twice a second and on every health change.
   function check() {
@@ -274,7 +281,7 @@ function createFlee(guard) {
     if (!state.from) return null;
     await guard.nap(WATCH.settleMs); if (!alive()) return null;
     guard.mobs.stale();
-    const f = guard.mobs.within(48, listed).find(({ entity, distance }) => distance <= WATCH.radius || distSq(entity.position, state.from) <= WATCH.near ** 2);
+    const f = dangers(48).find(({ entity, distance }) => distance <= WATCH.radius || distSq(entity.position, state.from) <= WATCH.near ** 2);
     if (f) return `a ${creatures.label(bot, f.entity)} is still ${Math.round(f.distance)} blocks away`;
     const s = guard.watch.near(state.from, WATCH.returnMs);
     return s ? sighting(s) : null;

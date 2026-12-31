@@ -64,6 +64,7 @@ Crafts what you order at a crafting table, and can keep items in stock. Place an
 
 - Tip: You can order a whole list at once, one item on each line, like `chest 16`.
 - Tip: Under "Auto-crafting rules", choose an item and an amount and press "Add keep-in-stock rule". Smelting has the same with "Add keep-stock rule", and Auto brewing can keep a chest full of a potion.
+- Tip: It can buy what no bot can get, and sells just enough of one item to pay for it. That is off until you tick "Buy what no bot can gather, smelt or craft from the server's shop" in its settings. Set the daily limit first. It needs Shop and Controller.
 
 ## Smelting
 
@@ -111,6 +112,7 @@ Builds enchanted gear sets and packs them into shulker boxes. Choose the gear an
 5. Pick the kit, press "Order" and then "Start". The kit comes packed in a shulker box.
 
 - Tip: Other bots can help with a big order. Tick them in the settings.
+- Tip: When no bot can get a book or an extra for an hour, the kit is made without it, and "Missing right now" says what is missing and why. Tick "Must have" in a preset for everything a kit should wait for.
 
 ## Base building
 
@@ -171,6 +173,7 @@ Breeds animals in a pen and collects meat, leather, wool and eggs. It always lea
 5. Press "Start here" on a bot.
 
 - Tip: Give a pet a name tag and enter its name in "Never touch animals named".
+- Tip: Plenty of feed in storage? Tick "Feed the young" for an animal and they grow up in about 7 minutes instead of 20.
 
 ## Fishing
 
@@ -244,9 +247,12 @@ Rerolls librarians until every villager in the hall sells its own wanted book. I
 
 ## Shop
 
-Reads the server's /shop for other plugins. It has no page of its own and buys nothing by itself.
+Reads the server's /shop and its prices, and buys or sells for jobs you allow to. For servers with a /shop menu. It finds its way through the menu by reading it, and never buys anything by itself.
 
-1. There is nothing to set up. Other plugins use it by themselves.
+1. Open Utility → Shop.
+2. Choose a bot and press "Read the shop now". It looks through the menu and lists the prices, and buys nothing.
+3. To let a crafting bot buy, open Jobs → Crafting and tick "Buy what no bot can gather, smelt or craft from the server's shop".
+4. To let bots on a build buy, open the build under Jobs → Base building and tick "These bots may use the server's /shop.".
 
 ## Payout
 

@@ -3,7 +3,7 @@
 // and goes back to what it did. A field of a normal base stays as it is: that one is set up on the Farming page.
 const { Vec3 } = require("vec3");
 const crops = require("./crops");
-const FIELD = ["wheat", "carrots", "potatoes", "beetroot"];
+const FIELD = ["wheat", "carrots", "potatoes", "beetroot"], cropOf = new Map(FIELD.flatMap(n => crops.CROPS[n].blocks.map(b => [b, n])));
 const RIPE = 0.4;                 // a shift starts when this part of the field is ripe...
 const WAIT_MS = 12 * 60000;       // ...or when something has been ripe for this long
 const FEW = 8;                    // but never for less than this
@@ -59,7 +59,7 @@ function create({ shared, live, runner, finder, busy = () => false, on = () => t
   function begin(f, id) {
     const bot = live(id), B = shared().jobs?.building, building = !!ask(() => B.has(id)), keep = {};
     for (const i of bot.inventory.items()) if (crops.allItems().has(i.name)) keep[i.name] = (keep[i.name] || 0) + i.count;
-    const farm = { ...require("./store").FARM_DEFAULTS, name: f.name, corner1: f.corners[0], corner2: f.corners[1], layout: "same", keepSeeds: 32, keep, returnCommand: "/home", crops: Object.fromEntries(FIELD.map(n => [n, { on: true, target: 0 }])) };
+    const farm = { ...require("./store").FARM_DEFAULTS, name: f.name, corner1: f.corners[0], corner2: f.corners[1], layout: "same", plan: p => cropOf.get(ask(() => shared().building.planAt(f.build, p.x, p.y + 1, p.z))), keepSeeds: 32, keep, returnCommand: "/home", crops: Object.fromEntries(FIELD.map(n => [n, { on: true, target: 0 }])) };
     const shift = { id, key: f.key, build: f.build, since: now(), building, runner: null, paused: false, timer: null, ended: false }; shifts.set(id, shift); f.by = id;
     // back: false when something else holds the bot now, and gives it back to its build itself.
     shift.end = (message, back = true) => {
@@ -77,7 +77,8 @@ function create({ shared, live, runner, finder, busy = () => false, on = () => t
 
   function check() {
     const B = shared().building; if (!on() || typeof B?.rooms !== "function" || typeof B.crew !== "function" || !shared().storages) return;
-    const rooms = ask(() => B.rooms(), []).filter(r => r.type === "crops" && r.done && r.box), crews = new Map(), keys = new Set();
+    // growing: only plants are missing, and what stands there is what fills the rest.
+    const rooms = ask(() => B.rooms(), []).filter(r => r.type === "crops" && (r.done || r.growing) && r.box), crews = new Map(), keys = new Set();
     const known = new Set(), working = new Map();   // build -> how many of its bots are in a field
     for (const x of shifts.values()) working.set(x.build, (working.get(x.build) || 0) + 1);
     for (const room of rooms) {
@@ -88,7 +89,7 @@ function create({ shared, live, runner, finder, busy = () => false, on = () => t
       cut.forEach((corners, i) => {
         const key = `${base}:${i}`; keys.add(key);
         let f = fields.get(key); if (!f) fields.set(key, f = { key, build: room.build, name: cut.length > 1 ? `${room.name}, part ${i + 1} of ${cut.length}` : room.name, corners, memory: new Map(), lost: new Map(), last: 0, since: 0, by: null }); if (f.by != null) return;
-        if (!look(f, room, crew.ids) || f.ripe < FEW || now() - f.last < (f.bad && f.bad < 4 ? 20000 : REST_MS)) return;
+        if (!look(f, room, crew.ids) || f.ripe < (room.growing ? Math.max(1, Math.min(FEW, Math.ceil(f.plants * RIPE))) : FEW) || now() - f.last < (f.bad && f.bad < 4 ? 20000 : REST_MS)) return;
         if (f.ripe < f.plants * RIPE && now() - f.since < WAIT_MS) return;
         // At most half of the crew is in the fields, so that the build goes on.
         if ((working.get(room.build) || 0) >= Math.max(1, Math.ceil(crew.ids.length / 2))) { f.why = "enough of the crew is in the fields already"; return; }
@@ -103,7 +104,7 @@ function create({ shared, live, runner, finder, busy = () => false, on = () => t
   }
   // What the crew of a build harvests at home, to plant or to use: nobody has to look for that or buy it.
   const grows = build => !on() ? [] : [...new Set([...fields.values()].filter(f => f.build === build && f.at > now() - 30 * 60000).flatMap(f => Object.keys(f.seen || {}).flatMap(n => crops.CROPS[n] ? [crops.CROPS[n].seed, crops.CROPS[n].item] : [])))];
-  return { check, grows, has: id => shifts.has(id), gone: id => shifts.get(id)?.end("the bot left"),
+  return { check, grows, tends: () => !!on(), has: id => shifts.has(id), gone: id => shifts.get(id)?.end("the bot left"),
     // Something more urgent (eating, a fight): the shift is over. The bot goes back to its build once that is done.
     pause: id => { const s = shifts.get(id); if (s) { s.paused = true; s.end("called away", false); } }, resume: id => { const s = shifts.get(id); if (s?.ended) { shifts.delete(id); resume(s); } },
     stop: () => { for (const s of [...shifts.values()]) s.end("the plugin stops"); }, viewOf: id => shifts.get(id)?.runner?.view() || null,

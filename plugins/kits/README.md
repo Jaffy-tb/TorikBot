@@ -214,3 +214,27 @@ Also counted as the server or connection being slow: "invalid operation" (Minefl
 1.1.25: wording only. A refused anvil step on a piece said the enchant 'goes in without it', but the order comes back to that piece before packing (kits 18 and 24 got Protection VI on the second try). It now says it tries again.
 
 1.1.37: with no plain empty shulker box in storage, the kits bot uses an empty box that has a name (such as "Starter Kit" or "Food"). Plain boxes always go first, then named boxes with "kit" in the name, then the other named ones. A named box is taken only when its storage row shows nothing inside and storage has no record of contents for that slot, and it is opened and checked before packing as every box is (one that isn't empty goes back to storage). The finished kit keeps the box's name; the regear, the finished-kits count and the delivery go by colour and contents, so it still counts as a finished kit. Storage's compaction only ever uses plain boxes, so the named ones stay for kits. Setting: "Use an empty shulker box that has a name" on the Kits page (on by default).
+
+1.1.40: a kit no longer waits for ever for a book or an extra that can't be had (the owner, 2026-12-30: the only librarian with Overload was sold out for days and every kit waited for it).
+
+- What the orders lack is kept in the setting `kits_missing`, for all orders together, with the time it went missing (`src/missing.js`). After `leaveOutMinutes` (60) without progress a kit is made without it, and the next kits don't wait again. Books that keep coming in start the time again, and an anvil run stopped by a slow server or a restart doesn't count.
+- Not for a must. Each enchantment and extra of a preset has a "Must have" tick. Not set yet, these are a must: Protection, Sharpness, Power, Efficiency, Unbreaking, Mending, Fortune, Silk Touch and totems. The ticks on the preset as it is now count, also for orders that are waiting. Gear and the shulker box are always waited for, a piece never loses its last enchantment, and a kit never ends up empty.
+- An extra there is too little of goes in with what there is.
+- Kits page: "Missing right now" lists what is missing, since when, why (sold out, not on the librarian's list, nobody sells it) and what that means for the kits. "Don't wait for it" ends the wait. The order says what it went without. Settings: "Make a kit without what can't be had for a while" (on) and how long to wait first.
+- When it turns up before the kit is packed it still goes in. A started piece in storage that has the enchantment is still used.
+- `order.without` = what the kit being made goes without (the helper bots go by it), `order.leftOut` = what the finished ones went without.
+- Also: a preset without enchantments (or with only what the gear is crafted with) can be made, before it ended in "no room for its books". And in an order for several kits, a helper's pieces for the second kit and later are seen again.
+
+1.1.41: an order goes by the "Must have" ticks of the preset it was made from. Presets and kits get a `uid` when something is ordered, and the order's copy has it too. An order from another copy of TorikBot carries that copy's preset ids, which here can belong to another preset; such an order goes by the ticks in its own copy.
+
+1.1.42: only books that are really missing are reported.
+- New setting `kits_needs` = `{ at, books: [{ name, level, n, ones, waited }] }`, for all open orders together and the kit each makes next, level I books too. `n` = books of that level still missing after everything carried, in storage and in the enchantment's chest; `ones` = the same counted in level I books (a book of level k is worth 2^(k-1)); `waited` false = kits go without it for now. The librarian can buy just these first.
+- The book jobs in `kits_books` are deleted once no open kit waits for the book or enough of them are there, also old ones at the start. They used to stay for good, so the librarian went on buying Overload with 27 of them in its chest. "N more X needed" is the real number for all open kits, before it was for one book. A job taken up again makes the number missing now, not the one from back then.
+
+1.1.43: one order can't hold up the others for good any more. A helper had stored an axe for one order and the kits bot packed it into the next one; the first order then waited for that axe for ever, was looked at first every time, and no other order had a turn.
+- A finished piece a helper stored for an order is kept for it: other orders and helpers neither count nor take it (the claim holds which piece it is, `k`).
+- A stored piece that isn't in storage any more is made again: after 5 minutes, 10 if it was never seen there, 30 while it lies in the drop-off chest. Also when the bot can't take it three times in a row, and what a helper held that left the game more than 10 minutes ago. Claims of orders that are done or removed go at once.
+- An order that can't go on (a helper is still making a piece, something couldn't be taken) rests for 30 seconds, longer each time up to 5 minutes, and the next order that can be made has its turn.
+- Packing: a stack that topped up another one in the box was counted too low, so more could go in than the kit asks for.
+
+1.1.44: a kits bot or helper whose VPN is changed goes on with the new connection at once. On a core older than rc.174 the new connection can be there before the old one has ended; the bot then went on with the old one, without an error, until Kits was started again.

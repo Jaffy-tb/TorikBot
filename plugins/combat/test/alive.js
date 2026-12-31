@@ -37,9 +37,12 @@ async function live({ settings = {}, jobs = {}, ghosts = {}, quietDamage = false
     if (!quietDamage) client.write("damage_event", { entityId: 1, sourceTypeId: types.indexOf(type), sourceCauseId: by ? by + 1 : 0, sourceDirectId: by ? by + 1 : 0 });
     const h = Math.max(0, log.health - amount); w.health(h); if (!h) s.dead = true;
   }
+  // A sprinting player under water swims lying flat, until he stops sprinting or is out of the water: his eyes are 0.4 up.
+  client.on("entity_action", p => { if (/sprinting$/.test(p.actionId)) s.sprints = p.actionId === "start_sprinting"; });
+  const wetCell = (p, up) => /water|kelp|seagrass/.test(real(Math.floor(p.x), Math.floor(p.y + up), Math.floor(p.z)) || "");
   const flags = () => client.write("entity_metadata", { entityId: 1, metadata: [{ key: 0, type: "byte", value: s.burning ? 1 : 0 }, { key: 1, type: "int", value: Math.max(0, s.air) }] });
   function tick() {
-    s.n++; const p = log.pos, x = Math.floor(p.x), z = Math.floor(p.z), eye = p.y + 1.62, head = real(x, Math.floor(eye), z);
+    s.n++; const p = log.pos, x = Math.floor(p.x), z = Math.floor(p.z), eye = p.y + ((s.swims = !!s.sprints && wetCell(p, 0) && (s.swims || wetCell(p, 1.62))) ? 0.4 : 1.62), head = real(x, Math.floor(eye), z);
     if (/water|kelp|seagrass/.test(head || "")) { s.air--; if (s.air <= -20) { s.air = 0; damage("drown", 2); } } else s.air = Math.min(300, s.air + 4);
     // The eyes are a small box, as wide as four fifths of the body.
     const inWall = [-0.24, 0.24].some(a => [-0.24, 0.24].some(b => solid(real(Math.floor(p.x + a), Math.floor(eye), Math.floor(p.z + b)))));
@@ -47,6 +50,7 @@ async function live({ settings = {}, jobs = {}, ghosts = {}, quietDamage = false
     const touch = [0, 1].map(d => real(x, Math.floor(p.y + 0.01) + d, z));
     if (touch.includes("lava")) { s.fire = 300; if (s.n % 10 === 0) damage("lava", 4); }
     else if (touch.includes("fire")) { s.fire = Math.max(s.fire, 160); if (s.n % 10 === 0) damage("in_fire", 1); }
+    else if (bot.entity.onGround && real(x, Math.floor(p.y - 0.2), z) === "magma_block" && !bot.controlState.sneak) { if (s.n % 10 === 0) damage("hot_floor", 1); }
     else if (touch.some(n => /water/.test(n || ""))) s.fire = 0;
     if (s.fire > 0 && s.fire-- % 20 === 0) damage("on_fire", 1);
     const burning = s.fire > 0, shown = Math.round(s.air / 15);

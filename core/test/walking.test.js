@@ -155,3 +155,79 @@ test("a bot moved away from its route plans anew, and no step is blamed", async 
 }, async ({ w, bot, p }) => {
   const done = bot.pathfinder.goto(new goals.GoalBlock(20, 65, 0)); await new Promise(r => setTimeout(r, 1000)); w.teleport(p, new Vec3(4.5, 65, 20.5)); await done; assert.equal(bot.torikWalking.failed.size, 0); assert.ok(bot.entity.position.x > 19);
 }));
+
+// The bot's own physics alone, with a clock of its own: a sneaking bot goes forward from a floor of 3 by 3 blocks,
+// with something in every other place around it (or in every one).
+function sneaks({ beside, dy = 0, every = false, yaw, on = true, sneak = true, ticks = 160 }) {
+  const reg = require("prismarine-registry")("26.1"), Block = require("prismarine-block")(reg), { Physics, PlayerState } = require("prismarine-physics"), made = {};
+  const nameAt = (x, y, z) => { const out = Math.max(-x, x - 2, -z, z - 2); return out <= 0 ? y === 64 ? STONE : "air" : out === 1 && beside && y === 64 + dy && (every || (x + z) % 2) ? beside : "air"; };
+  const world = { getBlock: p => { const [x, y, z] = [p.x, p.y, p.z].map(Math.floor), n = nameAt(x, y, z), b = Object.create(made[n] ||= Block.fromStateId(reg.blocksByName[n].defaultState, 0)); b.position = new Vec3(x, y, z); return b; } };
+  const physics = Physics(reg, world), controlState = { forward: true, back: false, left: false, right: false, jump: false, sprint: false, sneak };
+  const bot = { registry: reg, version: "26.1", entity: { position: new Vec3(1.5, 65, 1.5), velocity: new Vec3(0, 0, 0), onGround: true, yaw, pitch: 0, effects: {}, attributes: {} }, inventory: { slots: [] }, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, controlState };
+  if (on) assert.equal(walking.patchSneaking(physics), true);
+  for (let i = 0; i < ticks && bot.entity.position.y > 45; i++) physics.simulatePlayer(new PlayerState(bot, controlState), world).apply(bot);
+  return bot.entity.position;
+}
+const YAWS = [0, 0.4, Math.PI / 4, 1.3, Math.PI / 2, 2.2, Math.PI, 4, 5.5];
+test("sneaking holds a bot at an edge whatever stands beside it, as in the game", () => {
+  let slipped = 0;
+  for (const beside of ["chest", "stone_brick_wall", "iron_bars", "brewing_stand", "end_rod", null]) for (const yaw of YAWS) {
+    const p = sneaks({ beside, yaw }); assert.ok(p.y >= 64.4, `${beside}, ${yaw}: at ${p}`);
+    if (beside && sneaks({ beside, yaw, on: false }).y < 60) slipped++;
+  }
+  assert.ok(slipped > 20, `the physics as they are: only ${slipped} slipped off`);
+});
+test("sneaking, it still gets down onto a slab, and off an edge when it doesn't sneak", () => {
+  for (const yaw of YAWS) {
+    const p = sneaks({ beside: "smooth_stone_slab", every: true, yaw, ticks: 60 }); assert.ok(Math.abs(p.y - 64.5) < 0.01, `slab: at ${p}`);
+    assert.ok(sneaks({ yaw, sneak: false, beside: "chest", dy: -9, ticks: 100 }).y < 60);
+  }
+});
+test("with the walking fixes switched off the physics are left alone", () => {
+  switches.on.walking = false; try { assert.ok(YAWS.some(yaw => sneaks({ beside: "chest", yaw }).y < 60)); } finally { switches.on.walking = true; }
+});
+test("a real bot that sneaks towards an edge beside a chest stays up, whoever presses the keys", async () => course({
+  build: w => { w.fill([0, 64, 0], [4, 64, 4], STONE); w.set(5, 64, 1, "chest"); w.set(5, 64, 3, "chest"); w.set(5, 64, 2, "ladder", { facing: "east" }); }, start: [3.5, 65, 1.5]
+}, async ({ bot, p }) => {
+  for (const z of [1.5, 2.5, 3.5]) {
+    await bot.look(-Math.PI / 2, 0, true); bot.setControlState("sneak", true); bot.setControlState("forward", true); await new Promise(r => setTimeout(r, 2500));
+    assert.ok(bot.entity.position.y >= 64.8, `fell, now at ${bot.entity.position}`);
+    bot.clearControlStates(); bot.entity.position.x = 3.5; bot.entity.position.z = Math.min(3.5, z + 1);
+    await new Promise(r => setTimeout(r, 300));
+  }
+  assert.equal(p.void, 0);
+}));
+
+// Single blocks high up that touch at their corners only, some a step higher, with a lantern or a wall beside them: the
+// walk ends, or its goal changes, in every moment there is. Whatever the bot was doing just then, it stays up.
+const stones = w => {
+  for (let i = 0; i <= 14; i++) { const y = 64 + [0, 0, 1, 1, 0, -1, -1, 0][i % 8]; w.set(i, y, i, STONE); if (i % 3 === 1) w.set(i + 1, y, i, i % 2 ? "lantern" : "stone_brick_wall"); }
+  w.fill([-2, 64, -2], [0, 64, 0], STONE); w.fill([14, 63, 14], [16, 63, 16], STONE);
+};
+const onFoot = bot => { const m = everydayRules(bot); m.canDig = false; m.allowParkour = false; m.maxDropDown = 3; m.scafoldingBlocks = []; return m; };
+async function stopsAnywhere({ change, ticks }) {
+  await course({ build: stones, start: [-0.5, 65, -0.5], rules: onFoot }, async ({ bot, p }) => {
+    const wait = n => new Promise(r => { const f = () => { if (--n <= 0) { bot.off("physicsTick", f); r(); } }; bot.on("physicsTick", f); });
+    let far = true, turns = 0; bot.on("error", () => {});
+    for (const n of ticks) {
+      const goal = () => far ? new goals.GoalBlock(15, 64, 15) : new goals.GoalBlock(-1, 65, -1);
+      if (bot.pathfinder.goal === null && goal().isEnd(bot.entity.position.floored())) far = !far;
+      bot.pathfinder.setGoal(goal()); await wait(n);
+      if (change) { far = !far; bot.pathfinder.setGoal(goal()); await wait(3); }
+      bot.pathfinder.setGoal(null); await wait(n % 4 ? 1 : 12); turns++;
+      assert.ok(bot.entity.position.y > 62, `fell at ${bot.entity.position} after a walk of ${n} ticks (walk ${turns})`);
+    }
+    await wait(20); assert.equal(p.void, 0); assert.ok(bot.entity.position.y > 62); assert.equal(bot.controlState.sneak, false);
+  });
+}
+const span = (a, b) => Array.from({ length: b - a }, (_, i) => a + i * 7 % (b - a));
+test("a walk that ends in any moment leaves the bot standing, also on single blocks high up", async () => {
+  await Promise.all([stopsAnywhere({ ticks: span(4, 30) }), stopsAnywhere({ ticks: span(17, 43) }), stopsAnywhere({ ticks: span(4, 30), change: true }), stopsAnywhere({ ticks: span(17, 43), change: true })]);
+});
+test("a bot that runs over an edge without a floor in reach is put back in the same moment", async () => course({
+  build: w => { w.fill([0, 64, 0], [4, 64, 4], STONE); w.fill([0, 64, 5], [30, 64, 5], STONE); }, start: [2.5, 65, 2.5], rules: onFoot
+}, async ({ bot, p, go }) => {
+  bot.pathfinder.setGoal(new goals.GoalBlock(29, 65, 5)); await new Promise(r => setTimeout(r, 200));
+  for (let i = 0; i < 6; i++) { bot.entity.position.x = 4.9; bot.entity.position.z = 2.5; bot.entity.velocity.x = 0; await new Promise(r => bot.once("move", r)); bot.entity.velocity.x = 0.45; await new Promise(r => setTimeout(r, 150)); assert.ok(bot.entity.position.y > 64.8, `fell, now at ${bot.entity.position}`); }
+  await go(new goals.GoalBlock(29, 65, 5)); assert.equal(p.void, 0);
+}));

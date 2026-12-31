@@ -14,6 +14,7 @@
 const { Vec3 } = require("vec3");
 const lib = require("./core-lib");
 const order = require("./order");
+const missing = require("./missing");
 const B = () => lib("trade").books;
 const CH = () => lib("trade").chests;
 const INV = () => lib("trade").inventory;
@@ -113,6 +114,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   const spareFresh = item => freshCount(item) - (ownFresh.get(item) || 0);
   const bookIs = (it, e) => it?.name === "enchanted_book" && (s => s.length === 1 && s[0] === ek(e.name, e.level))(enchSet(it));
   const items = () => bot.inventory.items();
+  const M = missing.create(store, { now });   // what no bot can get right now (1.1.40)
   const freeSlots = () => INV().emptyInventorySlots(bot);
   const api = () => shared().storage;
 
@@ -156,17 +158,32 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   const startedFor = (it, g) => {
     if (!baseIs(it, g.item)) return false;
     const have = enchSet(it); if (!have.length) return false;
-    const want = new Set(g.enchants.map(e => ek(e.name, e.level)));
+    const want = new Set(allOf(g).map(e => ek(e.name, e.level)));
     return have.every(x => want.has(x));
   };
   // Started pieces in storage for g, best first: [{ set: [enchantment keys], count }].
   // unfinished: leave out pieces that already have everything (a helper has nothing to do on those).
+  // 1.1.43: pieces a helper stored for some order's piece (heldFor) aren't counted; own = the claim that
+  // may have its own one.
   const doneSet = (g, set) => g.enchants.every(e => covered(g, e) || set.includes(ek(e.name, e.level)));
-  function startedInStorage(g, { boxed = true, unfinished = false } = {}) {
-    const m = new Map();
+  function startedInStorage(g, { boxed = true, unfinished = false, own = null } = {}) {
+    const m = new Map(), held = heldFor();
     for (const r of [...rowsOf(g.item), ...(boxed ? boxedOf(g.item) : [])]) if (startedFor(r.item, g)) { const k = enchSet(r.item).join(","); m.set(k, (m.get(k) || 0) + r.count); }
-    return [...m].map(([k, count]) => ({ set: k.split(","), count })).filter(x => !unfinished || !doneSet(g, x.set)).sort((a, b) => b.set.length - a.set.length);
+    for (const [k, n] of m) m.set(k, n - ahead(held.get(`${g.item}|${k}`), own));
+    return [...m].map(([k, count]) => ({ set: k.split(","), count })).filter(x => x.count > 0).filter(x => !unfinished || !doneSet(g, x.set)).sort((a, b) => b.set.length - a.set.length);
   }
+  // The finished pieces helpers stored for a piece of an order: "item|enchantments" -> the claims, in the
+  // order they were stored. With fewer of them in storage than claims, the first ones have theirs.
+  // Before 1.1.43 a piece was anyone's: one order took what was stored for another, which then waited for
+  // it for ever, and with it every order behind it.
+  function heldFor() {
+    const m = new Map();
+    for (const [key, c] of team.claims) if (c.state === "stored" && c.k) { if (!m.has(c.k)) m.set(c.k, []); m.get(c.k).push(key); }
+    return m;
+  }
+  const ahead = (claims, own) => { const i = claims ? claims.indexOf(own) : 0; return !claims ? 0 : i < 0 ? claims.length : i; };
+  // Is the piece stored for this claim in storage?
+  const arrived = (key, c, g) => startedInStorage(g, { own: key }).some(x => c.k ? `${g.item}|${x.set.join(",")}` === c.k : doneSet(g, x.set));
   const finishedInStorage = g => startedInStorage(g).filter(x => doneSet(g, x.set)).reduce((n, x) => n + x.count, 0);
   // Books it looked for and didn't find aren't counted for 30 minutes, so the order waits for the
   // Auto anvil's book instead of trying the same chests again and again.
@@ -194,16 +211,59 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   const chestSpots = name => CH().namedSpots(store.db, name, store.chestSpotsOwn());
 
   // The pieces one unit of the order needs: [{ g: gear preset }].
-  const piecesOf = o => o.type === "gear" ? [o.snapshot] : o.snapshot.gear.flatMap(x => { const g = o.snapshot.gearPresets.find(p => p.id === x.gearId); return g ? Array(x.count).fill(g) : []; });
-  const extrasOf = o => o.type === "kit" ? o.snapshot.extras : [];
+  const presetsOf = o => o.type === "gear" ? [o.snapshot] : o.snapshot.gear.flatMap(x => { const g = o.snapshot.gearPresets.find(p => p.id === x.gearId); return g ? Array(x.count).fill(g) : []; });
+  // 1.1.40: o.without = what the unit it works on now goes without: [{ g: preset id, k: "overload:3", what } |
+  // { x: item, have, what }]. The pieces then ask for the rest only (g.all keeps the whole list: a
+  // started piece that has the enchantment still fits).
+  const trimmed = new WeakMap();
+  const allOf = g => g.all || g.enchants;
+  function trim(o, g) {
+    const off = (o.without || []).filter(w => w.k && w.g === g.id).map(w => w.k).sort(); if (!off.length) return g;
+    const sig = off.join(","); if (!trimmed.has(g)) trimmed.set(g, new Map());
+    const m = trimmed.get(g);
+    if (!m.has(sig)) m.set(sig, { ...g, enchants: g.enchants.filter(e => !off.includes(ek(e.name, e.level))), all: g.enchants });
+    return m.get(sig);
+  }
+  const piecesOf = o => presetsOf(o).map(g => trim(o, g));
+  const extrasOf = o => (o.type === "kit" ? o.snapshot.extras : []).map(x => { const w = (o.without || []).find(w => w.x === x.item); return w ? { ...x, count: Math.min(x.count, w.have) } : x; }).filter(x => x.count > 0);
 
   // ---- Several bots (the owner: "can i add another bot to the same job so they will split the work
   // load"): the Auto anvil's bot runs the orders; helper bots each take a piece whose gear and
   // books are ready, enchant it and put it in storage, where the main bot takes it finished.
-  // team.claims "order:unit:piece" -> { by, name, state: working | stored }.
+  // team.claims "order:unit:piece" -> { by, name, state: working | holding | stored, k: the piece (wipKey) }.
   const pk = (o, unit, i) => `${o.id}:${unit}:${i}`;
-  const claimedByOther = (o, unit, i) => { const c = team.claims.get(pk(o, unit, i)); return !!c && c.by !== id; };
+  const claimedByOther = (o, unit, i) => { const c = team.claims.get(pk(o, unit, i)); return !!c && (c.by !== id || c.state === "stored"); };
   const releaseMine = () => { for (const [k, c] of team.claims) if (c.by === id && c.state === "working") team.claims.delete(k); };
+  // 1.1.43: claims that lead nowhere go, so the piece is made again: those of orders that are gone or
+  // kits that are packed, and what a bot that left had in its hands (10 minutes).
+  const openOrder = o => ["queued", "running", "waiting"].includes(o.status);
+  function tidyClaims() {
+    if (!team.claims.size) return;
+    const open = new Map(store.ordersView().filter(openOrder).map(o => [o.id, o]));
+    for (const [key, c] of team.claims) {
+      const [oid, unit] = key.split(":").map(Number), o = open.get(oid);
+      if (c.state === "stored") { if (!o || unit < (o.made || 0)) team.claims.delete(key); continue; }
+      if (c.by === id || team.alive(c.by)) { delete c.left; continue; }
+      c.left = c.left || now();
+      if (now() - c.left >= 10 * 60000) { team.claims.delete(key); log("warn", `Kits: ${c.name} left with a piece for order #${oid}; it is made again`); }
+    }
+  }
+  // ...and what was stored for the kit it makes now and isn't in storage any more: after 5 minutes, 10 when
+  // it wasn't seen there yet (the storage bot may still be sorting it), 30 while it lies in the drop-off chest.
+  function dropGone(o) {
+    const pieces = piecesOf(o);
+    for (const [key, c] of team.claims) {
+      const [oid, unit, i] = key.split(":").map(Number), g = pieces[i];
+      if (oid !== o.id || unit !== (o.made || 0) || c.state !== "stored" || !g) continue;
+      if (arrived(key, c, g)) { c.seen = true; delete c.gone; continue; }
+      c.gone = c.gone || now();
+      const min = Math.floor((now() - c.gone) / 60000);
+      if (min < 5 || (min < 30 && inDropOff(g, c.k)) || (min < 10 && !c.seen)) continue;
+      team.claims.delete(key);
+      log("warn", `Kits: the ${g.name} ${c.name} put in storage for ${o.name} (#${o.id}) hasn't been there for ${min} minutes; it is made again`);
+    }
+  }
+  const inDropOff = (g, k) => (CI().isKey(g.item) ? CI().basesOf(g.item) : [g.item]).some(b => CH().indexRows(store.db, b, { roles: ["dropoff"] }).some(r => k ? wipKey(r.item) === k : finished(r.item, g)));
   // One bot at a time at an XP farm stand spot (they'd fight over the mobs and the orbs) and at
   // the anvil. Bots with their own stand spot farm at the same time.
   function farmSpot() {
@@ -273,13 +333,91 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       }
     }
   }
+  // The pieces of the kit being made that aren't finished and carried yet, nor a helper bot's.
+  const piecesLeft = (o, pieces) => pieces.filter((g, i, all) => {
+    if (claimedByOther(o, o.made || 0, i)) return false;   // a helper bot makes it
+    const doneCarried = items().filter(it => finished(it, g) && ours(o, it)).length;
+    return all.slice(0, i + 1).filter(x => x === g).length > doneCarried;
+  });
+  // The books those pieces lack: "protection:4" -> { e, n, who: [preset per book] }, only enchantments a
+  // piece doesn't have yet. used: started pieces in storage already given to a piece ("item|enchantments"
+  // -> how many), so several orders don't count on the same one.
+  function booksFor(o, pieces, used = new Map()) {
+    const needBook = new Map(), lists = new Map();
+    for (const g of pieces) {
+      const carriedPiece = items().find(it => baseIs(it, g.item) && enchSet(it).length && !finished(it, g) && ours(o, it));
+      let fromStorage = null;
+      if (!carriedPiece) {
+        if (!lists.has(g)) lists.set(g, startedInStorage(g).map(x => ({ ...x, sig: `${g.item}|${x.set.join(",")}` })));
+        const x = lists.get(g).find(x => (used.get(x.sig) || 0) < x.count);
+        if (x) { used.set(x.sig, (used.get(x.sig) || 0) + 1); fromStorage = x.set; }
+      }
+      const on = new Set(carriedPiece ? enchSet(carriedPiece) : fromStorage || []);
+      const lv = new Map(carriedPiece ? B().storedEnchants(carriedPiece, namer()).map(e => [B().key(e.name), e.level]) : []);
+      for (const e of g.enchants) if (!on.has(ek(e.name, e.level)) && !covered(g, e) && !((lv.get(B().key(e.name)) || 0) >= e.level)) { const k = ek(e.name, e.level); if (!needBook.has(k)) needBook.set(k, { e, n: 0, who: [] }); const b = needBook.get(k); b.n++; b.who.push(g); }
+    }
+    return needBook;
+  }
+  // 1.1.42: the books really missing, for all open orders together and the kit each makes next (settings
+  // kits_needs; the librarian buys these first). [{ name, level, n, ones, waited }]: n more books of that
+  // level, after everything carried, in storage and in the enchantment's chest; ones = the same counted in
+  // level I books (a book of level k is worth 2^(k-1) of them); waited false = the kits go without it for now.
+  // again: the orders haven't changed since the last time, so only the books are counted anew (going through
+  // all stored gear takes a third of a second in a big storage).
+  let demand = null;
+  function openNeeds({ again = false } = {}) {
+    const mine = rowsCache; rowsCache = rowsCache || new Map();
+    try {
+      const keep = again && demand, want = demand = keep || new Map(), used = new Map();   // enchantment -> level -> { e, waited, other }
+      if (!keep) for (const o of store.orders()) {
+        if (!["queued", "running", "waiting"].includes(o.status)) continue;
+        for (const { e, who } of booksFor(o, piecesLeft(o, presetsOf(o)), used).values()) {
+          const k = B().key(e.name); if (!want.has(k)) want.set(k, new Map());
+          const m = want.get(k); if (!m.has(e.level)) m.set(e.level, { e, waited: 0, other: 0 });
+          for (const g of who) m.get(e.level)[(o.without || []).some(w => w.g === g.id && w.k === ek(e.name, e.level)) ? "other" : "waited"]++;
+        }
+      }
+      const out = [];
+      for (const m of want.values()) {
+        const levels = [...m.keys()].sort((a, b) => a - b), top = levels.at(-1), name = m.get(top).e.name, stock = [];
+        for (let lv = 1; lv <= top; lv++) { const b = { name, level: lv }; stock[lv] = items().filter(it => bookIs(it, b)).length + bookInStorage(b) + bookInChest(b); }
+        const lowest = stock.findIndex(n => n > 0);
+        // What is waited for gets the books that are there first. Two books of a level make the next one.
+        for (const kind of ["waited", "other"]) for (const lv of levels) {
+          let n = m.get(lv)[kind]; if (!n) continue;
+          for (let l = lv; l >= 1; l--) { const t = Math.min(n, stock[l]); stock[l] -= t; n -= t; if (!n) break; if (l > 1) n *= 2; }
+          if (n) out.push({ name: m.get(lv).e.name, level: lv, n: Math.ceil(n / 2 ** (lv - 1)), ones: n, waited: kind === "waited", at: lowest > 0 && lowest < lv ? lowest : lv });
+        }
+      }
+      return out;
+    } finally { rowsCache = mine; }
+  }
+  // "1 more Protection IV needed" in what the anvil says is for one book: put in the real number.
+  const REAL = /(\d+) more (.+?) ([IVXLC]+|\d+) needed/;
+  const realText = (text, need) => need ? text.replace(REAL, `${Math.ceil(need.ones / 2 ** (need.at - 1))} more ${need.name} ${roman(need.at)} needed`) : text;
+  // Writes kits_needs, and drops the book jobs no open kit waits for any more, or whose books are there
+  // (they stayed for good: the librarian went on buying Overload with 27 in its chest).
+  let needsAt = 0, needsSig = "", needs = [];
+  function reportNeeds({ idle = false } = {}) {
+    if (helper) return;
+    const sig = idle ? orderSig() : "";
+    const again = idle && sig === needsSig;
+    if (again && now() - needsAt < 60000) return;
+    needsSig = sig; needsAt = now();
+    try {
+      needs = openNeeds({ again });
+      store.setNeeds({ at: now(), books: needs.map(({ at, ...b }) => b) });
+      const waited = new Map(needs.filter(b => b.waited).map(b => [`${id}:${ek(b.name, b.level)}`, b]));
+      for (const [k, job] of Object.entries(store.bookJobs())) {
+        const need = waited.get(k);
+        if (!need) store.setBookJob(k, null);
+        else { const message = realText(job.message || "", need); if (message !== job.message) store.setBookJob(k, { ...job, message }); }
+      }
+    } catch (e) { log("warn", `Kits: working out the missing books: ${e.message}`); }
+  }
   function surveyNow(o) {
-    const why = [], make = [], c = store.config(), cr = shared().crafting, an = shared().anvil;
-    const pieces = piecesOf(o).filter((g, i, all) => {
-      if (claimedByOther(o, o.made || 0, i)) return false;   // a helper bot makes it
-      const doneCarried = items().filter(it => finished(it, g) && ours(o, it)).length;
-      return all.slice(0, i + 1).filter(x => x === g).length > doneCarried;
-    });
+    const why = [], make = [], gaps = [], c = store.config(), cr = shared().crafting, an = shared().anvil;
+    const pieces = piecesLeft(o, piecesOf(o));
     // Gear
     const needGear = new Map();
     for (const g of pieces) needGear.set(g.item, (needGear.get(g.item) || 0) + 1);
@@ -294,22 +432,14 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       const r = ask(`craft:${item}`, { request: () => cr.request(item, miss, { requester: "kits" }), status: i => cr.orderStatus?.(i) });
       why.push(r.open ? `crafting ${label(item)} (order #${store.asks()[`craft:${item}`].id}: ${r.st.made || 0}/${r.st.count} ${r.st.status})` : r.asked ? `asked crafting for ${miss} ${label(item)} (order #${r.asked})` : `${miss} ${label(item)} missing: crafting ${r.failed ? `failed (${r.failed})` : `can't make it (${r.error})`}`);
     }
-    // Books (only for enchantments the piece doesn't have yet)
-    const needBook = new Map();
-    const startedLeft = new Map();   // preset -> started pieces in storage not yet given to a piece
-    for (const g of pieces) {
-      const carriedPiece = items().find(it => baseIs(it, g.item) && enchSet(it).length && !finished(it, g) && ours(o, it));
-      if (!startedLeft.has(g)) startedLeft.set(g, startedInStorage(g).flatMap(x => Array(x.count).fill(x.set)));
-      const fromStorage = !carriedPiece ? startedLeft.get(g).shift() : null;
-      const on = carriedPiece ? new Set(enchSet(carriedPiece)) : new Set(fromStorage || []);
-      const lv = new Map(carriedPiece ? B().storedEnchants(carriedPiece, namer()).map(e => [B().key(e.name), e.level]) : []);
-      for (const e of g.enchants) if (!on.has(ek(e.name, e.level)) && !covered(g, e) && !((lv.get(B().key(e.name)) || 0) >= e.level)) { const k = ek(e.name, e.level); needBook.set(k, { e, n: (needBook.get(k)?.n || 0) + 1 }); }
-    }
-    for (const [k, { e, n }] of needBook) {
+    const needBook = booksFor(o, pieces);
+    for (const [k, { e, n, who }] of needBook) {
       const have = items().filter(it => bookIs(it, e)).length + bookInStorage(e) + bookInChest(e);
-      if (have >= n) continue;
+      if (have >= n) { M.ok(k); continue; }
       const miss = n - have, what = enchText(e.name, e.level, namer());
-      if (e.level >= 2 && c.askAnvil && an?.makeOn) { make.push({ e, n: miss }); why.push(`${miss} ${what} to make at the anvil`); }
+      M.gap(k, { what, name: e.name, level: e.level, best: worth(e) });
+      gaps.push({ k, what, e, who: who.slice(have) });
+      if (e.level >= 2 && c.askAnvil && an?.makeOn) { make.push({ e, n: miss, must: who.some(g => M.gearMust(g, e)) }); why.push(`${miss} ${what} to make at the anvil`); }
       else if (e.level >= 2 && c.askAnvil && an?.request) {
         const r = ask(`book:${k}`, { request: () => an.request(e.name, e.level, miss, { requester: "Kits" }), status: i => an.orderStatus?.(i) });
         why.push(r.open ? `the Auto anvil is making ${what} (order #${store.asks()[`book:${k}`].id}: ${r.st.status}${r.st.message ? `, ${r.st.message}` : ""})${an.running?.() ? "" : "; the Auto anvil is off, start it"}` : r.asked ? `asked the Auto anvil for ${miss} ${what} (order #${r.asked})` : `${miss} ${what} book missing: the Auto anvil ${r.failed ? `failed (${r.failed})` : `can't (${r.error})`}`);
@@ -320,13 +450,15 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     }
     // Extras and the shulker box
     for (const x of extrasOf(o)) {
-      const have = items().filter(it => CI().matches(it, x.item)).reduce((a, it) => a + it.count, 0) + extraInStorage(x.item);
-      if (have >= x.count) continue;
+      const have = items().filter(it => CI().matches(it, x.item)).reduce((a, it) => a + it.count, 0) + extraInStorage(x.item), k = `item:${x.item}`;
+      if (have >= x.count) { M.ok(k); continue; }
       const miss = x.count - have;
+      const gap = (made, note) => { M.gap(k, { what: label(x.item), item: x.item, best: have + made, note: `storage has ${have} of ${x.count}${note}` }); gaps.push({ k, what: label(x.item), x, have }); };
       if (cr?.request) {
         const r = ask(`craft:${x.item}`, { request: () => cr.request(x.item, miss, { requester: "kits" }), status: i => cr.orderStatus?.(i) });
+        gap(r.open ? r.st.made || 0 : 0, r.open ? `, crafting order #${store.asks()[`craft:${x.item}`].id}: ${r.st.message || r.st.status}` : r.asked ? ", asked crafting for the rest" : `, crafting ${r.failed ? `failed (${r.failed})` : `can't make it (${r.error})`}`);
         if (r.open || r.asked) { why.push(`${r.open ? "crafting" : "asked crafting for"} ${miss} ${label(x.item)}`); continue; }
-      }
+      } else gap(0, "");
       why.push(`${miss} ${label(x.item)} not in storage`);
     }
     if (o.type === "kit") {
@@ -339,8 +471,45 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
         } else why.push(`no empty ${label(want)} in storage`);
       }
     }
-    return why.length ? { ready: false, why, make } : { ready: true };
+    return why.length ? { ready: false, why, make, gaps } : { ready: true };
   }
+  // How far the books of this enchantment are toward one of e's level: two of a level make the next.
+  function worth(e) {
+    let n = 0;
+    for (let lv = 1; lv <= e.level; lv++) { const b = { name: e.name, level: lv }; n += (items().filter(it => bookIs(it, b)).length + rawInStorage(b) + rawInChest(b)) * 2 ** (lv - 1); }
+    return n;
+  }
+  // 1.1.40: what this unit goes without. From the full list each time, so a book that turned up goes in
+  // after all; only a piece a helper bot is on, or has stored, stays as it was agreed.
+  function agreed(o) {
+    if (!o.without?.length) return [];
+    const ids = new Set(), all = presetsOf(o);
+    for (const k of team.claims.keys()) { const [oid, unit, i] = k.split(":").map(Number); if (oid === o.id && unit === (o.made || 0) && claimedByOther(o, unit, i) && all[i]) ids.add(all[i].id); }
+    return o.without.filter(w => w.k && ids.has(w.g));
+  }
+  // Of the survey's gaps: the ones to leave out now (over = missing for long enough, not a must, and the
+  // anvil didn't just get interrupted), and the minutes until the next one is due.
+  function leaveOut(o, gaps, passing = new Set()) {
+    const without = [...(o.without || [])]; let due = Infinity; const soon = [];
+    if (store.config().leaveOut === false) return { without, due, soon };
+    for (const gp of gaps) {
+      const rec = M.get(gp.k); if (!rec) continue;
+      const presets = gp.x ? [] : [...new Set(gp.who)].filter(g => !M.gearMust(g, gp.e));
+      if (gp.x ? M.extraMust(o, gp.x) : !presets.length) continue;
+      if (!M.over(rec) || passing.has(gp.k)) { due = Math.min(due, Math.max(1, Math.ceil((M.leaveAt(rec) - now()) / 60000))); soon.push(gp.what); continue; }
+      if (gp.x) without.push({ x: gp.x.item, have: gp.have, what: gp.what });
+      else for (const g of presets) without.push({ g: g.id, k: gp.k, what: gp.what });
+    }
+    // Never a piece without any enchantment left that should have some, nor an empty kit.
+    const all = presetsOf(o), bare = new Set(all.filter(g => g.enchants.length && g.enchants.every(e => without.some(w => w.g === g.id && w.k === ek(e.name, e.level)))).map(g => g.id));
+    let out = without.filter(w => !bare.has(w.g));
+    if (!all.length && !extrasOf({ ...o, without: out }).length) out = out.filter(w => !w.x);
+    return { without: out, due, soon };
+  }
+  const keyOfCut = w => w.k || `item:${w.x}`;
+  // "Overload III (Bot Sword)", "34 of 64 Golden Apple" (34 too few)
+  const withoutText = (o, list = o.without || []) => list.map(w => w.x ? (n => w.have > 0 && n > w.have ? `${n - w.have} of ${n} ${w.what}` : w.what)(o.snapshot.extras.find(x => x.item === w.x)?.count || 0)
+    : o.type === "gear" ? w.what : `${w.what} (${presetsOf(o).find(g => g.id === w.g)?.name || "?"})`).filter((t, i, a) => a.indexOf(t) === i);
   const shulkerNames = o => { const s = o.snapshot.shulker || "any"; return s === "any" ? require("./store").SHULKERS : [s]; };
   // Empty shulker boxes in storage: no contents on the row, and no shulker_contents rows for that
   // chest slot (storage's record of what a box holds when the server hides it). Plain boxes only;
@@ -366,11 +535,11 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   }
 
   // ---- Taking things ----
-  async function takeStarted(o, g, { unfinished = false } = {}) {
+  async function takeStarted(o, g, { unfinished = false, own = null } = {}) {
     const ok = it => startedFor(it, g) && (!unfinished || !finished(it, g));
     // Only in a shulker box (the owner: "yes", unpack those too): the storage bot unpacks a box of them.
-    if (!startedInStorage(g, { boxed: false, unfinished }).length && startedInStorage(g, { unfinished }).length) await unpackFor(g.item, `a started ${g.name}`);
-    const best = startedInStorage(g, { boxed: false, unfinished })[0]; if (!best) return false;
+    if (!startedInStorage(g, { boxed: false, unfinished, own }).length && startedInStorage(g, { unfinished, own }).length) await unpackFor(g.item, `a started ${g.name}`);
+    const there = startedInStorage(g, { boxed: false, unfinished, own }), best = there[0]; if (!best) return false;
     const before = new Set(items().filter(it => startedFor(it, g)).map(it => it.slot));
     const sig = best.set.join(",");
     const chests = chestsWith(g.item, ok);
@@ -392,12 +561,15 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       return res;
     };
     let r = await takeBy(it => (look(it), ok(it) && enchSet(it).join(",") === sig));
-    if (!r.got) r = await takeBy(ok);
+    // Another one that fits, but none stored for another piece (1.1.43).
+    const held = heldFor(), free = new Set(there.map(x => x.set.join(",")));
+    if (!r.got) r = await takeBy(it => ok(it) && (free.has(enchSet(it).join(",")) || !held.has(wipKey(it))));
     if (!r.got) say(`no started ${g.name} taken: wanted [${sig}]; the chests showed ${[...seenLive].map(([k, n]) => `${n}x [${k}]`).join(", ") || "none of that item"}; free slots ${freeSlots()}`, "alert");
     for (const p of r.problems) problem(p);
     const got = items().find(it => startedFor(it, g) && !before.has(it.slot));
     if (!got) { if (r.got) say(`took ${r.got} started ${g.name} but can't tell which carried piece it is (order record: ${wipOf(o).join(" ; ") || "empty"})`, "alert"); return false; }
     if (!ours(o, got)) swapWip(o, null, wipKey(got));   // already on record: the same kind of piece, put back earlier
+    if (own) team.claims.set(own, { by: id, name, state: "working" });   // it has its piece
     say(`took a started ${g.name} from storage (${enchSet(got).length} of ${g.enchants.length} enchantments on)`);
     return true;
   }
@@ -479,7 +651,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       return r.got;
     };
     const order = store.config().bookFirst === "storage" ? [fromStorage, fromChest] : [fromChest, fromStorage];
-    for (const f of order) { const got = await f(); if (got) return got; }
+    for (const f of order) { const got = await f(); if (got) { M.got(ek(e.name, e.level)); return got; } }
     bookWhy = why.join("; ");
     return 0;
   }
@@ -782,7 +954,8 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
           check();
           const it = w.slots[s]; if (!it) continue;
           const x = left.find(x => x.n > 0 && x.is(it) && it.count <= x.n); if (!x) continue;
-          await bot.clickWindow(s, 0, 1); x.n -= it.count;
+          x.n -= it.count;   // before the click: topping up a stack in the box lowers it.count (1.1.43)
+          await bot.clickWindow(s, 0, 1);
           await lib.pace(bot, "click", 150);
         }
         await INV().sync(bot, w);
@@ -849,7 +1022,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   }
   // Books it carries for presets but didn't use go back into storage (the dumpchest).
   async function putBackBooks(o) {
-    const es = piecesOf(o).flatMap(g => g.enchants);
+    const es = piecesOf(o).flatMap(allOf);
     const extra = it => es.some(e => bookIs(it, e)) || (it.name === "enchanted_book" && enchSet(it).length > 1);
     if (!items().some(extra) || !api()) return;
     await deliver(extra, "the books it didn't use", { dumpOnly: true }).catch(e => problem(`putting books back: ${e.message}`));
@@ -890,7 +1063,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
 
   // ---- One piece: plain gear (or a started one) from storage, its books, the anvil ----
   async function buildPiece(o, g, pieces, i) {
-    const c = store.config();
+    const c = store.config(), own = helper ? null : pk(o, o.made || 0, i);   // what a helper stored for this piece
     state.piece = `${g.name} (${i + 1}/${pieces.length})`;
     // Only the main bot writes the order's message: a helper's "1/2: Bot Sword" used to overwrite
     // the main bot's waiting reason, so the owner saw no reason at all (1.1.8).
@@ -915,9 +1088,9 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     }
     // A helper takes only unfinished ones: a finished piece in storage is the main bot's to pack
     // (1.1.9: helpers took finished swords out and put them straight back, over and over).
-    if (!partial() && !items().some(it => finished(it, g) && ours(o, it)) && startedInStorage(g, { unfinished: helper }).length) {
+    if (!partial() && !items().some(it => finished(it, g) && ours(o, it)) && startedInStorage(g, { unfinished: helper, own }).length) {
       set("working", `taking a started ${g.name} from storage`);
-      try { await takeStarted(o, g, { unfinished: helper }); } catch (e) { if (e?.name === "CancelledError") throw e; problem(`taking a started ${g.name}: ${e.message}`); }
+      try { await takeStarted(o, g, { unfinished: helper, own }); } catch (e) { if (e?.name === "CancelledError") throw e; problem(`taking a started ${g.name}: ${e.message}`); }
     }
     if (!partial() && !items().some(it => finished(it, g) && ours(o, it)) && spareFresh(g.item) < 1) {
       set("working", `taking a ${label(g.item)} from storage`);
@@ -930,6 +1103,12 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       if (batch > 40) throw new Error(`${g.name}: too many batches of books`);
       const cur = partial() || items().find(it => finished(it, g) && ours(o, it));
       if (cur && finished(cur, g)) break;
+      // Nothing to put on (a preset without enchantments, or what it is crafted with is all it needs): the
+      // plain piece is the finished piece. Before 1.1.40 this ended in "no room for its books".
+      if (!cur && g.enchants.every(e => covered(g, e))) {
+        const it = items().find(it => fresh(it, g.item)); if (!it) throw Object.assign(new Error(`couldn't take a plain ${label(g.item)} from storage`), { retry: true });
+        swapWip(o, null, wipKey(it)); break;
+      }
       const on = new Set(cur ? enchSet(cur) : []);
       for (const e of g.enchants) {
         if (on.has(ek(e.name, e.level)) || items().some(it => bookIs(it, e))) continue;
@@ -964,9 +1143,14 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       if (done >= need) continue;
       // A helper bot's piece: wait while it works on it; once it is in storage, take it finished.
       const key = pk(o, o.made || 0, i), cl = team.claims.get(key);
-      if (cl && cl.by !== id) {
-        const inStorage = startedInStorage(g).some(x => g.enchants.every(e => covered(g, e) || x.set.includes(ek(e.name, e.level))));
-        if (cl.state === "working" || !inStorage) { skipped.push(`${g.name} (${cl.name} ${cl.state === "working" ? "is making it" : "put it in storage; waiting for it to be sorted"})`); continue; }
+      if (claimedByOther(o, o.made || 0, i)) {
+        if (cl.state !== "stored" || !arrived(key, cl, g)) { skipped.push(`${g.name} (${cl.name} ${cl.state === "working" ? "is making it" : cl.state === "holding" ? "is putting it in storage" : "put it in storage; waiting for it to be sorted"})`); continue; }
+        // The claim keeps the piece for this order until the bot has it (takeStarted). Three tries, then
+        // it is made again.
+        try { await buildPiece(o, g, pieces, i); }
+        catch (e) { if (e.retry && team.claims.get(key) === cl && (cl.tries = (cl.tries || 0) + 1) >= 3) team.claims.delete(key); throw e; }
+        team.claims.set(key, { by: id, name, state: "working" });
+        continue;
       }
       team.claims.set(key, { by: id, name, state: "working" });
       await buildPiece(o, g, pieces, i);
@@ -987,7 +1171,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     const left = unfinished();
     if (left.length) throw Object.assign(new Error(`${left.map(g => g.name).join(", ")} isn't finished (the anvil refused a step); trying again shortly instead of packing it unfinished`), { retry: true });
     if (o.type === "gear") {
-      const g = o.snapshot;
+      const g = pieces[0];
       const it = items().find(x => baseIs(x, g.item) && ours(o, x) && (finished(x, g) || enchSet(x).length)) || (!g.enchants.length && items().find(x => fresh(x, g.item)));
       if (!it) throw new Error(`the ${g.name} isn't in the inventory`);
       const k = wipKey(it);
@@ -999,10 +1183,12 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     for (const x of extrasOf(o)) {
       check();
       const carried = items().filter(it => CI().matches(it, x.item)).reduce((a, it) => a + it.count, 0);
-      if (carried >= x.count) continue;
-      set("working", `taking ${x.count - carried} ${label(x.item)}`);
-      const got = await takeExtra(x, x.count - carried);
-      if (got < x.count - carried) throw Object.assign(new Error(`got only ${carried + got} of ${x.count} ${label(x.item)} from storage`), { retry: true });
+      if (carried < x.count) {
+        set("working", `taking ${x.count - carried} ${label(x.item)}`);
+        const got = await takeExtra(x, x.count - carried);
+        if (got < x.count - carried) throw Object.assign(new Error(`got only ${carried + got} of ${x.count} ${label(x.item)} from storage`), { retry: true });
+      }
+      if (!(o.without || []).some(w => w.x === x.item)) M.got(`item:${x.item}`);
     }
     const want = [];
     for (const g of new Set(pieces)) {
@@ -1023,18 +1209,34 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     for (let made = o.made || 0; made < o.count; ) {
       check();
       await api()?.refresh?.(bot, { goals, walk, say, check });   // no storage plugin: look into the picked chests
+      const before = JSON.stringify(o.without || []);
+      tidyClaims(); dropGone(o);
+      o.without = agreed(o);
       let sv = survey(o);
       // Books of level II and up: this bot makes them itself with the Auto anvil plugin's code.
       let mk = null;   // (not "made": that is the unit counter of this loop)
-      if (!sv.ready && sv.make?.length) { mk = await makeBooks(o, sv.make); if (mk.made) sv = survey(o); }
+      const toMake = (sv.make || []).filter(m => m.must || !M.rested(ek(m.e.name, m.e.level)));
+      if (!sv.ready && toMake.length) { mk = await makeBooks(o, toMake); if (mk.made) sv = survey(o); }
+      // 1.1.40: what no bot can get for a while and isn't a must is left out of this unit.
+      let due = Infinity, soon = [];
+      if (!sv.ready) {
+        const cut = leaveOut(o, sv.gaps, mk?.passing); due = cut.due; soon = cut.soon;
+        if (cut.without.length > o.without.length) { o.without = cut.without; sv = survey(o); }
+      }
+      if (JSON.stringify(o.without) !== before) {
+        store.updateOrder(o.id, { without: o.without });   // the helper bots go by it too
+        if (o.without.length) { const m = store.missing(); set("working", `${o.name}: making it without ${withoutText(o).join(", ")}: ${[...new Set(o.without.map(keyOfCut))].map(k => m[k] ? `${o.without.length > 1 ? `${m[k].what}: ` : ""}${M.why(k, m[k])}` : null).filter(Boolean).join("; ")}`, "info"); }
+      }
       // What the book making said (the owner saw only "3 Protection VI to make at the anvil" while it sat idle).
-      if (!sv.ready && mk?.notes.length) sv.why = [...sv.why.filter(w => !/ to make at the anvil$/.test(w)), ...mk.notes];
+      reportNeeds();
+      if (!sv.ready && mk?.notes.length) { const open = new Set((sv.gaps || []).map(g => g.k)); sv.why = [...sv.why.filter(w => !/ to make at the anvil$/.test(w)), ...mk.notes.filter(n => open.has(n.k)).map(n => realText(n.text, needs.find(b => b.waited && ek(b.name, b.level) === n.k)))]; }
       if (!sv.ready) {
         // 1.1.21: book making stopped by passing trouble (the server didn't answer the anvil click)
         // tries again in a minute, not checkMinutes (it sat 10 min each time, 35 min at 4/10).
-        const mins = mk?.notes.some(n => TRANSIENT.test(n)) ? 1 : store.config().checkMinutes;
-        store.updateOrder(o.id, { status: "waiting", retryAt: now() + mins * 60000, message: `waiting: ${sv.why.join("; ")}` });
-        set("waiting", `${o.name}: ${sv.why.join("; ")}`, "info");
+        const mins = mk?.notes.some(n => TRANSIENT.test(n.text)) ? 1 : Math.min(store.config().checkMinutes, due);
+        const text = [...sv.why, ...(soon.length ? [`made without ${soon.join(" and ")} if ${soon.length > 1 ? "they aren't" : "it isn't"} there in ${due} min`] : []), ...(o.without.length ? [`goes without ${withoutText(o).join(", ")}`] : [])].join("; ");
+        store.updateOrder(o.id, { status: "waiting", retryAt: now() + mins * 60000, message: `waiting: ${text}` });
+        set("waiting", `${o.name}: ${text}`, "info");
         return "waiting";
       }
       // Borrow the anvil bot (between the Auto anvil's own orders).
@@ -1045,18 +1247,21 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       catch (e) { if (e.retry) { if (!e.helper) problem(e.message); else set("waiting", `${o.name}: ${e.message}`); store.updateOrder(o.id, { status: "queued", message: `${e.message}; looking again` }); return "later"; } throw e; }
       for (const k of [...team.claims.keys()]) if (k.startsWith(`${o.id}:${made}:`)) team.claims.delete(k);   // this unit is packed
       made++; state.made++;
-      store.updateOrder(o.id, { made, message: `made ${made} of ${o.count}` });
+      M.countLeft([...new Set(o.without.map(keyOfCut))]);
+      const leftOut = [...new Set([...(store.orders().find(x => x.id === o.id)?.leftOut || []), ...withoutText(o)])];
+      o.made = made; o.without = [];   // (o.made: the claims and the survey of the next unit go by it)
+      store.updateOrder(o.id, { made, without: [], leftOut, message: `made ${made} of ${o.count}` });
       set("working", `made ${o.name} (${made} of ${o.count})`, "info");
     }
     await putBackBooks(o);
-    store.updateOrder(o.id, { status: "done", message: `made ${o.count} ${o.name}${state.problems.length ? ` (${state.problems.slice(0, 2).join("; ")})` : ""}` });
+    store.updateOrder(o.id, { status: "done", message: `made ${o.count} ${o.name}${(l => l?.length ? ` without ${l.join(", ")}` : "")(store.orders().find(x => x.id === o.id)?.leftOut)}${state.problems.length ? ` (${state.problems.slice(0, 2).join("; ")})` : ""}` });
     return "done";
   }
 
   // -> true when it made at least one book (look again), false when none could be made now.
   async function makeBooks(o, list) {
-    const an = shared().anvil; if (!an?.makeOn) return { made: false, notes: [] };
-    let made = false; const notes = [];
+    const an = shared().anvil; if (!an?.makeOn) return { made: false, notes: [], passing: new Set() };
+    let made = false; const notes = [], passing = new Set();   // passing: stopped by a restart or a slow server, says nothing about the books
     for (const { e, n } of list) {
       check();
       const what = enchText(e.name, e.level, namer());
@@ -1065,8 +1270,9 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       store.updateOrder(o.id, { status: "running", message: `making ${n} ${what} at the anvil` });
       calm(null);
       // Kits keeps the job itself (settings kits_books); nothing goes into the Auto anvil's list.
-      const jk = `${id}:${ek(e.name, e.level)}`, jobs = store.bookJobs();
-      const job = an.makeOn(bot, id, { name: e.name, level: e.level, count: n, record: jobs[jk] || null, save: rec => store.setBookJob(jk, rec),
+      // count: what is missing now, not what was when the job began (1.1.42).
+      const jk = `${id}:${ek(e.name, e.level)}`, old = store.bookJobs()[jk], record = old ? { ...old, count: (old.made || 0) + n } : null;
+      const job = an.makeOn(bot, id, { name: e.name, level: e.level, count: n, record, save: rec => store.setBookJob(jk, rec),
         config: { anvil: anvilCfg().anvil, output: "keep", botId: id },
         notify: (t, k) => notify(t.replace(/^Auto anvil: /, "Kits: "), k), log });
       making = job;
@@ -1074,16 +1280,27 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       check();
       const have = items().filter(it => bookIs(it, e)).length;
       if (r?.status === "done") store.setBookJob(jk, null);
-      if (r?.status === "done" && have > 0) { made = true; notFound.delete(ek(e.name, e.level)); continue; }
-      if (r?.status === "done") { notes.push(`${n} ${what}: the anvil job said done, but the bot carries none (looking again)`); continue; }
+      const k = ek(e.name, e.level);
+      if (r?.status === "done" && have > 0) { made = true; notFound.delete(k); if (have >= n) M.got(k); continue; }
+      if (r?.status === "done") { passing.add(k); notes.push({ k, text: `${n} ${what}: the anvil job said done, but the bot carries none (looking again)` }); continue; }
       const text = `${n} ${what}: ${r?.message || r?.status || "not made yet"}`;
-      notes.push(text);
+      if (r?.status === "queued" || TRANSIENT.test(text)) passing.add(k); else M.tried(k, r?.message);
+      notes.push({ k, text });
       if (r?.status === "failed") problem(`making ${text}`); else say(text);
     }
-    return { made, notes };
+    return { made, notes, passing };
   }
   function giveBack() { calm(null); if (busyNow) { busyNow = false; onIdle(); } }
   let laterStreak = 0;
+  // 1.1.43: an order that can't go on now ("later") rests, 30 s and longer each time up to 5 minutes, and the
+  // next one that can be made has its turn. With no other the bot goes on with it after the short pause below.
+  const rest = new Map();   // order id -> { n, until }
+  const resting = o => rest.get(o.id)?.until > now();
+  const goRest = o => { const n = (rest.get(o.id)?.n || 0) + 1; rest.set(o.id, { n, until: now() + Math.min(300000, 30000 * n) * napScale }); };
+  function pickOrder() {
+    const due = store.dueOrders(now());
+    return due.find(o => !resting(o)) || due.sort((a, b) => rest.get(a.id).until - rest.get(b.id).until)[0] || null;
+  }
   const flakes = new Map();   // order id -> transient failures in a row
   const TRANSIENT = /didn't open|no reply to the click|window closed|closed by itself|Took to long to decide path|timed? ?out|EPIPE|ECONNRESET|invalid operation|refused the connection|disconnect|No path to the goal|path was stopped|goal (was )?changed|bot (died|respawned)/i;   // 1.1.20: a blocked walk (the owner's 10-kit order failed at 3/10 on "No path to the goal!" walking to the anvil)
   async function loop() {
@@ -1091,10 +1308,12 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       await new Promise(r => setImmediate(r));   // never loop without letting the rest of TorikBot run
       try {
         if (!online() || !bot.entity) { set("waiting", "waiting for the bot to be in game"); await nap(3000); continue; }
-        const o = store.nextOrder(now());
+        tidyClaims();
+        const o = pickOrder();
         if (o && !(await backHome())) { await nap(30000); continue; }
         if (!o) {
-          state.order = null; state.piece = null; giveBack();
+          state.order = null; state.piece = null; giveBack(); reportNeeds({ idle: true });
+          M.recheck((k, r) => r.item ? extraInStorage(r.item) > 0 : bookInStorage(r) + bookInChest(r) > 0);
           const w = store.orders().filter(x => x.status === "waiting");
           // Each waiting order with what it waits for (the owner saw only "waiting for Bot Kit, Bot Kit").
           const helping = o => [...team.claims.entries()].filter(([k, c]) => k.startsWith(`${o.id}:`) && c.by !== id)
@@ -1114,7 +1333,13 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
           // 1.0.20: an order that gives up straight away ("later" with nothing to wait for) came
           // round again at once with no real pause, which starved TorikBot's event loop: the
           // dashboard and every other bot froze. Always pause before the next look.
-          if (r === "later") { laterStreak++; await nap(Math.min(60000, 5000 * laterStreak)); } else laterStreak = 0;
+          if (r === "later") {
+            goRest(o);
+            laterStreak++;
+            const next = store.dueOrders(now()).find(x => !resting(x));
+            if (next) say(`${o.name} (#${o.id}) can't go on now; ${next.name} (#${next.id}) has its turn`);
+            else await nap(Math.min(60000, 5000 * laterStreak));
+          } else { laterStreak = 0; rest.delete(o.id); }
         } catch (e) {
           if (e?.name === "CancelledError" || !active) { store.updateOrder(o.id, { status: "queued", message: "stopped; carries on when Kits starts again" }); break; }
           // 1.1.16: the server not answering a click (a chest or the anvil "didn't open", a window
@@ -1128,6 +1353,12 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
             store.updateOrder(o.id, { status: "queued", message: `interrupted (${e.message}); picks up where it left off` });
             set("waiting", `${o.name} interrupted (${e.message}); carries on shortly`, "info");
             await nap(30000); continue;
+          }
+          // An order that only has its turn while another one rests: that one's pieces can take up the room.
+          if (/no room in the inventory/.test(e?.message || "") && store.dueOrders(now()).some(x => x.id !== o.id && rest.has(x.id))) {
+            goRest(o);
+            store.updateOrder(o.id, { status: "queued", message: `${e.message}; looking again after the other order` });
+            giveBack(); await nap(5000); continue;
           }
           releaseMine();
           store.updateOrder(o.id, { status: "failed", message: e.message });
@@ -1158,8 +1389,9 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
   let looks = 0;
   const idle = { sig: "", gap: 0, until: 0 };
   const orderSig = () => store.orders().filter(x => ["queued", "running", "waiting"].includes(x.status))
-    .map(x => `${x.id}:${x.status}:${x.made || 0}/${x.count}:${x.retryAt || 0}:${(x.wip || []).join(";")}`).join("|") + `#${[...team.claims.keys()].join(",")}`;
+    .map(x => `${x.id}:${x.status}:${x.made || 0}/${x.count}:${x.retryAt || 0}:${(x.wip || []).join(";")}:${(x.without || []).map(keyOfCut).join(",")}`).join("|") + `#${[...team.claims.keys()].join(",")}`;
   function findWork() {
+    tidyClaims();
     rowsCache = new Map();
     try {
       for (const o of store.orders()) {
@@ -1173,8 +1405,6 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
         // ...and the finished pieces the main bot already carries for this order (its record;
         // 1.1.13: after a restart a helper made a second axe while the main bot held one).
         for (const k of o.wip || []) { const [it, set = ""] = k.split("|"); for (const g of open.keys()) if (g.item === it && set && doneSet(g, set.split(","))) { done.set(g, done.get(g) + 1); break; } }
-        // ...minus the ones helpers stored for a claimed piece (those are spoken for).
-        for (const [k, c] of team.claims) { const [oid, , pi] = k.split(":").map(Number); const g = pieces[pi]; if (oid === o.id && c.state === "stored" && done.has(g)) done.set(g, done.get(g) - 1); }
         for (let u = o.made || 0; u < o.count; u++) for (const [i, g] of pieces.entries()) {
           if (team.claims.has(pk(o, u, i)) || (cooldown.get(pk(o, u, i)) || 0) > now()) continue;
           if ((done.get(g) || 0) > 0) { done.set(g, done.get(g) - 1); continue; }
@@ -1193,7 +1423,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
       try {
         await deliver(one(x => wipKey(x) === c.k && baseIs(x, c.g.item)), `the finished ${c.g.name} (for ${o.name})`, { dumpOnly: true });
         swapWip(o, c.k, null);
-        team.claims.set(key, { by: id, name, state: "stored" });
+        team.claims.set(key, { by: id, name, state: "stored", k: c.k });   // k: kept for this piece (heldFor)
         set("working", `put the finished ${c.g.name} in storage for ${o.name}`, "info");
       } catch (e) {
         if (e?.name === "CancelledError") throw e;
@@ -1296,6 +1526,7 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     // After a restart or an update, waiting orders are looked at again straight away (the owner saw
     // the old reason until the 10-minute timer ran out).
     if (!helper) for (const o of store.orders()) if (o.status === "waiting") store.updateOrder(o.id, { retryAt: now() });
+    reportNeeds();
     (helper ? helperLoop : loop)();
   }
   function stop() {
@@ -1310,6 +1541,6 @@ function createRunner({ bot, id, store, goals, walk, notify = () => {}, log = ()
     set("stopped");
   }
   const view = () => ({ ...state, id, name, helper, xp: bot.experience ? { level: bot.experience.level } : null, lent: false });
-  return { start, stop, view, state, _goNear: goNear, _leftovers: leftovers, _looks: () => looks, _orderSig: () => orderSig(), _survey: survey, _emptyBoxRows: emptyBoxRows, _enchant: enchant, _pack: pack, _buildUnit: buildUnit, _spare: spare, _spareMatter: spareMatter, _one: one, _enchSet: enchSet, _covered: covered, _finished: finished, _runOrder: runOrder, _start: () => { active = true; } };
+  return { start, stop, view, state, _goNear: goNear, _leftovers: leftovers, _looks: () => looks, _orderSig: () => orderSig(), _survey: survey, _missing: M, _openNeeds: openNeeds, _reportNeeds: reportNeeds, _piecesOf: piecesOf, _emptyBoxRows: emptyBoxRows, _enchant: enchant, _pack: pack, _buildUnit: buildUnit, _spare: spare, _spareMatter: spareMatter, _one: one, _enchSet: enchSet, _covered: covered, _finished: finished, _runOrder: runOrder, _findWork: findWork, _handOver: handOver, _pickOrder: pickOrder, _start: () => { active = true; } };
 }
 module.exports = { createRunner, contents, newTeam };

@@ -101,3 +101,23 @@ test("takes dry sand a little further away before sand under water", T, async ()
   await until(() => w.log.broken.filter(n => n === "sand").length >= 15, 60000, "the sand");
   assert.equal(w.get(12, 61, 8), "sand"); assert.equal(w.get(-7, 64, 8), "air"); await end();
 });
+// Live (2026-12-30): "in water, and  doesn't work": a bot sent by another job had no /rtp at all, and swam for seven minutes.
+for (const rescue of ["/rtp", null]) test(rescue ? "out at sea on another job's request it uses the /rtp it was given" : "without one it uses none", T, async () => {
+  const { w, p, end } = await begin({ size: 5, spawn: new Vec3(8, 62, 8), rtp: () => new Vec3(48, 75, 48), build: k => { k.fill([-72, 52, -72], [72, 64, 72], "water"); k.fill([44, 60, 44], [52, 74, 52], "dirt"); } }, { resources: ["diamond"], explore: false, where: "rtp", rtpCommand: "/other" }, false);
+  p.shared.gathering.collect(1, { item: "dirt", count: 3, reason: "a test", where: "here", there: true, keep: true, hold: true, rescue, timeoutMs: 45000 });
+  if (rescue) await until(() => w.log.chat.includes("/rtp"), 60000, "the /rtp"); else await nap(30000); assert.ok(!w.log.chat.includes("/other")); assert.equal(w.log.chat.includes("/rtp"), !!rescue); await end();
+});
+
+// Live (2026-12-30): a request for cobbled deepslate looked only for blocks that are cobbled already. Those hardly exist, so
+// the bot walked about, called every place a poor one and teleported on, for forty minutes.
+const deep = k => { k.fill([-32, 8, -32], [47, 40, 47], "stone"); k.fill([-32, -16, -32], [47, 7, 47], "deepslate"); };
+for (const mineMode of ["xray", "legit"]) test(`cobbled deepslate from far above it: digs down to the layer and stays there (${mineMode})`, T, async () => {
+  const { w, p, end } = await begin({ size: 2, rtp: () => new Vec3(8, 65, 8), build: deep }, { resources: ["diamond"], searchRadius: 32, mineMode });
+  const r = await p.shared.gathering.collect(1, { item: "cobbled_deepslate", count: 30, reason: "a test", where: "rtp", there: true, keep: true, hold: true, timeoutMs: 150000 });
+  assert.ok(r.ok, r.message); assert.ok(r.got >= 30); assert.ok(w.bot.entity.position.y < 9); assert.ok(!w.log.chat.includes("/rtp"), "no teleporting on"); await end();
+});
+test("no digging for deepslate in a world that doesn't go down that far", T, async () => {
+  const { w, p, end } = await begin({ size: 2, rtp: () => new Vec3(8, 65, 8), build: deep }, { resources: ["diamond"], searchRadius: 32 }); w.bot.game.minY = 0;
+  const r = await p.shared.gathering.collect(1, { item: "cobbled_deepslate", count: 30, reason: "a test", where: "here", there: true, keep: true, hold: true, timeoutMs: 15000 });
+  assert.ok(!r.ok); assert.match(r.message, /has 0 of 30/); assert.ok(w.bot.entity.position.y > 60); await end();
+});

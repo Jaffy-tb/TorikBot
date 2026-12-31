@@ -78,7 +78,18 @@ function facts(bot, entity) {
 }
 const health = (bot, entity) => { const h = meta(bot, entity, "health"); return typeof h === "number" ? h : null; };
 const tag = (bot, entity) => entity ? facts(bot, entity).tag : "";
-const label = (bot, entity) => entity ? entity.username || tag(bot, entity) || String(entity.name || entity.type || "something").replace(/_/g, " ") : "nothing";
+const label = (bot, entity) => entity ? (entity.username && clean(entity.username).replace(/[^\p{L}\p{N}_ .*+~!-]/gu, "").trim()) || (entity.type === "player" ? "mob that looks like a player" : "") || tag(bot, entity) || String(entity.name || entity.type || "something").replace(/_/g, " ") : "nothing";
+
+// Some servers' strong mobs look like players. A real one's name has only letters, digits and _ (and a sign in
+// front, or spaces, for one who comes in from another edition); made-up ones carry formatting codes, or an id of
+// the kind (version 2) that no account ever has.
+const REAL_NAME = /^[.*+~!-]?[A-Za-z0-9_ ]{1,24}$/;
+function pretender(bot, entity, who) {
+  if (!entity || entity.type !== "player" || entity === bot.entity) return false;
+  const n = entity.username;
+  if (n && (n === bot.username || who.own(n) || who.trusted(n))) return false;
+  return (!!n && !REAL_NAME.test(n)) || /^[0-9a-f]{8}-?[0-9a-f]{4}-?2/i.test(String(entity.uuid || ""));
+}
 
 // Neutral mobs that hurt the bot lately.
 const HIT_BACK_MS = 30000, attackers = new WeakMap();   // entity -> when
@@ -125,4 +136,4 @@ function mustSpare(bot, entity, options, who) {
   if (PACKS.has(entity.name) && !options.auraNeutral && !options.auraOnly?.length && !wantsIt(entity)) return true;
   return f.kind !== "hostile" && (f.owned || (options.auraIgnoreBabies && f.baby));
 }
-module.exports = { facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare, madeByServer };
+module.exports = { pretender, facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare, madeByServer };

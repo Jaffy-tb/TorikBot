@@ -1,3 +1,4 @@
+const { fromRule } = require("./turns");
 // Crafting settings (settings key crafting_config) and the order queue (crafting_orders).
 const DEFAULTS = { source: "network", botId: null, supplyChestId: null, table: null, paused: false, clickDelayMs: 250, tableRadius: 16, dumpChestName: "dumpchest",
   condenser: null, condenserKeepBlocks: 1728 };
@@ -83,10 +84,11 @@ function create(db) {
   function chestRoleAt(p) { try { return db.prepare("SELECT role FROM chests WHERE x=? AND y=? AND z=? AND enabled=1").get(p.x, p.y, p.z)?.role || null; } catch { return null; } }
 
   const orders = (limit = 100) => db.prepare("SELECT * FROM crafting_orders ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC LIMIT ?").all(limit)
-    .sort((a, b) => (rank(a) - rank(b)) || (rank(a) < 2 ? a.id - b.id : b.id - a.id));
-  const rank = o => o.status === "running" ? 0 : o.status === "queued" || o.status === "waiting" ? 1 : 2;
+    .sort((a, b) => (rank(a) - rank(b)) || (rank(a) < 3 ? a.id - b.id : b.id - a.id));
+  const rank = o => o.status === "running" ? 0 : o.status !== "queued" && o.status !== "waiting" ? 3 : fromRule(o) ? 2 : 1;
   const order = id => db.prepare("SELECT * FROM crafting_orders WHERE id=?").get(id);
-  const next = () => db.prepare("SELECT * FROM crafting_orders WHERE status='queued' ORDER BY id LIMIT 1").get();
+  // Orders a crash or a lost connection stopped in the middle of a round.
+  const interrupted = () => db.prepare("SELECT * FROM crafting_orders WHERE status<>'running' AND wait LIKE '%\"round\":%' ORDER BY id").all();
   const waiting = () => db.prepare("SELECT * FROM crafting_orders WHERE status='waiting' ORDER BY id").all();
   const waitOf = o => { try { return JSON.parse(o?.wait || "null"); } catch { return null; } };
   function add(item, count, rule = null, requester = null, purpose = null) {
@@ -132,9 +134,14 @@ function create(db) {
   }
   const remove = id => db.prepare("DELETE FROM crafting_orders WHERE id=? AND status<>'running'").run(id).changes > 0;
   const clearFinished = () => db.prepare("DELETE FROM crafting_orders WHERE status IN ('done','failed','cancelled')").run().changes;
-  const retry = id => db.prepare("UPDATE crafting_orders SET status='queued', message=NULL, wait=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('failed','cancelled')").run(id).changes > 0;
+  function retry(id) {
+    const o = order(id); if (!o || !["failed", "cancelled"].includes(o.status)) return false;
+    const round = waitOf(o)?.round;   // what it made before it was cut off still has to be counted
+    update(id, { status: "queued", message: null, wait: round ? { round } : null });
+    return true;
+  }
 
-  return { config, setConfig, condenserState, setCondenserState, buyingState, setBuyingState, chestRoleAt, orders, order, next, waiting, waitOf, add, update, remove, clearFinished, retry,
+  return { config, setConfig, condenserState, setCondenserState, buyingState, setBuyingState, chestRoleAt, orders, order, interrupted, waiting, waitOf, add, update, remove, clearFinished, retry,
     ruleOf, active, rules, addRule, updateRule, removeRule };
 }
 

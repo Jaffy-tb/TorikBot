@@ -21,7 +21,7 @@ module.exports = {
   init(ctx) {
     const s = store.create(ctx.db);
     const live = new Map(), runners = new Map(), paused = new Set(), desks = new Map();
-    const desk = pid => { if (!desks.has(pid)) desks.set(pid, { claims: new Map(), fed: new Map(), love: [] }); return desks.get(pid); };
+    const desk = pid => { if (!desks.has(pid)) desks.set(pid, { claims: new Map(), fed: new Map(), love: [], young: new Map() }); return desks.get(pid); };
     const info = id => ctx.bots.list().find(b => b.id === id);
     const fail = (status, msg) => Object.assign(new Error(msg), { status });
     const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {};

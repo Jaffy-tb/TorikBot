@@ -59,3 +59,10 @@ test("switching resources takes the old haul home first and throws none of it aw
   await until(() => box.raw_iron === 9, 25000, "the iron at home"); assert.equal(w.log.tossed, 0);
   await until(() => !("dumpBeforeSwitch" in r.p.stored("gathering_jobs")[1]), 3000); assert.ok(!("protect" in r.p.stored("gathering_jobs")[1])); await r.end();
 });
+test("takes nothing into its hand while Auto eat is having a bite", T, async () => {
+  let eats = false; const bad = [], autoeat = { isEating: id => id === 1 && eats };
+  const { w, end } = await run({ items: [[36, "iron_pickaxe"]] }, { resources: ["stone"] }, { autoeat });
+  await until(() => w.log.broken.length > 1, 20000); eats = true; await new Promise(r => setTimeout(r, 900)); const n = w.log.broken.length, set = w.bot.setQuickBarSlot;
+  w.bot.setQuickBarSlot = q => { if (eats) bad.push(q); set(q); }; set(5);
+  await new Promise(r => setTimeout(r, 1500)); assert.equal(w.log.broken.length, n); assert.deepEqual(bad, []); eats = false; await until(() => w.log.broken.length > n, 10000); await end();
+});

@@ -43,7 +43,6 @@
       : `<p class="muted">Matter Condenser: ${cond.pending ? `${cond.pending} diamond blocks are in it` : cond.lastBatch ? `last batch made ${cond.lastBatch.red} red matter from ${cond.lastBatch.blocks} diamond blocks` : "ready; the first batch is a test with 19 diamond blocks"}.</p>`;
     const buy = data.buying || {}, sellLabel = c.buy.sell.replace(/_/g, " ");
     if (c.buy.enabled && !buy.shop) warn.push("Buying needs a newer Shop plugin. Update it on the Plugins page.");
-    for (const k of ["buyEnabled", "buySell", "buyKeep", "buyDaily", "buyAlways", "buyNever"]) section.querySelector(`[name="${k}"]`).closest("label").hidden = !buy.shop && !c.buy.enabled;
     section.querySelector("#cr-buying").innerHTML = !c.buy.enabled ? "" : buy.stopped
       ? `<p class="warn">Buying stopped: ${esc(buy.stopped)}. Look at the bot and storage first. <button class="action" type="button" data-buying-resume>Resume</button>${buy.shopStopped ? ' Then press "Allow buying again" on the Shop page too.' : ""}</p>`
       : buy.shopStopped ? `<p class="warn">The Shop plugin stopped buying for this bot: ${esc(buy.shopStopped)}. Look at the bot first, then press "Allow buying again" on the Shop page.</p>`
@@ -132,7 +131,7 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="button secondary" id="cr-pause" type="button">Pause</button><button class="button secondary" id="cr-clear" type="button">Remove finished</button><button class="button secondary" id="cr-empty" type="button">Return supply chest to storage</button></div>
       <div id="cr-orders"></div>
       <h3>Auto-crafting rules</h3>
-      <p class="muted">Rules run by themselves whenever the queue is empty. Keep-in-stock rules go first, then craft-all rules. Each check queues one order (up to 2000 items), and when it's done the rule checks storage again. Rules only use what storage has; they never send other bots to fetch ingredients. If buying is on, a keep-in-stock rule may have what only the shop sells bought.</p>
+      <p class="muted">Rules run by themselves. What you, kits or other plugins order goes first; a rule's order is made in small parts and steps aside in between. If orders keep coming, rules still get a part every 5 minutes. Keep-in-stock rules go first, then craft-all rules. Each check queues one order (up to 2000 items), and when it's done the rule checks storage again. Rules only use what storage has; they never send other bots to fetch ingredients. If buying is on, a keep-in-stock rule may have what only the shop sells bought.</p>
       <div id="cr-rules" class="bot-list"></div>
       <form id="cr-add-all" class="bot-form">
         <label>Craft everything into<input name="output" list="cr-items" placeholder="Block of Diamond" autocomplete="off"></label>

@@ -19,12 +19,17 @@ function install(bot, log = () => {}) {
     prependOnceListener: bot.prependOnceListener, removeListener: bot.removeListener, off: bot.off,
     removeAllListeners: bot.removeAllListeners, listenerCount: bot.listenerCount, listeners: bot.listeners
   };
+  const call = (l, args) => {
+    try { l.fn.apply(bot, args); } catch (err) {
+      try { log("error", "A connection-end cleanup failed", { error: err?.message || String(err), stack: String(err?.stack || "").split("\n").slice(0, 4).join(" | ") }); } catch {}
+    }
+  };
+  let ended = false;
   const fire = function (...args) {
+    ended = true;
     for (const l of list.slice()) {
       if (l.once) { const i = list.indexOf(l); if (i < 0) continue; list.splice(i, 1); }
-      try { l.fn.apply(bot, args); } catch (err) {
-        try { log("error", "A connection-end cleanup failed", { error: err?.message || String(err), stack: String(err?.stack || "").split("\n").slice(0, 4).join(" | ") }); } catch {}
-      }
+      call(l, args);
     }
   };
   orig.on.call(bot, EVENT, fire);
@@ -59,7 +64,10 @@ function install(bot, log = () => {}) {
     if (event !== EVENT) return orig.listeners.call(this, event);
     return orig.listeners.call(this, event).flatMap(f => f === fire ? list.map(l => l.fn) : [f]);
   };
-  bot.__torikEndHub = { size: () => list.length };
+  // rc.174: everyone still waiting for this connection's end hears it now, and only once (session.js,
+  // before a new connection starts).
+  const finish = reason => { if (ended) return; const now = list.splice(0); for (const l of now) call(l, [reason]); };
+  bot.__torikEndHub = { size: () => list.length, finish };
   return bot.__torikEndHub;
 }
 

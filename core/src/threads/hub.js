@@ -29,7 +29,7 @@ function prepare(db, { supported = () => true } = {}) {
   const fit = found.groups.filter(g => supported(g.work ? "remote" : "tend")); if (fit.length < found.groups.length) { found.groups = fit; why = "The Storage plugin is off or too old for this."; }
   const threads = found.groups.map((g, i) => ({ n: i + 1, name: g.name, work: !!g.work, bots: new Set(g.bots.map(Number)), storages: new Set(g.storages.map(Number)), worker: null, ready: false, waiting: [], fails: [], stats: null, over: false }));
   const ofBot = id => threads.find(t => t.bots.has(Number(id))) || null, ofStorage = id => threads.find(t => t.storages.has(Number(id))) || null;
-  const counter = threads.length ? new Int32Array(new SharedArrayBuffer(4)) : null;
+  const counter = threads.length ? new Int32Array(new SharedArrayBuffer(4)) : null, searching = threads.length ? new Int32Array(new SharedArrayBuffer(8 * (threads.length + 1))) : null;
   const read = key => db.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value ?? null, put = (key, v) => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, v);
   const send = (t, m) => { if (t.over) return; if (t.worker) t.worker.postMessage(m); else t.waiting.push(m); };
   const all = (m, except) => { for (const t of threads) if (t !== except) send(t, m); };
@@ -37,6 +37,7 @@ function prepare(db, { supported = () => true } = {}) {
     place.use({ isHere: id => !ofBot(id), storageHere: id => !ofStorage(id), send: (id, what, args) => { const t = ofBot(id); if (t) send(t, { t: "do", id, what, args }); }, claim: () => {} });
     bus.start((kind, data) => all({ t: "bus", kind, data }));
     db.share({ counter, tell: key => bus.tell("setting", { key }) });
+    require("../bot/path-budget").shareWith(searching, 0);   // one limit for route search in all threads together
     bus.on("chest-closed", e => require("../shared/containers").fromOthers(e));
     bus.on("setting", ({ key }) => db.otherWrite(key));
   }
@@ -69,7 +70,7 @@ function prepare(db, { supported = () => true } = {}) {
     t.pipe = process.platform === "win32" ? `\\\\.\\pipe\\torikbot-${id}` : path.join(dir, `${id}.sock`); t.token = token; t.ready = false; t.beat = new Int32Array(new SharedArrayBuffer(8)); t.startedAt = Date.now(); t.warned = false;
     const heap = o.memoryMb || Math.round(require("node:v8").getHeapStatistics().heap_size_limit / 1048576);
     const w = new Worker(path.join(__dirname, "group.js"), { env: require("node:worker_threads").SHARE_ENV, name: `torikbot-group-${t.n}`, resourceLimits: { maxOldGenerationSizeMb: heap },
-      workerData: { name: t.name, bots: [...t.bots], storages: [...t.storages], work: t.work, pipe: t.pipe, token, counter, beat: t.beat } });
+      workerData: { name: t.name, bots: [...t.bots], storages: [...t.storages], work: t.work, pipe: t.pipe, token, counter, searching, seat: t.n, beat: t.beat } });
     t.worker = w;
     w.on("message", m => { try { hear(t, m); } catch (e) { o.log("warn", `Bots in a thread: ${e.message}`); } });
     w.on("error", e => { t.error = e; console.error(`[threads] ${t.name}: ${e.stack || e.message}`); });

@@ -178,13 +178,31 @@ function registerTasks() {
     try{await require('../automation/shulker-unpack').resume(conn.getBot(),report);}catch(e){if(e instanceof cancellation.CancelledError)throw e;log('warn','Could not finish a shulker box left from an earlier run',{error:e.message});}
     try{return await recovery.recoverAndUnload(conn.getBot(),report);}catch(e){recovery.markAttempted();throw e;}},
     { priority: 0, allowOpenWindow: true });
+  // Not through prepared(): walking home and the hunger check would come first, and can need a window themselves.
+  tasks.register('close_window', async () => { const bot = conn.getBot(); return hold() ? { message: 'Left to the clean-up of the unresolved transfer' } : require('../automation/leftover-window').close(bot); }, { priority: 0, allowOpenWindow: true });
   define('sort_inventory', async (payload,task,report)=>{try{const result=await selfSort.sortOwnInventory(conn.getBot(),report);if(result.remaining)throw Error(result.message);state.lastSelfSort=0;return result;}catch(e){state.lastSelfSort=Date.now();throw e;}});
 }
 
+// 1.29.14: a window left open (or an item left on the cursor) keeps the queue from starting anything,
+// also what someone asks for by hand, so this runs while automatic work is paused too. An unresolved
+// transfer has its own clean-up, which knows what the cursor item belongs to.
+const CLEAR_EVERY_MS = 60000;
+function clearLeftovers() {
+  for (const lane of lanes()) {
+    if (!lane.online) continue;
+    asBot(lane.botId, () => {
+      const leftover = require('../automation/leftover-window'), st = stateOf(lane), bot = conn.getBot();
+      if (lane.busy || hold()) return leftover.forget(bot);
+      if (!leftover.stuck(bot) || Date.now() - (st.lastClear || 0) < CLEAR_EVERY_MS || forLane(tasks.active('close_window'), lane).length) return;
+      st.lastClear = Date.now(); enqueueFor(lane, 'close_window', {});
+    });
+  }
+}
 // Every 2 s (core scheduler), for every storage bot that is online and idle: automatic recovery,
 // automatic inventory emptying, helping with a big Drop-Off sort, trash & compacting, idle eating.
 // Each check runs as that bot (its hold, its inventory, its hunger).
 function tick() {
+  try { clearLeftovers(); } catch (e) { log('warn', 'Open window check failed', { error: e.message }); }
   if (tasks.automationPaused()) return;
   let all; try { all = lanes(); } catch (e) { log('warn', 'Storage bot check failed', { error: e.message }); return; }
   try { dropStalePinned(all); } catch (e) { log('warn', 'Stale task check failed', { error: e.message }); }

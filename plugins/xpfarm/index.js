@@ -39,6 +39,7 @@ module.exports = {
     }
 
     ctx.bots.onConnect((bot, b) => {
+      if (live.has(b.id) && live.get(b.id) !== bot) borrowed.get(b.id)?.finish(new Error("the bot left the game"));   // 1.5.12: replaced before its "end" came (a changed VPN), on a core older than rc.174
       live.set(b.id, bot);
       lib("trade").books.watchRegistry(bot, list => { bot.torikEnchants = list; });   // the server's enchantment names (src/boost.js)
       bot.once("end", () => {

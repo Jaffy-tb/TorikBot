@@ -162,17 +162,34 @@ function foldDouble(bot,chest){
   return others.length?require('../storage/chest-registry').mergeInto(chest.id,others):0;}catch{return 0;}
 }
 const OPEN_TRIES=3,OPEN_WAIT_MS=8000;
+// 1.29.14: how long to wait for a paused server to deal with a click before clicking again.
+const answerWait={ms:20000};
+// True once the server has dealt with everything sent so far. It handles the bot's packets in order, so
+// a chest an earlier click opened is open here by then, or that click opened nothing. False: no answer.
+async function dealtWith(bot,ms){
+ try{
+  const a=require('../host/bridge').get().lib.answers;if(!a.can(bot)||a.of(bot._client).off)return false;
+  return await cancel.bounded(()=>require('../storage/transfer').statsBarrier(bot,ms),ms+1000,'No answer from the server');
+ }catch(e){if(e instanceof cancel.CancelledError)throw e;return false;}
+}
+const ours=new WeakSet();   // windows open() handed out
 // Lease key of a container (storage 1.24.0): both halves of a double chest share one.
 function leaseKey(bot,chest){const p=new Vec3(chest.x,chest.y,chest.z);let c=p;try{c=canonical(bot,p);}catch{}return `${bot.game?.dimension||''}:${key(c)}`;}
 async function open(bot,chest){
  const leases=require('../storage/leases'),lk=leaseKey(bot,chest);
  try{
   const w=await openLeased(bot,chest,lk);
-  leases.bind(bot,lk,w);require('./go-home').reached(bot);return w;
+  ours.add(w);leases.bind(bot,lk,w);require('./go-home').reached(bot);return w;
  }catch(e){leases.release(bot,lk);throw e;}
 }
 async function openLeased(bot,chest,lk){
  if(chest.role==='ignore'||chest.enabled===0)throw Error('Container is ignored or excluded');
+ // 1.29.14: a window that came late, from a click nobody waited for any more.
+ if(bot.currentWindow&&!ours.has(bot.currentWindow)&&!bot.currentWindow.selectedItem&&!bot.inventory?.selectedItem){
+  log('info','Closing a window that opened late, before opening the next chest');
+  const late=require('../automation/leftover-window').closable(bot,bot.currentWindow);
+  await cancel.bounded(()=>late.close(),5000,'Container close timed out');
+ }
  if(bot.currentWindow||bot.inventory?.selectedItem)throw Error('An inventory window or cursor is already active; reconcile first');
  let hit=await approach(bot,chest);cancel.navigationCheck();
  foldDouble(bot,chest);
@@ -215,18 +232,30 @@ async function openLeased(bot,chest,lk){
   // Storage 1.23.1 (the owner: "Container ... did not open" ended a Drop-Off sort): when the server
   // sends nothing back at all, the click was ignored (lag, just joined, anticheat). Aim again
   // and click again, up to OPEN_TRIES; only the last try resets the session when it times out.
+  // 1.29.14: clicks the server may still answer (it never said it had dealt with them).
+  let open=0;const closable=require('../automation/leftover-window').closable;
   for(let attempt=1;;attempt++){
    const last=attempt>=OPEN_TRIES,click=()=>bot.openContainer(hit.block,hit.direction,hit.cursor);
    const msg=`Container ${label(chest)} (#${chest.id}) did not open`+(attempt>1?` (clicked ${attempt} times; the server never answered)`:'');
-   try{return last?await cancel.network(click,10000,msg,bot,{grace:0}):await cancel.bounded(click,OPEN_WAIT_MS,msg);}
+   try{
+    const w=last?await cancel.network(click,10000,msg,bot,{grace:0}):await cancel.bounded(click,OPEN_WAIT_MS,msg);
+    // This may be the answer to an earlier click, with one more window to come that replaces it.
+    if(open&&await dealtWith(bot,answerWait.ms)&&bot.currentWindow)return closable(bot,bot.currentWindow);
+    return w;
+   }
    catch(e){
     if(last||e instanceof cancel.CancelledError||packetOpened||errors.length||require('./packet-errors').recent(bot).length)throw e;
     try{require('../config/speed').report('click-ignored','container open');}catch{}
     log('warn',`${label(chest)} did not open (no answer from the server); trying again`,{chestId:chest.id,attempt});
+    // A server that stands still answers this click later. Clicking again now would open the chest
+    // twice, and the second window would replace the first one in the middle of the work (or stay open
+    // after it). So first ask whether it has dealt with the click; the chest stays this bot's meanwhile.
+    const keep=setInterval(()=>{try{leases.tryAcquire(bot,lk);}catch{}},5000);
+    try{if(!await dealtWith(bot,answerWait.ms))open++;}finally{clearInterval(keep);}
     await cancel.sleep(require('../config/speed').delay('window',600*attempt,300));
     // A late answer to the earlier click: that is the chest it clicked.
     for(let k=0;k<10&&packetOpened&&!bot.currentWindow;k++)await cancel.sleep(200);
-    if(bot.currentWindow&&packetOpened)return bot.currentWindow;
+    if(bot.currentWindow&&packetOpened)return closable(bot,bot.currentWindow);
     if(packetOpened)throw e;
     cancel.navigationCheck();
     hit=visibleHit(bot,bot.entity.position,halves(bot,p))||await approach(bot,chest);
@@ -244,4 +273,4 @@ async function openLeased(bot,chest,lk){
   throw Error(`Container ${label(chest)} (#${chest.id}) opened, but the bot could not read what is inside${parse?` (${parse.slice(0,900)})`:''}. Server packets: ${trace.slice(0,900)}`);
  }finally{clearTimeout(timer);bot.removeListener?.('error',onErr);c?.removeListener?.('packet',onPacket);c?.removeListener?.('open_window',onOpen);}
 }
-module.exports={leaseKey,open,approach,halves,canonical,visibleHit,standingCandidates,foldDouble,occupiedBy,blockedReason,reachHit,_chunkWait:CHUNK_WAIT};
+module.exports={leaseKey,open,approach,halves,canonical,visibleHit,standingCandidates,foldDouble,occupiedBy,blockedReason,reachHit,_chunkWait:CHUNK_WAIT,_answerWait:answerWait};

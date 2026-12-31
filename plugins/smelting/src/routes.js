@@ -39,7 +39,7 @@ function mount(router, { ctx, store, storage, preview, enqueue, stop, recipes, c
       reportContents: typeof S?.reportContents === "function",
       bots: ctx.bots.list().map(b => {
         const jobs = Object.entries(globalThis.TorikBotShared?.jobs || {}).filter(([n, j]) => { if (n === "smelting") return false; try { return !!j?.has?.(b.id); } catch { return false; } }).map(([n, j]) => j.label || n);
-        return { id: b.id, name: b.name, online: !!live.get(b.id)?.entity, storage: b.id === ctx.bots.storageBotId(), jobs };
+        return { id: b.id, name: b.name, online: !!live.get(b.id)?.entity || b.state?.status === "online", storage: b.id === ctx.bots.storageBotId(), jobs };
       }),
       rules,
       furnaces: store.furnaces(),

@@ -279,7 +279,7 @@ test("an emptied supply chest isn't checked again for a while (hoppers refill sl
   d.prepare("INSERT INTO chests (x,y,z,role,name,detected_name,enabled) VALUES (40,64,0,'dropoff','Drop','dumpchest',1)").run();
   const vs = [{ at: [10, 64, 0], profession: 5, offers: [{ input: "wheat", price: 20, uses: 0, max: 2 }] }];
   const bot = world({ chests: { "0,64,5": a, "3,64,5": b, "40,64,0": dump }, villagers: vs });
-  for (let k = 1; k < 30; k++) bot.player[k] = { name: "paper", count: 64, type: 4, stackSize: 64 };
+  for (let k = 1; k < 30; k++) bot.player[k] = { name: "paper", count: 64, type: 4, stackSize: 64, components: [{ type: "custom_data" }] };
   const s = store.create(d);
   const cfg = s.setConfig({ supplyChests: [{ x: 0, y: 64, z: 5 }, { x: 3, y: 64, z: 5 }], emeraldTarget: "storage", returnLeftovers: false, freeSlots: 1, recheckMinutes: 10 });
   bot.entity.position = new Vec3(0, 64, 4);
@@ -461,4 +461,69 @@ test("storage counts are remembered for 2 s and forgotten on demand (1.4.19)", (
   m.forget(); assert.strictEqual(ask(), 3, "forget() drops the counts at once");
   let boom = 0; assert.throws(() => m.get("s:x", () => { boom++; throw new Error("storage away"); }));
   assert.throws(() => m.get("s:x", () => { boom++; throw new Error("storage away"); })); assert.strictEqual(boom, 2, "a failed read isn't remembered");
+});
+
+// ---- a bag full of odds and ends (1.4.23) ----
+const LOST = { type: "custom_data", data: { type: "compound", value: { key: { type: "string", value: "vote" } } } };
+function fullBag({ dumpItems, dumpTitle = "dumpchest", extra = [], foods = { bread: {}, rotten_flesh: {} }, whenOut = "off", inputItem = "wheat", fill = "rotten_flesh", keep } = {}) {
+  const net = { items: [...Array(3)].map(() => ({ name: "wheat", count: 64, type: 1, stackSize: 64 })).concat(Array(24).fill(null)), title: "Wheat storage" };
+  const dump = { items: dumpItems || Array(54).fill(null), title: dumpTitle };
+  const vs = [{ at: [10, 64, 0], profession: 5, offers: [{ input: "wheat", price: 20, uses: 0, max: 2 }] }];
+  const d = db();
+  d.exec("CREATE TABLE chests (id INTEGER PRIMARY KEY, x INT, y INT, z INT, role TEXT, name TEXT, detected_name TEXT, enabled INT)");
+  d.prepare("INSERT INTO chests (x,y,z,role,name,detected_name,enabled) VALUES (3,64,8,'dropoff','Drop','dumpchest',1)").run();
+  const bot = world({ chests: { "5,64,5": net, "3,64,8": dump }, villagers: vs });
+  bot.registry.foodsByName = foods;
+  [...extra, ...Array(36)].slice(0, 36).forEach((it, k) => { bot.player[k] = it ? { count: 1, stackSize: 64, ...it } : { name: fill, count: 3, stackSize: 64 }; });
+  const s = store.create(d);
+  s.setConfig({ inputItem, profession: "farmer", supplyChests: [], hallSpot: { x: 10, y: 64, z: 2 }, freeSlots: 3, emeraldTarget: "chest", returnLeftovers: false, whenOut });
+  const left = n => net.items.filter(i => i?.name === n).reduce((m, i) => m + i.count, 0);
+  const storage = { stock: left, sources: n => left(n) ? [{ chest: { id: 1, x: 5, y: 64, z: 5, name: "Wheat storage" }, count: left(n) }] : [], reportContents() {} };
+  const says = [];
+  const go = () => runCycle({ bot, cfg: s.tradeConfig("main"), storage, goals, walk: walkOf(bot), say: t => says.push(t), check: () => {}, store: s, keep });
+  return { bot, dump, net, says, go, put: () => dump.items.filter(Boolean).map(i => i.name) };
+}
+test("a bag full of odds and ends: they go into the dumpchest, gear, food, one bow and items with their own data stay", async () => {
+  const gear = ["diamond_sword", "iron_pickaxe", "shield", "elytra", "totem_of_undying", "fishing_rod", "bread"].map(name => ({ name }));
+  const own = [{ name: "paper", components: [LOST] }, { name: "paper", customName: "Vote Key" }, { name: "bow", enchants: [{ name: "power", lvl: 5 }] }, { name: "potion", components: [{ type: "potion_contents" }] }];
+  const w = fullBag({ extra: [...gear, ...own, { name: "bow", components: [{ type: "damage", data: 20 }] }, { name: "bow" }, { name: "crossbow" }, { name: "crossbow" }, { name: "paper", count: 9 }, { name: "saddle" }], keep: i => i.name === "saddle" });
+  const r = await w.go();
+  assert.equal(r.trades, 2, r.message);
+  assert.deepEqual([...new Set(w.put())].sort(), ["bow", "crossbow", "paper", "rotten_flesh"]);
+  assert.equal(w.put().filter(n => n === "bow").length, 2, "the enchanted bow is the one that stays"); assert.equal(w.put().filter(n => n === "crossbow").length, 1);
+  assert.ok(w.dump.items.filter(Boolean).every(i => !i.customName && !i.enchants && !(i.components || []).some(c => c.type !== "damage")));
+  for (const g of gear) assert.equal(count(w.bot, g.name), 1, g.name);
+  assert.equal(count(w.bot, "paper"), 2); assert.equal(count(w.bot, "potion"), 1); assert.equal(count(w.bot, "saddle"), 1);
+  assert.ok(!r.problems.some(p => /too full|make room/.test(p)), r.problems.join("; "));
+});
+test("a bag with enough room is left alone", async () => {
+  const w = fullBag({ extra: Array(36).fill(null) });
+  for (let k = 0; k < 36; k++) if (k > 9) w.bot.player[k] = null;
+  await w.go();
+  assert.deepEqual(w.put(), []);
+});
+test("still no room: the message says the bag is full, and with what", async () => {
+  const w = fullBag({ extra: [...Array(30).fill({ name: "paper", components: [LOST] }), ...Array(6).fill({ name: "diamond_sword" })] });
+  await assert.rejects(w.go(), e => { assert.match(e.message, /^No room for wheat: the bag is too full to take wheat: 30 slots of paper with its own name or data, 6 of diamond sword/); return true; });
+  assert.deepEqual(w.put(), []);
+});
+test("the dumpchest is full, or another chest stands there: nothing goes in, and the message names both", async () => {
+  const stone = () => [...Array(54)].map(() => ({ name: "stone", count: 64, stackSize: 64 }));
+  const a = fullBag({ dumpItems: stone() });
+  await assert.rejects(a.go(), /No room for wheat: the bag is too full to take wheat: 36 slots of rotten flesh; couldn't make room: nothing more fits into "dumpchest"/);
+  const b = fullBag({ dumpTitle: "Potions" });
+  await assert.rejects(b.go(), /too full to take wheat: 36 slots of rotten flesh; couldn't make room: .*named "Potions"/);
+  assert.deepEqual(b.put(), []);
+});
+test("sticks to craft with a full bag: never \"No stick in the storage network\"", async () => {
+  const w = fullBag({ inputItem: "stick", whenOut: "craft", extra: [...Array(33).fill({ name: "paper", components: [LOST] }), { name: "oak_log", count: 64 }, { name: "stone_sword" }, { name: "stone_sword" }] });
+  await assert.rejects(w.go(), e => { assert.match(e.message, /^No room for stick: the bag is too full to take stick: 33 slots of paper with its own name or data, 2 of stone sword/); assert.doesNotMatch(e.message, /storage network/); return true; });
+  assert.equal(count(w.bot, "oak_log"), 64, "what it crafts from stays");
+});
+test("logs and planks nobody crafts with go too, a crafter keeps four stacks", async () => {
+  const wood = [...Array(20).fill({ name: "oak_planks", count: 64 }), ...Array(16).fill({ name: "bread" })];
+  const a = fullBag({ extra: wood }); await a.go();
+  assert.equal(a.put().filter(n => n === "oak_planks").length, 20);
+  const b = fullBag({ inputItem: "stick", whenOut: "craft", extra: wood }); await b.go().catch(() => {});
+  assert.equal(b.put().filter(n => n === "oak_planks").length, 11, "11 free slots are enough");
 });

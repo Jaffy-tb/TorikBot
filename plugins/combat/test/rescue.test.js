@@ -20,6 +20,10 @@ run("an idle bot in deep water comes up and gets out", pool(18), async w => {
 run("far from any shore it stays up", { size: 3, spawn: new Vec3(0, 65, 0), build: b => b.fill([-48, 50, -48], [63, 64, 63], "water") }, async w => {
   await w.until(35); assert.ok(!w.s.dead, "drowned"); assert.strictEqual(w.s.hurt.length, 0); assert.ok(w.log.pos.y > 62.5);
 });
+run("a job that left the bot sprinting: it doesn't swim lying flat with its face in the water", { size: 3, spawn: new Vec3(0, 65, 0), build: b => b.fill([-48, 50, -48], [63, 64, 63], "water") }, async w => {
+  w.teleport(new Vec3(0, 56, 0)); w.s.air = 60; w.bot.setControlState("sprint", true); w.bot.setControlState("forward", true);
+  await w.until(35); assert.ok(!w.s.dead, "drowned"); assert.ok(w.s.air > 280, `air ${w.s.air}`); assert.ok(w.log.health >= 16);
+});
 run("under a roof it finds the way round", pool(10, b => b.fill([4, 64, 4], [12, 64, 12], "oak_planks")), async w => {
   w.teleport(new Vec3(8, 56, 8)); await w.until(35); assert.ok(!w.s.dead, "drowned"); assert.ok(free(w)); assert.deepStrictEqual(w.log.broken, []);
 });
@@ -40,6 +44,13 @@ run("a job that lets go of the keys doesn't sink it while it digs, and may again
   assert.ok(!w.s.dead); assert.strictEqual(w.log.broken.length, 1); assert.ok(low > 52, `sank to ${low}`); await w.until(12, () => !w.bot.torikHold);
   w.bot.setControlState("forward", true); assert.ok(w.bot.controlState.forward); w.bot.clearControlStates(); assert.ok(!w.bot.controlState.forward);
 });
+// Under a roof with two pockets of air. What the bot takes for air in the near one is water to the server.
+const pockets = b => { b.fill([2, 55, 2], [14, 66, 14], "stone"); b.fill([3, 56, 7], [13, 58, 9], "water"); for (const x of [5, 12]) b.fill([x, 59, 7], [x, 61, 9], "air"); };
+const wrong = {}; for (let y = 59; y <= 61; y++) for (let z = 7; z <= 9; z++) wrong[`5,${y},${z}`] = "water";
+for (const health of [20, 9]) run(`a place that only looks like air, health ${health}: it sees that its air doesn't rise and goes to another`, { build: pockets, ghosts: wrong }, async w => {
+  w.teleport(new Vec3(6.5, 56, 8.5)); w.s.air = 150; w.log.health = health; w.client.write("update_health", { health, food: 18, foodSaturation: 0 });
+  await w.until(25, () => w.s.air >= 299 && w.log.pos.x > 11 && !w.bot.torikHold); assert.ok(!w.s.dead, "drowned"); assert.ok(w.log.pos.x > 11, "still in the wrong place"); assert.ok(w.s.air >= 285, `air ${w.s.air}`);
+});
 // A flooded cave under rock: a chamber, a passage two high halfway up its wall, and air beyond a bend.
 const cave = b => { b.fill([10, 50, 7], [12, 54, 9], "water"); b.fill([5, 52, 8], [9, 53, 8], "water"); b.fill([5, 52, 4], [5, 53, 7], "water"); b.fill([5, 54, 4], [5, 57, 4], "water"); b.fill([5, 58, 4], [5, 60, 4], "air"); };
 const inCave = async (w, seconds, fn) => { w.teleport(new Vec3(11.5, 51, 8.5)); w.s.air = 220; await w.until(seconds, fn); };
@@ -49,6 +60,19 @@ run("a flooded cave under rock: through a passage two high and round a bend to t
 test("hundreds of made-up flooded caves with a ceiling: where there is a way to air, it finds it", { skip, timeout: 60000 }, async () => {
   const out = await new Promise((done, no) => require("node:child_process").execFile(process.execPath, [require.resolve("./caves"), require.resolve("../src/rescue"), "0", "300"], (e, text) => e ? no(e) : done(text)));
   const sum = JSON.parse(out.split("}")[0] + "}"); assert.ok(sum.reach > 100, out); assert.strictEqual(sum.dead, 0, out); assert.strictEqual(sum.err, 0, out);
+});
+for (const where of ["sea", "dry"]) test(`magma, ${where === "sea" ? "on a sea floor under bubbles that pull down" : "on dry ground"}: it gets off, a hundred times over`, { skip, timeout: 60000 }, async () => {
+  const out = await new Promise((done, no) => require("node:child_process").execFile(process.execPath, [require.resolve("./caves"), require.resolve("../src/rescue"), "0", "100", where], (e, text) => e ? no(e) : done(text)));
+  const sum = JSON.parse(out.split("}")[0] + "}"); assert.ok(sum.n > 90, out); assert.strictEqual(sum.dead, 0, out); assert.strictEqual(sum.err, 0, out);
+});
+run("on magma: it sneaks off", { build: b => b.fill([6, 64, 6], [11, 64, 11], "magma_block") }, async w => {
+  await w.until(5, () => w.combat.isRescuing(1)); await w.until(15, () => !w.combat.isRescuing(1) && !w.bot.torikHold); await w.until(1); assert.ok(w.s.hurt.length >= 1 && w.s.hurt.length <= 4, `${w.s.hurt.length} hits`); const p = w.log.pos; assert.notStrictEqual(w.get(Math.floor(p.x), 64, Math.floor(p.z)), "magma_block"); assert.ok(!w.bot.controlState.sneak); assert.ok(!w.log.chat.length, w.log.chat.join());
+});
+run("magma between walls: it waits low, where it doesn't hurt, and digs to the side", { chat: () => {}, build: b => { b.fill([5, 60, 5], [11, 68, 11], "obsidian"); b.set(8, 64, 8, "magma_block"); b.fill([8, 65, 8], [8, 66, 8], "air"); b.fill([9, 65, 8], [9, 66, 8], "dirt"); b.fill([10, 65, 8], [11, 66, 8], "air"); } }, async w => {
+  await w.until(15, () => w.log.pos.x > 9); assert.ok(w.log.pos.x > 9); assert.ok(w.s.hurt.length <= 4, `${w.s.hurt.length} hits`);
+});
+run("magma it can't get off: a command takes it out", { rtp: new Vec3(30, 65, 30), build: b => { b.fill([5, 60, 5], [11, 68, 11], "obsidian"); b.set(8, 64, 8, "magma_block"); b.fill([8, 65, 8], [8, 66, 8], "air"); } }, async w => {
+  await w.until(15, () => w.log.pos.x > 25); assert.ok(!w.s.dead); assert.ok(w.log.pos.x > 25);
 });
 run("a way it can't get through: it tries another one", { build: b => { cave(b); b.fill([13, 52, 8], [16, 53, 8], "water"); b.fill([16, 54, 8], [16, 59, 8], "water"); b.fill([16, 60, 8], [16, 62, 8], "air"); }, ghosts: {} }, async w => {
   // The nearer passage is shut for the server's rules only: every step into it is put back.
@@ -129,6 +153,31 @@ run("a mob farm does hit endermen", crew, async w => {
 run("Kill Aura on: it still leaves a fight it would lose", crew, async w => {
   const z = w.s.spawnMob("zombie", 10, 65, 8, { hp: 1000, power: 9 }); await w.until(15, () => w.log.pos.x > 25); assert.ok(!w.s.dead); assert.ok(z.struck > 0 || w.log.health < 20); assert.ok(w.log.chat.includes("/rtp"));
 });
+// A mob that looks like a player, the way the bot sees one.
+const FAKE = { username: "\u00a7k\u00a74\u00a7r\u00a7l", uuid: "00000000-0000-2000-8000-000000000009" };
+const player = async (w, x, z, who, o) => { const m = w.s.spawnMob("zombie", x, 65, z, o); await w.until(3, () => w.bot.entities[m.id]); Object.assign(w.bot.entities[m.id], { type: "player", name: "player" }, who); return m; };
+const trip = { rtp: far, jobs: { building: { has: () => true } } };
+run("a mob that looks like a player: it leaves at the first hit, heals and goes on with its trip there", { ...trip, home: new Vec3(3, 65, 3), settings: { ...OFF, combat_bots: { 1: { ...OFF.combat_bots[1], homeSpot: { x: 900, y: 65, z: 900 } } } } }, async w => {
+  await player(w, 10, 8, FAKE, { hp: 1000, power: 4 }); await w.until(15, () => w.log.pos.x > 25); assert.strictEqual(w.s.hurt.length, 1); assert.ok(w.log.chat.includes("/rtp"));
+  await w.sleep(1500); w.health(20); await w.until(8, () => !w.bot.torikHold); assert.ok(!w.bot.torikHold); assert.ok(!w.log.chat.includes("/home")); assert.ok(w.lines.some(l => /its trip goes on from here/.test(l)), w.lines.join("\n"));
+});
+run("near home a mob that looks like a player makes it run away as well", { rtp: new Vec3(40, 65, 40), settings: { combat_bots: { 1: { chosen: ["homeSpot", "homeRadius", "storageArmor"], homeSpot: { x: 8, y: 65, z: 8 }, homeRadius: 12, storageArmor: false } } }, home: new Vec3(3, 65, 3) }, async w => {
+  await player(w, 10, 8, FAKE, { hp: 1000, power: 3 }); await w.until(12, () => w.log.pos.x > 25); assert.ok(!w.s.dead); assert.ok(w.log.chat.includes("/rtp")); assert.ok(w.lines.some(l => /Running away: a .* is \d+ blocks away/.test(l)), w.lines.join("\n"));
+});
+run("a real player who hits it, or walks by, is no such mob", { ...trip, settings: { ...OFF, combat_bots: { 1: { ...OFF.combat_bots[1], fleeMobs: ["warden"] } } } }, async w => {
+  const m = await player(w, 10, 8, { username: "Some_Player1", uuid: "00000000-0000-4000-8000-000000000009" }, { hp: 1000, power: 1 }); await w.until(5, () => w.s.hurt.length >= 4); m.angry = false; assert.ok(w.s.hurt.length >= 2); assert.ok(!w.log.chat.includes("/rtp"));
+});
+run("a trusted player never makes it leave at half its health", trip, async w => {
+  w.health(9.5); await w.sleep(200); await player(w, 10, 8, { username: "tester", uuid: "00000000-0000-4000-8000-000000000009" }, { hp: 1000, power: 1 }); await w.until(3, () => w.s.hurt.length >= 2); assert.ok(w.s.hurt.length); assert.ok(!w.log.chat.includes("/rtp"));
+});
+run("on a trip it leaves below half its health, however slowly it went down", { ...trip, items: [[36, "iron_sword"]] }, async w => {
+  const t = setInterval(() => { if (w.log.pos.x < 25) w.damage("mob_attack", 1.5); }, 1600); await w.until(25, () => w.log.pos.x > 25); clearInterval(t); assert.ok(!w.s.dead); assert.ok(w.log.health >= 8, `health ${w.log.health}`); assert.ok(w.log.chat.includes("/rtp"));
+});
+for (const [what, build] of [["a small island", b => b.fill([4, 64, 4], [12, 64, 12], "stone")], ["a bridge", b => { b.fill([7, 64, 7], [9, 64, 9], "stone"); b.fill([-14, 64, 8], [6, 64, 8], "stone"); b.fill([-24, 64, 4], [-15, 64, 12], "stone"); }]])
+  run(`over the void, on ${what}, with no command that works: it runs but never off the edge`, { jobs: trip.jobs, build: b => { b.fill([-40, 40, -30], [40, 64, 40], "air"); build(b); } }, async w => {
+    await player(w, 9, 9, FAKE, { hp: 1000, power: 1, speed: 0.15 }); const from = w.log.pos.clone(); let low = 99, away = 0; await w.until(16, () => { low = Math.min(low, w.log.pos.y); away = Math.max(away, w.log.pos.distanceTo(from)); return low < 63; });
+    assert.ok(low >= 64.9, `down to ${low}`); assert.ok(away > 2, `only ${away} away`);
+  });
 run("a mob far too strong: it leaves by command after the first hit", { rtp: far, items: [[36, "iron_sword"]] }, async w => {
   w.s.spawnMob("zombie", 10, 65, 8, { hp: 1000, power: 9 }); await w.until(15, () => w.log.pos.x > 25);
   assert.ok(!w.s.dead); assert.ok(w.log.chat.includes("/rtp")); assert.strictEqual(w.s.hurt.length, 1);
@@ -155,7 +204,7 @@ run("while the flight code moves the bot, the rescue keeps out of it", { ...pool
   assert.strictEqual(w.combat.isSteering(1), false); assert.strictEqual(w.bot.controlState.jump, false);
 });
 run("a hard fall or a weak mob: no command", { rtp: far, items: [[36, "iron_sword"]] }, async w => {
-  w.damage("fall", 9); await w.until(1); w.s.spawnMob("zombie", 11, 65, 8, { power: 2 }); await w.until(8); assert.ok(!w.s.dead); assert.ok(!w.log.chat.includes("/rtp"));
+  w.damage("fall", 6); await w.until(1); w.s.spawnMob("zombie", 11, 65, 8, { power: 2 }); await w.until(8); assert.ok(!w.s.dead); assert.ok(!w.log.chat.includes("/rtp"));
 });
 run("the job it was at waits meanwhile, and goes on", { ...pool(18), jobs: { gathering: { has: () => true } } }, async w => {
   let held = false; const watch = setInterval(() => { held ||= !!w.bot.torikHold; }, 20);

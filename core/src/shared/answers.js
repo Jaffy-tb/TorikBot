@@ -44,4 +44,10 @@ function ask(bot, ms, { firstMs = ms } = {}) {
     }, Math.max(1, s.replies ? ms : Math.min(ms, firstMs)));
   });
 }
-module.exports = { ask, of, can, install };
+// The same question for code that can go on without an answer: false at once when this server never
+// answers, or for a bot that can't ask.
+async function caughtUp(bot, ms) {
+  if (!can(bot) || of(bot._client).off) return false;
+  try { return await ask(bot, ms, { firstMs: Math.min(ms, 2000) }); } catch { return false; }
+}
+module.exports = { ask, of, can, install, caughtUp };

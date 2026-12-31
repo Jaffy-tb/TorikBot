@@ -12,7 +12,7 @@ function setup({ strips = 1, ages = () => 7, alone = true, chests = 1, on = () =
   const work = new Set(), S = { building: { rooms: () => [room], crew: () => ({ alone, bots: [...bots.keys()] }) }, storages: { forBuild: () => 1, list: () => [{ id: 1, storageBotId: 9, helpers: [], members: [...bots.keys()] }], dumpOf: () => ({ putChests: () => Array(chests).fill({}) }) },
     jobs: { building: { has: id => work.has(id), pause: async id => { calls.push(`pause ${id}`); }, resume: id => calls.push(`resume ${id}`) } } }, runs = [];
   const farms = create({ shared: () => S, live: id => bots.get(id) || null, on, busy, now: () => t, finder: bot => o => bot.findBlocks(o), runner: o => { const r = { ...o, start: () => calls.push(`start ${o.id}`), stop: () => calls.push(`stop ${o.id}`), view: () => ({}) }; runs.push(r); return r; } });
-  return { farms, add, calls, runs, work, S, room, bots, pass: ms => { t += ms; }, settle: () => new Promise(r => setTimeout(r, 5)) };
+  return { farms, field, add, calls, runs, work, S, room, bots, pass: ms => { t += ms; }, settle: () => new Promise(r => setTimeout(r, 5)) };
 }
 
 test("the crew bot closest by harvests, gets back to its build afterwards, and keeps what was its own", async () => {
@@ -58,4 +58,10 @@ test("a bot that can't get to the field isn't sent again and again: the next one
 test("it says what a crew's own fields give, so that nobody buys it", async () => {
   let on = true; const t = setup({ on: () => on, ages: () => 3 }); t.add(2, [5, 65, 14]); assert.deepEqual(t.farms.grows(5), []); t.farms.check(); await t.settle();
   assert.deepEqual(t.farms.grows(5).sort(), ["carrot", "potato"]); assert.deepEqual(t.farms.grows(6), []); on = false; assert.deepEqual(t.farms.grows(5), []); on = true; t.pass(3600000); assert.deepEqual(t.farms.grows(5), [], "nobody has seen it for an hour");
+});
+test("in a field that is still being filled it harvests a few plants too, and empty soil only gets the crop the plan has for it", async () => {
+  const t = setup({ ages: (x, z) => z < 3 ? 7 : 0, strips: 1 }); t.add(2, [5, 65, 14]); Object.assign(t.room, { done: false }); t.farms.check(); await t.settle(); assert.equal(t.runs.length, 0, "nothing stands there yet");
+  t.room.growing = true; t.S.building.planAt = (b, x, y, z) => b === 5 && y === 66 ? ["carrots", "potatoes"][x % 2] : "farmland"; for (let z = 3; z < 11; z++) for (let x = 1; x < 10; x++) delete t.field[`${x},66,${z}`]; for (let x = 4; x < 10; x++) for (const z of [1, 2]) delete t.field[`${x},66,${z}`];
+  t.farms.check(); await t.settle(); assert.equal(t.runs.length, 1, "six ripe plants are worth it now"); const farm = t.runs[0].farm(), bot = t.bots.get(2), crops = require("../src/crops");
+  const jobs = crops.scan(bot, { area: crops.box(farm.corner1, farm.corner2), enabled: new Set(["carrots", "potatoes", "wheat"]), want: () => true, layout: "same", plan: farm.plan }).jobs.filter(j => j.type === "plant"); assert.ok(jobs.length > 60); assert.ok(jobs.every(j => j.crop === ["carrots", "potatoes"][j.pos.x % 2] && !j.alts.length));
 });

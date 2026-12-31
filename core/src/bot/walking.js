@@ -24,6 +24,15 @@
 //    few billionths, more the further out it is), and the physics then let it walk right into the
 //    block; the server took it back, every tick, until the bot gave up on the way. Here, as in the
 //    game itself, a ten-millionth of a block still counts as outside.
+//  - jumps (rc.180). A route that changed or ended while the bot was in the air made it turn round or let go of the
+//    keys over the gap. Now it first lands where it jumped to.
+//    When that is out of reach it steers to any other floor it can still reach.
+//  - the step too many (rc.180). A step that took the bot past the last bit of floor, on the way, at a landing or
+//    because the walk ended just then, is taken back before the server hears of it. What counts as a floor is the
+//    real shape of the block: beside a lantern or a wall there is none.
+//  - sneaking (rc.180). In the game a sneaking player never walks off an edge. The bot's own physics looked for
+//    any block in the cells beside it, whether it carried the bot or not: with a chest, a wall, a ladder or a
+//    slab next to the edge, a sneaking bot walked right off it. This holds for every step, not only for walks.
 // Steps the pathfinder doesn't know at all (down ladders, doors, water, ...) are in ways.js (rc.131).
 // Keeping clear of lava and fire, and getting out of lava, is in heat.js (rc.135).
 // Nothing here digs or places anything the pathfinder didn't plan, and the walking rules of the
@@ -35,8 +44,10 @@ const switches = require("../utils/core-switches"), heat = require("./heat");
 const FAILS = 2, FORGET_MS = 120000, STUCK_MS = 45000, PLACE_MS = 60000, LEDGE_MS = 600000, LEDGE_REACH = 24;   // a step that failed this often is left out this long
 const STILL_MS = 3000, SAME_STEP_MS = 7000;   // stuck: no 0.7 blocks further in this time, or on the same step this long
 const IDLE_TICKS = 8, REPLANS = 3, GO_ON = 24;
+const KEYS_UP = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+const LEAP_MS = 1500;   // longer than any jump
 const DEEP = 4;   // a fall from here on is one to keep away from
-const stats = { installed: 0, notArrived: 0, wholePlaces: 0, waitedToPlace: 0, avoided: 0, leftOut: 0, replans: 0, wentOn: 0, edges: 0, jumpsHeld: 0, landing: 0, lost: 0, notStuck: 0, middled: 0, leaning: 0, looser: 0, waysFailed: 0, ledges: 0 };
+const stats = { installed: 0, notArrived: 0, wholePlaces: 0, waitedToPlace: 0, avoided: 0, leftOut: 0, replans: 0, wentOn: 0, edges: 0, jumpsHeld: 0, landing: 0, held: 0, caught: 0, leaps: 0, lost: 0, notStuck: 0, middled: 0, leaning: 0, looser: 0, waysFailed: 0, ledges: 0 };
 try { require("./path-budget").stats.walking = stats; } catch {}
 const isOn = () => switches.on.walking !== false;
 const key = (x, y, z) => `${x},${y},${z}`;
@@ -118,12 +129,59 @@ function patchBoxes(AABB) {
 }
 
 let otherWay = Promise.resolve();   // the search for another way that is on, of any bot
+// A sneaking bot that would be past the last bit of floor after this tick is taken back to it, as in the game: what
+// counts is whether anything at most 0.6 below carries its box. Also on the way down from one floor to a slab beside it.
+// In water, in the air and going up it moves as before. The pathfinder tries steps out in the same physics (patchTries),
+// and on a try a bot that sneaks because of this very edge has to be let go.
+const STEP = 0.6, BACK = 0.05, HALF = 0.3;
+let trying = 0;
+function patchTries(PathPhysics) {
+  const proto = PathPhysics?.prototype, until = proto?.simulateUntil; if (typeof until !== "function" || until.torikWalking) return false;
+  proto.simulateUntil = function (...a) { trying++; try { return until.apply(this, a); } finally { trying--; } };
+  proto.simulateUntil.torikWalking = true;
+  return true;
+}
+function patchSneaking(physics) {
+  const simulate = physics?.simulatePlayer; if (typeof simulate !== "function" || simulate.torikWalking) return false;
+  let ground = NaN;   // the height it stood at last while sneaking
+  physics.simulatePlayer = function sneakingHolds(state, world, ...rest) {
+    if (trying || !state?.control?.sneak || !isOn()) return simulate.call(this, state, world, ...rest);
+    if (state.onGround) ground = state.pos.y;
+    const { x, y, z } = state.pos, deep = STEP - (ground - y); if (!(deep > 0 && deep <= STEP)) return simulate.call(this, state, world, ...rest);
+    const out = simulate.call(this, state, world, ...rest), p = state.pos;
+    try {
+      if (p.x === x && p.z === z || p.y > y + 1e-6 || state.isInWater || state.isInLava) return out;
+      const falls = (a, c) => !carries(world, a, y, c, deep);
+      if (!falls(p.x, p.z) || falls(x, z)) return out;   // something is under it, or wasn't before either: pushed off, or on what it can't see
+      let dx = p.x - x, dz = p.z - z; const less = d => Math.abs(d) <= BACK ? 0 : d - Math.sign(d) * BACK;
+      while (dx && falls(x + dx, z)) dx = less(dx);
+      while (dz && falls(x, z + dz)) dz = less(dz);
+      while (dx && dz && falls(x + dx, z + dz)) { dx = less(dx); dz = less(dz); }
+      p.x = x + dx; p.z = z + dz; stats.held++;
+    } catch {}
+    return out;
+  };
+  physics.simulatePlayer.torikWalking = true;
+  return true;
+}
+// Does anything carry a bot at this place, or up to `deep` below it? A block that isn't loaded does: no answer, no edge.
+function carries(world, x, y, z, deep = STEP) {
+  const low = y - deep - HAIR, r = HALF - HAIR, at = new Vec3(0, 0, 0);
+  for (at.y = Math.floor(low) - 1; at.y <= Math.floor(y); at.y++) for (at.x = Math.floor(x - r); at.x <= Math.floor(x + r); at.x++) for (at.z = Math.floor(z - r); at.z <= Math.floor(z + r); at.z++) {
+    const b = world.getBlock(at); if (!b) return true;
+    for (const [x0, y0, z0, x1, y1, z1] of b.shapes || []) if (at.x + x0 < x + r && at.x + x1 > x - r && at.z + z0 < z + r && at.z + z1 > z - r && at.y + y0 < y && at.y + y1 > low) return true;
+  }
+  return false;
+}
+
 function setup(bot, opts = {}) {
   const pf = bot.pathfinder;
   if (!pf || typeof pf.setGoal !== "function" || typeof pf.goto !== "function" || bot.torikWalking) return null;
   try { patchMovements(require("mineflayer-pathfinder").Movements); } catch {}
   try { patchRoutes(require("mineflayer-pathfinder/lib/astar")); } catch {}
   try { patchBoxes(require("prismarine-physics/lib/aabb")); } catch {}
+  try { patchTries(require("mineflayer-pathfinder/lib/physics")); } catch {}
+  try { patchSneaking(bot.physics); } catch {}
   const log = opts.log || (() => {}), now = opts.now || Date.now;
   const failed = new Map();   // "x,y,z" or "put x,y,z" -> { n, at, until }
   const ledges = [];          // where flying had to save it again and again: { x, y, z, reach, until }
@@ -239,8 +297,8 @@ function setup(bot, opts = {}) {
   pf.setGoal = function (g, isDynamic = false) {
     if (isOn()) { try { guard(g); } catch {} }
     if (!mine) { outside++; askEnds?.(err("GoalChanged", "The goal was changed before it could be completed!")); }
+    if (g || goal && pf.goal) seenGoal = now();   // also at the end of a walk: it may lean over an edge just then
     goal = g || null; dynamic = !!isDynamic; idle = 0; replans = 0;
-    if (goal) seenGoal = now();
     return setGoal.apply(this, arguments);
   };
 
@@ -370,7 +428,18 @@ function setup(bot, opts = {}) {
   const blockAt = (x, y, z) => { const b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)), false); return b; };
   const solid = (x, y, z) => { const b = blockAt(x, y, z); return !b || (b.shapes?.length > 0) || /^(water|lava|bubble_column)$/.test(b.name); };   // not loaded: no answer, no edge
   const FEET = [[-0.12, -0.12], [-0.12, 0.12], [0.12, -0.12], [0.12, 0.12]], BODY = [[-0.299, -0.299], [-0.299, 0.299], [0.299, -0.299], [0.299, 0.299]], TIPS = [[-0.25, -0.25], [-0.25, 0.25], [0.25, -0.25], [0.25, 0.25]];
-  const held = (list, x, y, z) => list.some(([a, c]) => solid(x + a, y, z + c));
+  // Does the bot stand on something at this height, with this much of itself (corners as above)? What counts is the shape
+  // of the block: a lantern, a wall or a chest doesn't fill its place, and beside it there is nothing.
+  function held(list, x, y, z, onlyX = null, onlyZ = null) {
+    const r = list[3][0], at = new Vec3(0, 0, 0);
+    for (at.x = Math.floor(x - r); at.x <= Math.floor(x + r); at.x++) for (at.z = Math.floor(z - r); at.z <= Math.floor(z + r); at.z++) for (at.y = Math.floor(y); at.y >= Math.floor(y) - 1; at.y--) {
+      if (onlyX !== null && (at.x !== onlyX || at.z !== onlyZ)) continue;
+      const b = bot.blockAt(at, false), own = at.y === Math.floor(y);
+      if (own && (!b || /^(water|lava|bubble_column)$/.test(b.name))) return true;
+      for (const q of b?.shapes || []) if (at.x + q[0] < x + r && at.x + q[3] > x - r && at.z + q[2] < z + r && at.z + q[5] > z - r && at.y + q[1] <= y && at.y + q[4] >= y) return true;
+    }
+    return false;
+  }
   const walking = () => isOn() && !!bot.entity?.position && (!!goal && pf.goal === goal || now() - seenGoal < 600);
   // A long way down or a jump the route itself planned.
   const meant = () => { const n = route[0], y = bot.entity.position.y; return !!n && (n.parkour || n.torik || n.y < y - 3); };
@@ -378,11 +447,28 @@ function setup(bot, opts = {}) {
   function safe(p, v) {
     let x = p.x + v.x, y = p.y, z = p.z + v.z, vx = v.x * 1.8, vz = v.z * 1.8, vy = 0;
     if (held(FEET, x, y - 0.01, z)) return true;
+    const down = comesDown(); if (down !== null) return down && comesDown(true) !== false;
     while (y > p.y - DEEP) { vy = (vy - 0.08) * 0.98; vx *= 0.93; vz *= 0.93; if (!solid(x + vx, y + 0.1, z + vz)) { x += vx; z += vz; } y += vy; if (held(FEET, x, y, z)) return true; }
     return false;
   }
+  // The same with the bot's own physics and the keys as they are: bumping into the side of the next block isn't
+  // landing on it. letGo: the keys come up once it is over the edge, as the route may change. null: can't be told.
+  const PlayerState = (() => { try { return require("prismarine-physics").PlayerState; } catch { return null; } })(), around = { getBlock: q => bot.blockAt(q, false) };
+  function comesDown(letGo = false, from = bot.entity.position.y, other = null) {   // other: { yaw, forward, sprint, jump } instead of what it does now
+    if (!PlayerState || typeof bot.physics?.simulatePlayer !== "function") return null;
+    trying++;
+    try {
+      const s = new PlayerState(bot, { ...KEYS_UP, forward: !!bot.controlState.forward, back: !!bot.controlState.back, left: !!bot.controlState.left, right: !!bot.controlState.right, sprint: !!bot.controlState.sprint, ...other?.keys }); if (other?.yaw !== undefined) s.yaw = other.yaw; let left = !s.onGround;
+      for (let i = 0; i < 40; i++) {
+        bot.physics.simulatePlayer(s, around);
+        if (s.isInWater || s.isInLava || left && s.onGround) return s.pos.y > from - DEEP;
+        if (!s.onGround) { left = true; if (letGo) Object.assign(s.control, KEYS_UP); } if (s.pos.y <= from - DEEP) return false;
+      }
+      return true;
+    } catch { return null; } finally { trying--; }
+  }
   const edge = () => { const e = bot.entity; return e.onGround && !safe(e.position, e.velocity) && !meant(); };
-  const lands = () => meant() || (flies(1) && flies(0));   // with a good run-up and with hardly any
+  const lands = () => meant() || (flies(1) && flies(0) && comesDown(false, bot.entity.position.y, { keys: { jump: true } }) !== false);   // with a good run-up and with hardly any
   function flies(run) {
     const { position: p, velocity: v, yaw } = bot.entity, go = (run ? 0.02 : 0.006) * (bot.controlState.forward - bot.controlState.back), ax = -Math.sin(yaw) * go, az = -Math.cos(yaw) * go;
     let { x, y, z } = p, vx = run ? v.x * 1.8 + ax * 5 : v.x + ax, vz = run ? v.z * 1.8 + az * 5 : v.z + az, vy = 0.42; const free = (a, b, c) => !solid(a, b + 0.1, c) && !solid(a, b + 1.1, c);
@@ -444,31 +530,75 @@ function setup(bot, opts = {}) {
   function unmoved() {
     const s = stopped, p = bot.entity?.position; stopped = null;
     if (!s || p !== s.p || p.x === s.x && p.z === s.z || p.y !== s.y) return;
-    if (!s.ground || held(BODY, s.x, s.y - 0.01, s.z) && !held(BODY, p.x, s.y - 0.01, p.z)) { p.x = s.x; p.z = s.z; }
+    if (!s.ground || !held(BODY, p.x, s.y - 0.01, p.z)) { p.x = s.x; p.z = s.z; }
+  }
+  let firm = null, grounded = false;   // the last place with floor under it, in the air where it was a tick ago; and whether it was on the ground then
+  function back() {
+    const e = bot.entity, p = e.position, y = e.onGround ? p.y : firm.y;
+    if (Math.hypot(firm.x - p.x, firm.z - p.z) > 0.6 || !held(BODY, firm.x, y - 0.01, firm.z)) return false;
+    p.x = firm.x; p.y = y; p.z = firm.z; e.onGround = grounded = true; e.velocity.x = e.velocity.y = e.velocity.z = 0; stats.caught++;
+    for (const k of ["forward", "back", "left", "right", "jump"]) if (bot.controlState[k]) set.call(bot, k, false);
+    return true;
   }
   if (typeof clear === "function") bot.clearControlStates = function (...a) {
     try { unmoved(); } catch {}
-    const p = walking() && bot.entity.position; if (p) { stopped = { p, x: p.x, y: p.y, z: p.z, ground: bot.entity.onGround }; queueMicrotask(() => { try { unmoved(); } catch {} }); }
-    return clear.apply(this, a);
+    const p = walking() && bot.entity.position;
+    // Told to stop in the very moment it steps off: without its speed it would drop beside the edge.
+    try { if (p && firm && bot.entity.onGround && !bot.torikHold && !bot.torikSaving && !held(BODY, p.x, p.y - 0.01, p.z)) back(); } catch {}
+    if (p) { stopped = { p, x: p.x, y: p.y, z: p.z, ground: bot.entity.onGround }; queueMicrotask(() => { try { unmoved(); } catch {} }); }
+    const r = clear.apply(this, a);
+    // The walk ends at an edge, with some speed left: it holds on. Once it has leaned back, it stands up again.
+    try { if (p && bot.entity.onGround && !bot.controlState.sneak && edge()) { set.call(bot, "sneak", true); low = true; } } catch {}
+    return r;
   };
   function watchEdge() {
-    if (!bot.entity.onGround) return;
-    if (!walking()) { if (low) { low = false; set.call(bot, "sneak", false); } return; }
-    const e = edge();
+    const e = bot.entity, p = e.position, wet = e.isInWater || e.isInLava, down = !e.onGround && grounded && e.velocity.y <= 0 && !wet;
+    grounded = e.onGround;
+    // This very step, or the landing, took it past the last bit of floor. The server hasn't heard of it yet: back.
+    if (firm && !bot.torikHold && !bot.torikSaving && !bot.vehicle && walking() && (down ? !meant() && comesDown(false, firm.y) === false : e.onGround && !held(BODY, p.x, p.y - 0.01, p.z) && edge())) back();
+    if (e.onGround && held(BODY, p.x, p.y - 0.01, p.z)) firm = { x: p.x, y: p.y, z: p.z }; else if (wet) firm = null; else if (!e.onGround) firm = { x: p.x, y: p.y, z: p.z };
+    if (!e.onGround) return;
+    if (!walking()) { if (low) { low = false; if (edge()) bot.entity.velocity.x = bot.entity.velocity.z = 0; set.call(bot, "sneak", false); } return; }
+    const over = edge();
     if (bot.controlState.jump && !lands()) set.call(bot, "jump", false);
-    if (e && !bot.controlState.sneak) { set.call(bot, "sneak", true); low = true; stats.edges++; }
-    else if (!e && low) { low = false; set.call(bot, "sneak", false); }
+    if (over && !bot.controlState.sneak) { set.call(bot, "sneak", true); low = true; stats.edges++; }
+    else if (!over && low) { low = false; set.call(bot, "sneak", false); }
     // Sneaking doesn't hold it when a block close by is at another height: with the very last bit of floor
     // it stops, slides on along the edge if that is the way, and leans back a little so it can go on.
-    if (e) {
+    if (over) {
       const { position: p, velocity: v, yaw } = bot.entity, go = 0.04 * (bot.controlState.forward - bot.controlState.back), vx = v.x - Math.sin(yaw) * go, vz = v.z - Math.cos(yaw) * go, on = (x, z) => held(TIPS, p.x + x, p.y - 0.01, p.z + z);
       if (!on(vx, vz)) {
-        const under = BODY.map(([a, c]) => [Math.floor(p.x + a) + 0.5 - p.x, Math.floor(p.z + c) + 0.5 - p.z]).filter(([a, c]) => solid(p.x + a, p.y - 0.01, p.z + c)).sort((a, b) => Math.hypot(...a) - Math.hypot(...b))[0] || [0, 0];
+        const under = BODY.map(([a, c]) => [Math.floor(p.x + a) + 0.5 - p.x, Math.floor(p.z + c) + 0.5 - p.z]).filter(([a, c]) => held(BODY, p.x, p.y - 0.01, p.z, Math.floor(p.x + a), Math.floor(p.z + c))).sort((a, b) => Math.hypot(...a) - Math.hypot(...b))[0] || [0, 0];
         const back = d => Math.sign(d) * Math.min(LEAN_BACK, Math.abs(d));
         if (on(0, vz)) { v.x = back(under[0]); v.z = vz; } else if (on(vx, 0)) { v.x = vx; v.z = back(under[1]); } else { v.x = back(under[0]); v.z = back(under[1]); }
         for (const k of ["forward", "back", "left", "right", "jump"]) if (bot.controlState[k]) set.call(bot, k, false);
       }
     }
+  }
+
+  // ---- in the air it goes on to where it jumped or stepped down to, whatever became of the route meanwhile
+  let next = null, leap = null;   // { x, y, z, hash, sprint, until }: the step it is about to take, and the one it is in the air for
+  const letGo = () => { if (leap?.kept && !pf.goal && !bot.torikHold && !bot.torikSaving) { set.call(bot, "forward", false); set.call(bot, "sprint", false); } leap = null; };
+  function watchLeap() {
+    const e = bot.entity, p = e.position;
+    if (e.onGround || e.isInWater || e.isInLava || bot.torikHold || bot.torikSaving || bot.vehicle || e.elytraFlying) {
+      letGo(); const n = route[0];
+      next = e.onGround && n && !n.torik && bot.controlState.forward && walking() ? { x: Number.isInteger(n.x) ? n.x + 0.5 : n.x, y: p.y, z: Number.isInteger(n.z) ? n.z + 0.5 : n.z, hash: n.hash, sprint: bot.controlState.sprint, until: now() + LEAP_MS } : null;
+      return;
+    }
+    if (next) { leap = next; next = null; }
+    if (!leap) return;
+    if (now() > leap.until) return letGo();
+    // Where it lands with the keys as they are is fine: the pathfinder goes on. Else it steers to that step itself,
+    // and when it can't get there any more, to whatever else is in reach.
+    const well = comesDown(false, leap.y) !== false;
+    if (well && !leap.kept && pf.goal && route.length) return;
+    if (!leap.kept) { leap.kept = true; stats.leaps++; }
+    const dx = leap.x - p.x - e.velocity.x * 4, dz = leap.z - p.z - e.velocity.z * 4, far = Math.hypot(dx, dz) > 0.15, to = Math.atan2(-dx, -dz);   // with the speed it has: it brakes in time
+    const tries = [{ yaw: to, keys: { forward: far, sprint: far && leap.sprint } }];
+    if (!meant()) { if (far) tries.push({ yaw: e.yaw, keys: { forward: false, sprint: false } }); for (const a of [0, 1, -1, 2, -2, 3, -3, 4]) tries.push({ yaw: to + a * Math.PI / 4, keys: { forward: true, sprint: true } }); }
+    const go = tries.find(t => comesDown(false, leap.y, t) !== false) || tries[0];
+    if (go.keys.forward) bot.look(go.yaw, 0, true)?.catch?.(() => {}); set.call(bot, "forward", go.keys.forward); set.call(bot, "sprint", go.keys.sprint);
   }
 
   // ---- a bot that isn't where its route goes: moved by somebody, fallen, washed away. Nothing is wrong with
@@ -493,7 +623,7 @@ function setup(bot, opts = {}) {
     if (replans++ < REPLANS) { stats.replans++; again(); }
     else if (replans === REPLANS + 1) w.short?.();
   }
-  bot.on("physicsTick", () => { if (!isOn() || !bot.entity?.position) return; try { unmoved(); } catch {} try { watchEdge(); } catch {} try { watchIdle(); } catch {} try { watchLost(); } catch {} });
+  bot.on("physicsTick", () => { if (!isOn() || !bot.entity?.position) return; if (goal && pf.goal === goal) seenGoal = now(); try { unmoved(); } catch {} try { watchEdge(); } catch {} try { watchLeap(); } catch {} try { watchIdle(); } catch {} try { watchLost(); } catch {} });
   w.surface = async () => isOn() && switches.on.ways !== false && !!w.ways && !bot.torikHold && await w.ways.surface();
   return w;
 }
@@ -504,4 +634,4 @@ function install(bot, opts) {
   if (typeof bot.once === "function") bot.once("inject_allowed", () => { try { setup(bot, opts); } catch (e) { opts?.log?.("warn", `The better walking wasn't installed: ${e.message}`); } });
   return null;
 }
-module.exports = { install, cellOf, patchMovements, patchRoutes, patchBoxes, stats, FAILS, STUCK_MS, PLACE_MS };
+module.exports = { install, cellOf, patchMovements, patchRoutes, patchBoxes, patchSneaking, patchTries, stats, FAILS, STUCK_MS, PLACE_MS };

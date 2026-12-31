@@ -459,3 +459,49 @@ test("what is smelted for trading doesn't have its input bought either", () => {
   assert.strictEqual(s.ctl.need({ kind: "input", item: "beef", count: 5, ref: `controller:${a.id}` }).ok, false);
   assert.strictEqual(s.ctl.need({ kind: "input", item: "beef", count: 5, ref: `controller:${b.id}` }).request.kind, "buy");
 });
+
+// A shop that raises the price with every piece it sells, like the real one did.
+function rising(s, item, start, by) {
+  let each = start; know(s, { [item]: start });
+  s.S.buyFn = (n, c, o) => {
+    if (n !== item) throw new Error(`bought ${n}`);
+    let got = 0, spent = 0; while (got < c && spent + each <= o.maxCost) { spent += each; got++; each += by; }
+    s.S.money -= spent; s.S.spent += spent; s.give(n, got); s.S.bought.push([n, got]); if (got) s.S.known[n] = { ...s.S.known[n], buyEach: spent / got };
+    return got < c ? { got, spent, code: got ? "over-cost" : "price-changed" } : { got, spent };
+  };
+  return () => each;
+}
+test("a price that rises a little while buying is followed", async () => {
+  const s = setup({ money: 5000, goods: { rabbit_hide: 2.5 } }); const now = rising(s, "rabbit_hide", 2.5, 0.0055);
+  s.store.add("rabbit_hide", 71, { type: "buy" }); await s.run(1);
+  assert.strictEqual(last(s).status, "done", last(s).message); assert.strictEqual(last(s).made, 71); assert.ok(now() > 2.85);
+  const flat = setup({ money: 5000, goods: { rabbit_hide: 1 } }); know(flat, { rabbit_hide: 1 }); flat.store.add("rabbit_hide", 500, { type: "buy" }); await flat.run(1);
+  assert.deepStrictEqual(flat.S.bought.map(b => b[1]), [1, 64, 128, 256, 51], "more at once while the price stays the same");
+  assert.strictEqual(s.worker.buying.view().stopped, null);
+});
+test("a rising price never takes it past the day's limit, and a price that runs away ends the purchase", async () => {
+  const s = setup({ money: 5000, goods: { rabbit_hide: 2.5 }, buy: { daily: 2 } }); rising(s, "rabbit_hide", 2.5, 0.0055);   // a day: 200
+  s.store.add("rabbit_hide", 100, { type: "buy" }); await s.run(3);
+  assert.ok(s.S.spent <= 200 && s.S.spent > 180, String(s.S.spent)); assert.strictEqual(last(s).status, "waiting", last(s).message);
+  const d = setup({ money: 5000, goods: { rabbit_hide: 2.5 } }); rising(d, "rabbit_hide", 2.5, 0.05);
+  d.store.add("rabbit_hide", 200, { type: "buy" }); await d.run(1);
+  assert.strictEqual(last(d).status, "failed"); assert.ok(last(d).made > 10); assert.ok(d.S.spent <= 65 * 2.5 * 1.25 + 0.01, `one stack's worth at most: ${d.S.spent}`); assert.match(last(d).message, /went up from 2.5 to/); assert.strictEqual(d.worker.buying.view().stopped, null);
+});
+test("too few hides: the books they are enough for are made, and the rest is asked for again later", async () => {
+  const s = setup({ money: 5000, goods: { rabbit_hide: 1, leather: 20 }, extra: { paper: 300 } }); know(s, { rabbit_hide: 1, leather: 20 });
+  let left = 70;
+  s.S.buyFn = (n, c) => { const got = Math.min(c, left); left -= got; s.S.money -= got; s.S.spent += got; s.give(n, got); s.S.bought.push([n, got]); return got < c ? { got, spent: got, code: got ? "over-cost" : "price-changed", why: "too dear" } : { got, spent: got }; };
+  const o = s.store.add("book", 20, null, "librarian"); await s.run(4);   // 80 hides
+  assert.strictEqual(s.store.order(o.id).status, "waiting", s.store.order(o.id).message); assert.match(s.store.order(o.id).message, /Got part of it/);
+  s.S.sort(); await s.run(3);
+  assert.strictEqual(s.inDump("book"), 17, s.store.order(o.id).message); assert.strictEqual(s.store.order(o.id).made, 17);
+  assert.strictEqual(s.store.order(o.id).status, "waiting", s.store.order(o.id).message);
+  s.S.sort(); left = 1000; s.S.t += 61 * 60000; await s.run(5); s.S.sort(); await s.run(5);
+  assert.strictEqual(s.store.order(o.id).status, "done", s.store.order(o.id).message);
+  assert.strictEqual(s.inDump("book") + s.stock("book"), 20); assert.strictEqual(sum(s, "rabbit_hide"), 80, "nothing bought twice");
+});
+test("nothing at all could be bought: the order fails and says why", async () => {
+  const s = setup({ money: 5000, goods: { leather: 10 }, extra: { paper: 90 } }); s.S.buyFn = () => ({ got: 0, spent: 0, code: "price-changed", why: "too dear" });
+  const o = s.store.add("book", 5); await s.run(4);
+  assert.strictEqual(s.store.order(o.id).status, "failed"); assert.match(s.store.order(o.id).message, /too dear/);
+});

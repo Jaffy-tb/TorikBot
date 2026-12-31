@@ -28,10 +28,11 @@ const MAX_ENTRIES = 200, MAX_BATCH = 20, MAX_BYTES = 60000, MAX_PER_DAY = 300, M
 const FORGET_MS = 7 * 86400000;
 const TOLD_MS = 5 * 60000;   // from the moment someone saw the notice until anything goes out
 // The connection dropped or the server is away: nothing in TorikBot to fix.
-const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|\bBot disconnected\b|\bProxy \S+:\d+ /i;
+const NETWORK = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socketClosed)\b|refused the connection|connection refused|hung up before reaching|socket hang up|client timed out|closed before the server sent a status|\bBot disconnected\b|\bProxy \S+:\d+ /i;
 // The chat guard kept a console word out of the game chat: it worked, nothing to fix. Its other
 // refusals (coordinates) still go out, since something tried to send them.
-const EXPECTED = /Chat guard: refused plain chat that starts like the TorikBot console command/;
+// rc.177: a block on a chest's lid is for whoever put it there, and the message says what to do (43 reports in an hour).
+const EXPECTED = /Chat guard: refused plain chat that starts like the TorikBot console command|did not open: \w+ stands on its lid at /;
 
 function create({ dataDir, core = "?", settings = {}, bots = () => [], players = () => [], hosts = () => [], server = () => null, vpns = () => [], plugins = () => [], tail = () => [],
   log = () => {}, env = process.env, fetch = globalThis.fetch, now = Date.now } = {}) {

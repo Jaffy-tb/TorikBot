@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { DatabaseSync } = require("node:sqlite");
-const { hardFloor } = require("../src/floors");
+const { hardFloor, spare } = require("../src/floors");
 const store = require("../src/store");
 function db() { const d = new DatabaseSync(":memory:"); d.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)"); return d; }
 
@@ -38,4 +38,12 @@ test("the setting is checked: whole numbers, never below 0", () => {
   assert.equal(s.setConfig({ hardEmeraldFloor: -5 }).hardEmeraldFloor, 0);
   assert.throws(() => s.setConfig({ hardEmeraldFloor: "lots" }), /hardEmeraldFloor must be a number/);
   assert.equal(s.config().emeraldFloor, 4000, "the saver keeps its own value");
+});
+test("emeralds kept for kits (1.4.41): off by default; kits may go down to the floor, the rest stops earlier", () => {
+  const s = store.create(db()); assert.equal(s.config().kitsEmeralds, 0);
+  assert.equal(spare(s.config(), 0, false, "timer"), Infinity);
+  const cfg = s.setConfig({ hardEmeraldFloor: 5000, kitsEmeralds: "2000" }); assert.equal(cfg.kitsEmeralds, 2000);
+  assert.deepEqual([spare(cfg, 7300, false, "timer"), spare(cfg, 7300, true, "timer")], [300, 2300]);
+  assert.deepEqual([spare(cfg, 6000, false, "anvil rush"), spare(cfg, 6000, true, "anvil rush"), spare(cfg, 4000, true, "timer")], [0, 1000, 0]);
+  assert.equal(spare(cfg, 100, false, "Run now"), Infinity); assert.equal(spare(cfg, Infinity, false, "timer"), Infinity);
 });

@@ -36,3 +36,8 @@ function describe(w) {
     slot, name: it.name, count: it.count, label: clean(plain(it.customName) || plain(it.displayName)), lore: lore(it) }).filter(Boolean) };
 }
 module.exports = { plain, clean, lore, describe };
+// Text the way it is meant: without colour codes, and with the decorated letters many servers use
+// (small capitals, full width, bold or script letters) turned into plain ones.
+const SMALL = { "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ғ": "f", "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ǫ": "q", "ꞯ": "q", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z" };
+const tidy = s => String(s ?? "").replace(/[§&][0-9a-fk-orx]/gi, "").replace(/&#[0-9a-f]{6}/gi, "").normalize("NFKC").replace(/[\u0180-\u1dff\ua700-\ua7ff]/g, c => SMALL[c] || c).replace(/[\uE000-\uF8FF\uFFFD\u200b-\u200d\u2060\ufeff\u00ad]/g, "").replace(/[’‘`´]/g, "'").replace(/\s+/g, " ").trim();
+Object.assign(module.exports, { tidy });

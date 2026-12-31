@@ -1,14 +1,18 @@
 {
   "name": "torikbot-shop",
-  "version": "0.1.1",
+  "version": "1.0.11",
   "private": true,
-  "description": "Server shop: open /shop for a bot, read the window (names, labels, lore, prices) and click slots to browse.",
+  "description": "Works the server's /shop: reads what it sells and buys and for how much, and buys or sells for jobs that you allow to.",
   "main": "index.js",
   "torikbot": {
     "apiVersion": 1,
-    "title": "Shop"
+    "title": "Shop",
+    "worksWith": [
+      "building",
+      "crafting"
+    ]
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test --test-force-exit test/*.test.js"
   }
 }

@@ -205,7 +205,7 @@ function createBase(o) {
       for (let s = 0; s < w.inventoryStart && planned < max && freeSlots(bot) > 0; s++) {
         run.check();
         const it = w.slots[s]; if (!it || !pick(it)) continue;
-        await bot.clickWindow(s, 0, 1); planned += it.count; await speed.wait(bot, "click", 120);
+        planned += it.count; await bot.clickWindow(s, 0, 1); await speed.wait(bot, "click", 120);
       }
       await speed.wait(bot, "verify", 400);
     } catch (e) { run.rethrow(e); log("info", `couldn't take from the chest at home: ${e.message}`); }

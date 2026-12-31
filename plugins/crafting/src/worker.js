@@ -10,11 +10,16 @@
 //  4. It puts everything it made and anything left over into the dumpchest (a Drop-Off
 //     chest), and the storage bot sorts it back into storage.
 // Big orders take several rounds.
+//
+// Who goes first (1.10.0, turns.js): orders from people and other plugins go before those of the
+// standing rules. A rule's order is made in parts of about a minute, and between two parts it steps
+// aside for anything urgent and carries on later.
 const recipes = require("./recipes");
 const rules = require("./rules");
 const condenserMod = require("./condenser");
 const buyingMod = require("./buying");
 const purposes = require("./purpose");
+const turnsMod = require("./turns");
 const clicks = require("./clicks");
 const { openChest } = require("./open");
 const { Vec3 } = require("vec3");
@@ -37,16 +42,37 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   const regNow = () => botOf(store.config().botId)?.registry || null;
   // what: what the order is for (purpose.js). For trading with villagers nothing is bought.
   const purpose = purposes.create({ store, shared, now });
+  const turns = turnsMod.create({ store, now });
   const planOpts = what => ({ obtainable: n => { const base = baseRoute(n); return base === "smelt" || buying.itself(regNow(), n, base, what); }, make: n => buying.rather(regNow(), n, what) });
   const optsFor = order => planOpts(purpose.of(order));
   // Orders for trading, and craft-all rules, leave what was bought for something else.
   const leaves = order => purpose.forTrade(order) || store.ruleOf?.(order)?.type === "all";
   function reserveOf(order) {
     const r = { ...(store.ruleOf?.(order)?.reserve || {}) };
-    if (leaves(order)) for (const [n, c] of Object.entries(purpose.heldAll())) r[n] = (r[n] || 0) + c;
+    addTo(r, setAside(order));
     return r;
   }
-  const stockFor = (order, api) => { const r = leaves(order) ? purpose.heldAll() : {}; return n => Math.max(0, api.stock(n, { plain: true }) - (r[n] || 0)); };
+  const addTo = (r, more) => { for (const [n, c] of more instanceof Map ? more : Object.entries(more)) r[n] = (r[n] || 0) + c; };
+  function setAside(order) {
+    const r = leaves(order) ? { ...purpose.heldAll() } : {};
+    if (turns.fromRule(order)) addTo(r, neededByOthers());
+    return r;
+  }
+  // What the orders that go before the rules still need, there already or on its way: a rule that has its
+  // turn meanwhile leaves it alone.
+  function neededByOthers() {
+    const api = storageApi(), reg = regNow(), r = {};
+    if (!api || !reg) return r;
+    for (const o of store.active()) {
+      if (turns.fromRule(o) || isBuy(o) || isCondenserItem(o.item)) continue;
+      try {
+        const p = recipes.plan(reg, [{ name: o.item, count: Math.max(1, o.count - (o.made || 0)) }], n => Math.max(0, api.stock(n, { plain: true }) - (r[n] || 0)), optsFor(o));
+        addTo(r, p.take); addTo(r, p.missing);
+      } catch {}
+    }
+    return r;
+  }
+  const stockFor = (order, api) => { const r = setAside(order); return n => Math.max(0, api.stock(n, { plain: true }) - (r[n] || 0)); };
   const isBuy = o => store.ruleOf?.(o)?.type === "buy";
   const SORT_GRACE_MS = 10 * 60000;   // gathered items go through the dumpchest; give the storage bot time to sort them in
   const MAX_ASKS = 5;                 // ask for the same order's ingredients at most this many times
@@ -79,8 +105,12 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     if (!c || !w) { store.update(order.id, { status: "queued", message: "Trying again" }); return; }
     const st = c.status(w.requests || []);
     const bad = st.filter(r => r.status === "failed" || r.status === "cancelled");
-    if (bad.length) { store.update(order.id, { status: "failed", message: `Couldn't get the ingredients: ${bad.map(r => `${L(r.item)}: ${r.message || r.status}`).join("; ")}` }); return; }
     const open = st.filter(r => r.status === "queued" || r.status === "running");
+    if (bad.length) {
+      const why = bad.map(r => `${L(r.item)}: ${r.message || r.status}`).join("; ");
+      if (!reg || !bad.every(r => r.kind === "buy" && r.status === "failed")) { store.update(order.id, { status: "failed", message: `Couldn't get the ingredients: ${why}` }); return; }
+      if (!open.length) return boughtTooFew(order, w, st, why, api, reg, L);
+    }
     // Requests for things the order no longer needs (recipes changed, as when core rc.52
     // dropped ProjectE's fuel recipes and an old order kept waiting for popped chorus fruit,
     // or enough arrived another way): cancel them and plan again with today's recipes.
@@ -131,6 +161,23 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     if (sorting && now() - w.doneAt < SORT_GRACE_MS) return;
     const a = askFor(order.id, missing, L, { fresh: true });
     if (!a.ok) store.update(order.id, { status: "failed", message: `Not enough in storage: missing ${list(missing, L)}${a.reason ? `; ${a.reason}` : ""}` });
+  }
+
+  // The shop had only part of it: make what that is enough for, then ask for the rest again (askFor counts
+  // how often). One piece too few used to fail a whole big order (live, 2026-12-30).
+  function boughtTooFew(order, w, st, why, api, reg, L) {
+    const left = order.count - (order.made || 0), stock = stockFor(order, api), opts = optsFor(order);
+    const missing = recipes.plan(reg, [{ name: order.item, count: left }], stock, opts).missing;
+    const came = st.some(r => r.got > 0 || r.status === "done");
+    const sorted = st.every(r => (missing.get(r.item) || 0) <= r.count - r.got);
+    if (came && !sorted && !(w.doneAt && now() - w.doneAt >= SORT_GRACE_MS)) {
+      if (!w.doneAt) store.update(order.id, { wait: { ...w, doneAt: now() }, message: `Got part of it (${why}); waiting for the storage bot to sort that in` });
+      return;
+    }
+    const n = missing.size ? rules.feasible(reg, order.item, left, stock, opts).count : left;
+    if (n > 0) { store.update(order.id, { status: "queued", wait: { ...w, requests: [], doneAt: null, retryAt: null, some: true }, message: `Making ${n} of ${left} with what there is; the rest is asked for again after that (${why})` }); return; }
+    const a = came || order.made ? askFor(order.id, missing, L, { fresh: true }) : { ok: false };
+    if (!a.ok) store.update(order.id, { status: "failed", message: `Couldn't get the ingredients: ${why}${a.reason ? `; ${a.reason}` : ""}` });
   }
 
   const storageApi = () => { const s = shared().storage; return s && s.version >= 1 && typeof s.deliver === "function" ? s : null; };
@@ -461,6 +508,14 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     const byShop = isBuy(order);
     io.say(`order #${order.id}: ${byShop ? "buying " : ""}${order.count} ${L(order.item)}`);
     let baseline = null, supplyUsed = false;
+    // What the bot holds of the item now and didn't before this round was made in it.
+    const gainedNow = () => baseline ? Math.max(0, (countByName(bot, invSlots(bot)).get(order.item) || 0) - (baseline.get(order.item) || 0)) : 0;
+    // A rule's order steps aside for an urgent one, but not before it has done a part when it was its turn.
+    const byRule = turns.fromRule(order), owedPart = byRule && turns.urgentWaits(); let parts = 0;
+    const stepAsideNow = (idle = false) => {
+      const first = byRule && (idle || parts || !owedPart) ? turns.urgentWaits() : null;
+      if (first) throw Object.assign(new Error(`Order #${first.id} goes first; this one carries on after it (${made} of ${order.count} made)`), { requeue: true });
+    };
     const askedFor = new Set();   // item names this order had delivered to the supply chest
     try {
       const byCondenser = isCondenserItem(order.item);
@@ -497,12 +552,14 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       if (byCondenser) {
         await condenser.run({ bot, cfg, api, io, order, collectOnly: store.ruleOf?.(order)?.type === "collect",
           hold: () => stopping ? "TorikBot is restarting; it carries on afterwards" : store.config().paused ? "Paused before the next batch" : null,
+          loaded: () => { parts++; }, between: () => stepAsideNow(), idle: () => stepAsideNow(true),
           onMade: n => { made = Math.min(order.count, made + n); store.update(order.id, { made }); },
           message: t => store.update(order.id, { message: t }) });
         if (store.ruleOf?.(order)?.type === "collect") { store.update(order.id, { status: "done", made, message: `Took ${made} ${L(order.item)} out of the condenser, left there by an interrupted order` }); return; }
       }
       for (let round = 1; made < order.count; round++) {
         io.check();
+        stepAsideNow();
         // Auto eat: eat if hungry; out of food -> take some from a Food chest close by.
         const ae = shared().autoeat;
         if (ae?.safePoint) { try { await ae.safePoint(bot, { say: (t, kind) => io.say(t, kind) }); } catch (e) { log("warn", `[crafting] auto eat: ${e.message}`); } io.check(); }
@@ -512,19 +569,27 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         // A rule's order never dips into what the rule keeps back (e.g. the last 640 diamonds).
         const reserve = reserveOf(order);
         const stock = name => Math.max(0, api.stock(name, { plain: true }) - (reserve[name] || 0));
-        let r = sizeRound(reg, order.item, order.count - made, stock, free, network ? Infinity : 27, optsFor(order));
+        const size = n => sizeRound(reg, order.item, n, stock, free, network ? Infinity : 27, optsFor(order));
+        let r = size(order.count - made);
+        // A rule's part: as many whole grids as turns.js says, if at least one fits.
+        const last = byRule && r.count ? r.plan.steps.find(s => s.result === order.item) : null;
+        const grid = last ? last.count * Math.min(...last.cells.flatMap(c => c.names.map(n => recipes.stackSize(reg, n)))) : 0;
+        if (grid && r.count > grid) r = size(grid * turns.grids(order.item, Math.floor(r.count / grid)));
         if (!r.count) {
           const d = recipes.describe(reg, r.plan);
           if (r.reason === "space") throw new Error(`not enough free inventory space for even one ${L(order.item)}`);
-          throw Object.assign(new Error(`not enough in storage: missing ${d.missing.map(m => `${m.count} ${m.label}`).join(", ")}`), { missing: r.plan.missing });
+          throw Object.assign(new Error(`not enough in storage: missing ${d.missing.map(m => `${m.count} ${m.label}`).join(", ")}`), { missing: r.plan.missing, expected: parts > 0 && !!store.waitOf(store.order(order.id))?.some });
         }
         let p = r.plan;
         const total = [...p.take.values()].reduce((a, b) => a + b, 0);
+        let startedAt = now();
         if (network) {
           // 1.6.0 (the owner, diamonds): storage's stock counts items packed in shulker boxes, but this
           // bot can only take loose ones. Ask the storage bot to unpack enough first, so the
           // round's items plus what a rule keeps back lie loose.
-          await unpackFirst(api, p.take, store.ruleOf?.(order)?.reserve || {}, order, io);
+          // Nothing is in its hands yet: a rule's order needn't wait for that while something is urgent.
+          await unpackFirst(api, p.take, store.ruleOf?.(order)?.reserve || {}, order, { ...io, check() { io.check(); stepAsideNow(true); } });
+          startedAt = now();
           // 2-3. The crafting bot takes them from the storage chests itself and tells storage
           // what each chest holds afterwards, so the storage counts are right straight away.
           store.update(order.id, { message: `Round ${round}: ${r.count} ${L(order.item)}. Taking ${total} items from storage chests` });
@@ -565,6 +630,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         if (short.length) throw new Error(`the supply chest was short of ${short.map(([n, c]) => `${c - (got.get(n) || 0)} ${L(n)}`).join(", ")}`);
         }
         io.check();
+        markRound(order, baseline);
         if (network) io.say(`took ${[...p.take].map(([n, c]) => `${c} ${L(n)}`).join(", ")} from storage; looking for a crafting table`);
         // Whole network: the crafting table nearest to where the bot is now.
         const tablePos = network ? findTableAnywhere(bot, cfg, supply) : findTable(bot, cfg, supply);
@@ -605,13 +671,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
 
         // 4. Everything except its own gear goes into the dumpchest for the storage bot to sort.
         await pace(bot, "wait", 500);
-        const now = countByName(bot, invSlots(bot));
-        const gained = Math.max(0, (now.get(order.item) || 0) - (baseline.get(order.item) || 0));
+        const gained = gainedNow();
         made = Math.min(order.count, made + Math.min(gained, r.count));
-        { const w0 = store.waitOf?.(store.order(order.id)); if (w0?.ranOut) store.update(order.id, { wait: { ...w0, ranOut: 0 } }); }
-        store.update(order.id, { made, message: `Round ${round}: made ${gained} ${L(order.item)}; putting them in the ${cfg.dumpChestName}` });
+        store.update(order.id, { made, wait: roundOver(order, { ranOut: 0 }), message: `Round ${round}: made ${gained} ${L(order.item)}; putting them in the ${cfg.dumpChestName}` });
         await dump(bot, cfg, api, io, dumpKeeper(bot, baseline));
         if (gained < r.count) throw new Error(`made only ${gained} of ${r.count} ${L(order.item)} in round ${round}`);
+        parts++;
+        if (grid && r.count % grid === 0) turns.partTook(order.item, r.count / grid, now() - startedAt);
       }
       if (!network) await stepAside(bot, cfg, supply);
       // Made for another plugin, but trading bots would take it too (sticks for a build).
@@ -621,6 +687,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       log("info", `[crafting] Order #${order.id} done: ${made} ${order.item}`);
     } catch (e) {
       const cancelled = !!e.cancelled;
+      // Stopped in the middle of a round: what it made so far counts, so it isn't made twice. With the
+      // bot gone that is counted when it's back (countInterrupted).
+      if (store.waitOf(store.order(order.id))?.round && botOf(botId) === bot && bot.entity) {
+        try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow); } catch {}
+        made = Math.min(order.count, made + (diedFn() ? 0 : gainedNow()));
+        store.update(order.id, { made, wait: roundOver(order) });
+      }
       if (e.requeue) {
         // A restart: leave at once, the order starts again afterwards from what was made. A pause:
         // hand in what it carries, then wait in the queue.
@@ -637,7 +710,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       }
       // Say why first, so the console shows the reason before the bot carries things back.
       store.update(order.id, { status: "running", made, message: cancelled ? "Cancelling; putting things back" : `Stopping: ${e.message}` });
-      if (!cancelled) { io.say(`order #${order.id} stopped: ${e.message}. Putting what it carries into the ${put(cfg)}.`, "alert"); log("warn", `[crafting] Order #${order.id} stopped: ${e.message}`, { stage: current?.stage, stack: String(e.stack || "").split("\n").slice(0, 6).join(" | ") }); }
+      if (!cancelled && !e.expected) { io.say(`order #${order.id} stopped: ${e.message}. Putting what it carries into the ${put(cfg)}.`, "alert"); log("warn", `[crafting] Order #${order.id} stopped: ${e.message}`, { stage: current?.stage, stack: String(e.stack || "").split("\n").slice(0, 6).join(" | ") }); }
       // Nothing stays outside the storage network: whatever the bot carries goes to the dumpchest.
       if (botOf(botId) === bot && bot.entity) {
         const safeIo = { check() {}, say: io.say };
@@ -695,9 +768,37 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     return i => keepSlots.has(i) || i === 45;
   }
 
+  // While a round is being crafted the order remembers what the bot held of the item before
+  // (wait.round), in the database: after a crash or a lost connection what it made still counts.
+  function markRound(order, baseline) { store.update(order.id, { wait: { ...store.waitOf(store.order(order.id)), round: { had: baseline.get(order.item) || 0 } } }); }
+  function roundOver(order, change = {}) {
+    const { round, ...w } = { ...store.waitOf(store.order(order.id)) };
+    for (const k of Object.keys(change)) if (k in w) w[k] = change[k];
+    return Object.keys(w).length ? w : null;
+  }
+  // Right after a login the inventory may not be there yet: an empty one is only believed after 10 s.
+  let emptySince = 0;
+  function countInterrupted(cfg) {
+    const open = store.interrupted?.() || [], bot = botOf(cfg.botId);
+    if (!open.length) return true;
+    if (!bot?.entity) { emptySince = 0; return true; }
+    if (!invSlots(bot).length) { emptySince ||= now(); if (now() - emptySince < 10000) return false; }
+    emptySince = 0;
+    const have = countByName(bot, invSlots(bot));
+    for (const o of open) {
+      const n = Math.min(o.count - o.made, Math.max(0, (have.get(o.item) || 0) - (store.waitOf(o).round.had || 0)));
+      if (n > 0) have.set(o.item, have.get(o.item) - n);
+      const made = o.made + Math.max(0, n);
+      store.update(o.id, { made, wait: roundOver(o), ...(made >= o.count && o.status === "queued" ? { status: "done", message: `Made ${made} ${label(bot, o.item)}` } : {}) });
+      if (n > 0) log("info", `[crafting] Order #${o.id}: counted ${n} ${o.item} it had made before it was interrupted (${made} of ${o.count})`);
+    }
+    return true;
+  }
+
   // Called every few seconds: start the next order when the bot is free.
   async function tick() {
-    if (current || stopping) return;
+    // While a rule's order runs, urgent ones whose ingredients have come get in line for the next part.
+    if (stopping || current && !current.byRule) return;
     const cfg = store.config();
     const api = storageApi();
     if (api) {
@@ -705,9 +806,19 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       const reg = any?.registry || null;
       for (const o of (store.waiting?.() || [])) { try { checkWaiting(o, api, reg, n => label(any, n)); } catch (e) { log("warn", `[crafting] order #${o.id}: ${e.message}`); } }
     }
-    if (cfg.paused) return;
-    const order = store.next();
-    if (!order) { if (api && !collectLeftover(cfg)) { await lookForRules(cfg, api); checkRules(cfg, api); } return; }
+    if (current || !countInterrupted(cfg) || cfg.paused) return;
+    let { order, rulesMayAdd } = turns.next();
+    if (rulesMayAdd && api) {
+      if (collectLeftover(cfg)) return;
+      if (!order) await lookForRules(cfg, api);
+      const added = checkRules(cfg, api);
+      if (added && order) order = turns.next().order;
+    }
+    if (!order) return;
+    const rule = turns.fromRule(order) && store.ruleOf(order);
+    if (rule && ["all", "keep"].includes(rule.type) && !(store.rules?.() || []).some(r => r.id === rule.id && r.enabled)) {
+      store.update(order.id, { status: "cancelled", message: "Its rule was switched off or removed" }); return;
+    }
     if (!api) { store.update(order.id, { message: "Waiting: needs the storage plugin 1.17.0 or newer" }); return; }
     if (cfg.botId == null) { store.update(order.id, { message: "Waiting: choose the crafting bot on the Crafting page" }); return; }
     const bot = botOf(cfg.botId);
@@ -716,7 +827,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // Controller on: check storage first, so a bot isn't pulled off its other job for an order
     // that can't be made; missing ingredients are asked for and the order waits.
     const c = ctrl();
-    if (c && !api.basic && bot.registry && !store.ruleOf?.(order) && !isCondenserItem(order.item)) {
+    if (c && !api.basic && bot.registry && !store.ruleOf?.(order) && !isCondenserItem(order.item) && !store.waitOf(order)?.some) {
       const L = n => label(bot, n);
       const missing = recipes.plan(bot.registry, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing;
       if (missing.size) {
@@ -725,7 +836,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         return;
       }
     }
-    current = { orderId: order.id, botId: cfg.botId, stage: "starting", cancel: false, tasks: [] };
+    current = { orderId: order.id, botId: cfg.botId, stage: "starting", cancel: false, tasks: [], byRule: turns.fromRule(order) };
     let lease = null;
     try {
       if (c) {
@@ -739,7 +850,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
       if (!b?.entity) { store.update(order.id, { message: `Waiting for ${botName(cfg.botId)} to log in` }); return; }
       await runOrder(order, cfg.botId, b);
     }
-    finally { lease?.release(); current = null; }
+    finally { lease?.release(); current = null; if (turns.fromRule(order)) turns.ruleHadTurn(); }
   }
 
   // Blocks an interrupted order (cancelled, failed, a lost connection) left in the condenser: go
@@ -769,15 +880,16 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     rulesCheckedAt = 0;
   }
 
-  // ---- Standing rules: checked when nothing is queued, at most every 30 s (or right after a change) ----
+  // ---- Standing rules: checked when nothing urgent is queued or it's their turn, at most every 30 s (or right after a change) ----
   const ruleNotes = new Map();   // rule id -> what the last check found (shown on the page)
   let rulesCheckedAt = 0;
   function checkRules(cfg, api, { force = false } = {}) {
     const list = store.rules?.() || [];
     if (!list.length || cfg.botId == null) return null;
     if (!force && Date.now() - rulesCheckedAt < 30000) return null;
-    // Orders that only wait for tomorrow's shopping don't hold the rules up.
-    if (store.active().some(o => !(o.status === "waiting" && (store.waitOf(o)?.resting || isBuy(o))))) return null;
+    // One rule order at a time; one that only waits for tomorrow's shopping doesn't hold the rules up.
+    // Nor do other orders that wait for ingredients: the rules leave what those need (setAside).
+    if (store.active().some(o => turns.fromRule(o) && !(o.status === "waiting" && isBuy(o)))) return null;
     const bot = botOf(cfg.botId), reg = bot?.registry;
     if (!reg) return null;
     rulesCheckedAt = Date.now();

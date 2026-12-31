@@ -1,7 +1,7 @@
 // rc.108: the physics tick asks for the column under the bot, not a whole block (tick-check.js);
 // that has to be in place before Mineflayer loads its physics plugin, so it comes first.
 require("./tick-check").install();
-const endReason = require("./end-reason");
+const endReason = require("./end-reason"), losses = require("./losses");
 const mineflayer = require("mineflayer");
 // rc.83: physics asked minecraft-data for the version's data 20 times a second per bot.
 require("./mcdata-memo").install();
@@ -32,10 +32,12 @@ const CHAT_HISTORY_LIMIT = 250;
 function createSession(account) {
 const events = new EventEmitter();
 let bot = null;
+let last = null;   // the newest connection, also after stop() let go of it
 let enabled = false;
 let stops = 0;            // how often it was told to stop
 let reconnectTimer = null;
 let again = null;         // the proxy to come back through: the server ended the connection, not the proxy
+let lastWay = null;      // the VPN or proxy of the connection that just ended
 const chatHistory = [];
 let lastChatFingerprint = null;
 let lastChatAt = 0;
@@ -109,9 +111,14 @@ function clearChatHistory() { chatHistory.splice(0, chatHistory.length); events.
 // rc.65: a connection never belongs to the task that happened to start it (a reconnect after a
 // session reset inside a task), so the new bot's events don't run as that task.
 // rc.148: all work that follows from it counts as this bot's (system/load/meter.js).
+let knownOn = null;   // rc.173: the server that last let this bot log in: its account exists there, whatever a prompt says
 function connect() { return require("../tasks/context").detach(() => meter.forBot(account.id, connectNow)); }
 function connectNow() {
   if (!enabled || bot) return;
+  // rc.174: stop() lets go of a connection at once, but its "end" comes only when the server has closed it, up to
+  // half a minute later on a bad line. After a changed proxy the new connection was there first, and plugins that
+  // still had a bot at work kept working on the old one. So the old one ends for everybody before a new one starts.
+  last?.__torikEndHub?.finish("A new connection replaces this one"); last = null;
   if (!account.username) {
     state.status = "needs_configuration";
     state.error = "Set the Minecraft username for this bot on the Bots page.";
@@ -129,6 +136,10 @@ function connectNow() {
   const via = (String(account.vpn || "").startsWith("proxy:") && proxies().lane(account.vpn)) || vpn;
   // "auto": any available one, spread over the bots, skipping ones that just failed.
   const auto = !!account.vpn && account.vpn === via.AUTO;
+  // rc.161: it kept losing its connection there (losses.js). Asked only now, when it is known who else lost theirs.
+  const often = auto && lastWay ? losses.tooOften(account.id, lastWay) : 0;
+  if (often) { via.markFailed(account.id, lastWay); again = null; slog("warn", `${via.KIND} ${lastWay} lost this bot's connection ${often} times in a few minutes; trying another ${via.KIND}`); }
+  lastWay = null;
   const route = auto ? (again && via.stillGood?.(again)) || via.pick(account.id) : account.vpn ? via.find(account.vpn) : null;
   again = null;
   const waiting = auto && !route ? via.waiting(account.id) : null;
@@ -171,7 +182,7 @@ function connectNow() {
   // What the server offers for download (the storage plugin's item icons) comes the same way, never from this computer's own address.
   const open = route && via.open(route);   // null: a free proxy, which carries the game and nothing else
   bot.torikFetch = !route ? globalThis.fetch : open && routeFetch.through(open);
-  const session = bot;
+  const session = last = bot;
   // Every "end" cleanup (core and plugins) runs from one listener: no MaxListeners warning.
   require("./end-hub").install(bot, slog);
   require("./bed-guard").install(bot, slog);   // no clicks on beds in the End and the Nether
@@ -221,9 +232,10 @@ function connectNow() {
   let spawned = false, authenticated = false, loggedIn = false, stuckTimer = null, nextDelay = 15000;
   // rc.158: the server's words, and the first error, of this connection, and why it ended (end-reason.js).
   let kick = null, firstError = null, errorAt = 0, asked = null, askedAt = 0;
+  const here = `${target.host}:${target.port} ${account.username}`;
   const whyEnded = more => {
     let latest = null; try { latest = mineflayer.latestSupportedVersion; } catch {}
-    return endReason.describe({ kick, error: firstError, auth: account.auth || "microsoft", username: account.username, route: !!route, asked: Date.now() - askedAt < 300000 ? asked : null, hasPassword: !!account.loginPassword, loggedIn, spawned, latest, ...more });
+    return endReason.describe({ kick, error: firstError, auth: account.auth || "microsoft", username: account.username, route: !!route, asked: Date.now() - askedAt < 300000 ? asked : null, known: knownOn === here, hasPassword: !!account.loginPassword, loggedIn, spawned, latest, ...more });
   };
   // rc.69: a connection that never logs in and never ends (Microsoft auth failed before any
   // socket opened: "Failed to obtain profile data", 2026-12-19, one bot sat on "connecting" for
@@ -251,7 +263,7 @@ function connectNow() {
   let relog = false;
   const autoLogin = require("./auto-login");
   const login = autoLogin.install(bot, account, slog, {
-    onAuthenticated: () => { authenticated = true; if (account.loginPasswordNext) events.emit("password-changed", false); if (account.needsRegister) { account.needsRegister = false; events.emit("registered"); } goOnline(); },
+    onAuthenticated: () => { authenticated = true; knownOn = here; asked = null; if (account.loginPasswordNext) events.emit("password-changed", false); if (account.needsRegister) { account.needsRegister = false; events.emit("registered"); } goOnline(); },
     onAlreadyRegistered: () => { account.needsRegister = false; events.emit("registered"); },
     onRegistered: () => {
       if (bot !== session) return;
@@ -334,7 +346,8 @@ function connectNow() {
   // avoid rendering the same chat line twice with a UUID instead of a username.
   bot.on("messagestr", (message, position) => {
     const pos = position == null ? "system" : String(position);
-    if (pos !== "chat") { const wants = endReason.asked(message); if (wants && asked !== "register") { asked = wants; askedAt = Date.now(); } }
+    // Once logged in, such words are chat or tips, no prompt for this bot.
+    if (pos !== "chat" && !(login && authenticated)) { const wants = endReason.asked(message, knownOn === here ? "login" : asked); if (wants && (wants !== asked || endReason.asked(message))) { asked = wants; askedAt = Date.now(); } }
     if (pos !== "chat") recordChat(message, "server", null, pos);
   });
   const stateTimer = setInterval(emitState, 1000);
@@ -369,6 +382,7 @@ function connectNow() {
     // rc.158: what the server or an error said before the end stays on the card, with what to do about it.
     if (spawned && firstError && Date.now() - errorAt > 60000) { if (state.error === whyEnded()) state.error = null; firstError = null; }   // long ago: not the cause
     state.error = whyEnded({ said: state.error, reason });
+    if (spawned) { lastWay = route?.name || null; losses.lost(account.id, lastWay, !relog && losses.dropped({ kick, reason })); }
     // Never reached the world through this VPN (couldn't connect, kicked during login):
     // on "any available VPN", try another one soon.
     if (ghostKick && !spawned) { nextDelay = 30000; slog("warn", "The server still has this bot's last session; trying again in 30 s"); }

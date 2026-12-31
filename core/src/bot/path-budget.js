@@ -64,6 +64,10 @@
 // rc.97: the reason a search ended is kept on the search itself. rc.96 kept only each bot's latest
 // one, so a search that was reset and replaced by another reset search before the 10 s sweep lost
 // its reason (live: 164 of 173 drops showed "not asked again" while 183 resets had been counted).
+// rc.164: with bots in several threads (threads/hub.js) the 20 of every 50 ms are for all threads
+// together (setting core_path_budget_shared, on when not set). Each thread had its own at first, so the
+// bots of two threads searched up to twice as long, which cost a good part of the core that was won and
+// didn't bring them anywhere sooner.
 const { performance } = require("perf_hooks");
 const crypto = require("crypto");
 const meter = require("../system/load/meter");
@@ -71,6 +75,18 @@ const { Vec3 } = require("vec3");
 
 const WINDOW_MS = 50, SHARED_MS = 20, MIN_SLICE_MS = 2, MAX_SKIPS = 8, WALL_STRETCH = 3;
 const stats = { searches: 0, slices: 0, skipped: 0, sliceMs: 0, blockReads: 0, blocksBuilt: 0, physReads: 0, physBuilt: 0, toolReads: 0, toolsBuilt: 0, memoForgets: 0, memoClears: 0, keptMemos: 0, entityIndexes: 0, liteBuilt: 0, liteStates: 0, keptBlocks: 0, outcomes: {}, byBot: {}, dropReasons: {}, resets: {}, afterGoal: { searches: 0, slices: 0, ms: 0 }, weightedSlices: 0, blockChangesFull: 0, blockChangesLite: 0, blockChangesSame: 0, since: Date.now() };
+// How many bots search in each thread: [how many, when it said so] per thread, in shared memory.
+let crowd = null, seat = 0;
+function shareWith(list, n) { crowd = list; seat = 2 * n; }
+const clock = () => Date.now() & 0x7fffffff;
+function sayCrowd(n) { if (crowd) { Atomics.store(crowd, seat, n); Atomics.store(crowd, seat + 1, clock()); } }
+function searchingElsewhere() {
+  if (!crowd || !flags.shared) return 0;
+  let n = 0; const now = clock();
+  // One that said nothing for a while has no search running, or has stopped.
+  for (let i = 0; i < crowd.length; i += 2) if (i !== seat && Math.abs(now - Atomics.load(crowd, i + 1)) < 2 * WINDOW_MS) n += Atomics.load(crowd, i);
+  return n;
+}
 const MEMO_CAP = 12000, MEMO_STALE_MS = 60000, MEMO_SWEEP_MS = 30000;
 
 // rc.94: kept memos. moves.torikMemo = { map, x, z, persist, cols, used, bot }; key as in
@@ -145,7 +161,7 @@ function memoFor(moves) {
   return memo;
 }
 
-let flags = { budget: false, memo: false, keep: true, lite: true, weight: 1 }, flagsAt = -Infinity, readFlag = null;
+let flags = { budget: false, shared: true, memo: false, keep: true, lite: true, weight: 1 }, flagsAt = -Infinity, readFlag = null;
 const isOn = v => v != null && /^(on|true|1|yes)$/i.test(String(v).replace(/"/g, "").trim());
 const isOff = v => v != null && /^(off|false|0|no)$/i.test(String(v).replace(/"/g, "").trim());
 function weightOf(v) {
@@ -155,7 +171,7 @@ function weightOf(v) {
 function refreshFlags(now) {
   if (!readFlag || now - flagsAt < 2000) return;
   flagsAt = now;
-  try { flags = { budget: !isOff(readFlag("core_path_budget")), memo: isOn(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
+  try { flags = { budget: !isOff(readFlag("core_path_budget")), shared: !isOff(readFlag("core_path_budget_shared")), memo: isOn(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
 }
 
 // rc.95: light blocks for the route search. The source of mineflayer-pathfinder 2.4.5's
@@ -450,14 +466,14 @@ function patchAStar(AStar) {
     let slice = asked;
     if (flags.budget) {
       if (now - prunedAt > WINDOW_MS) { prunedAt = now; for (const [s, t] of active) if (now - t > 2 * WINDOW_MS) active.delete(s); }
-      active.set(this, now);
+      active.set(this, now); sayCrowd(active.size);
       if (st.slices > 0) {
         // Still the same synchronous turn as its last slice: a catch-up physics step.
         if (st.inTurn && st.skips < MAX_SKIPS) {
           st.skips++; stats.skipped++;
           return this.makeResult("partial", this.bestNode);
         }
-        slice = Math.min(asked, Math.max(MIN_SLICE_MS, SHARED_MS / active.size));
+        slice = Math.min(asked, Math.max(MIN_SLICE_MS, SHARED_MS / (active.size + searchingElsewhere())));
         const wall = now - st.start, searched = st.cpu * WINDOW_MS / Math.max(1, asked);
         this.startTime = now - Math.min(wall, Math.max(searched, wall / WALL_STRETCH));
       }
@@ -604,4 +620,4 @@ function install(options = {}) {
   return { astar: a, movements: m, physics: p };
 }
 
-module.exports = { install, forgetAt, patchAStar, patchMovements, patchPhysics, wrapBestTool, liteKind, liteState, patchEntityIndex, sweepSearches, watchRoute, computeWeighted, weightOf, memoFor, sweep, MEMO_CAP, MEMO_STALE_MS, stats, flags: () => ({ ...flags }), WINDOW_MS, SHARED_MS, MIN_SLICE_MS };
+module.exports = { install, shareWith, forgetAt, patchAStar, patchMovements, patchPhysics, wrapBestTool, liteKind, liteState, patchEntityIndex, sweepSearches, watchRoute, computeWeighted, weightOf, memoFor, sweep, MEMO_CAP, MEMO_STALE_MS, stats, flags: () => ({ ...flags }), WINDOW_MS, SHARED_MS, MIN_SLICE_MS };

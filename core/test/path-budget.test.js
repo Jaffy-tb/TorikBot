@@ -12,7 +12,7 @@ test('the budget is on when nothing is set, and a set "off" stays off', async ()
   const node = (x, z) => ({ x, y: 0, z, hash: x + ',' + z, cost: 1 });
   const a = new AStar(node(0, 0), { getNeighbors: n => [node(n.x + 1, n.z), node(n.x, n.z + 1)] }, { isEnd: () => false, heuristic: () => 0 }, 5000, 5);
   a.compute(); a.compute();
-  assert.deepEqual(pb.flags(), { budget: false, memo: false, keep: true, lite: true, weight: 1 });
+  assert.deepEqual(pb.flags(), { budget: false, shared: true, memo: false, keep: true, lite: true, weight: 1 });
   assert.equal(pb.stats.skipped, 0, 'nothing skipped while off');
   set = {}; pb.install({ readFlag: k => set[k] ?? null }); a.compute(); a.compute();
   assert.deepEqual([pb.flags().budget, pb.flags().memo], [true, false]); assert.ok(pb.stats.skipped > 0, 'the second step of the same turn waits');
@@ -120,6 +120,15 @@ test('two searchers share the 20 ms', async () => {
   await sleep(60);
   const ta = timed(a), tb = timed(b);
   assert.ok(ta.ms >= 8 && ta.ms < 26 && tb.ms >= 8 && tb.ms < 26, `${ta.ms.toFixed(1)} / ${tb.ms.toFixed(1)} ms`);
+});
+
+test('bots of several threads share the 20 ms: as long as the other thread says it is searching', async () => {
+  setFlags({ core_path_budget: 'on' }); const list = new Int32Array(new SharedArrayBuffer(16)), other = n => { list[2] = n; list[3] = Date.now() & 0x7fffffff; };
+  pb.shareWith(list, 0); await sleep(110); const a = endless(); a.compute(); assert.equal(list[0], 1, 'it says so itself'); await sleep(110);
+  other(3); const shared = timed(a); assert.ok(shared.ms >= 4 && shared.ms < 14, `one of four gets 5 ms (${shared.ms.toFixed(1)})`); await sleep(110);
+  const alone = timed(a); assert.ok(alone.ms >= 18 && alone.ms < 36, `the other thread is quiet again (${alone.ms.toFixed(1)})`); await sleep(60);
+  setFlags({ core_path_budget: 'on', core_path_budget_shared: 'off' }); pb.install({ readFlag: k => flags[k] }); other(3); const off = timed(a); assert.ok(off.ms >= 18 && off.ms < 36, `switched off (${off.ms.toFixed(1)})`);
+  delete flags.core_path_budget_shared; setFlags({}); pb.shareWith(null, 0);
 });
 
 test('waiting for a turn does not count toward the think timeout, up to 3x in real time', async () => {

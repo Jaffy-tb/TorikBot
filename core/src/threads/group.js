@@ -24,6 +24,7 @@ bus.start((kind, data, main) => post({ t: "bus", kind, data, main }), { inThread
 const settings = require("../config/settings"), db = require("../database/database");
 db.share({ counter: workerData.counter, tell: key => bus.tell("setting", { key }) });
 bus.on("setting", ({ key }) => db.otherWrite(key));
+require("../bot/path-budget").shareWith(workerData.searching, workerData.seat);
 
 const bots = require("../bot/bots"), connection = require("../bot/connection"), navigation = require("../bot/navigation"), cancellation = require("../tasks/cancellation");
 const health = require("../system/health"), host = require("../plugins/host"), { createQueue } = require("../tasks/queue");

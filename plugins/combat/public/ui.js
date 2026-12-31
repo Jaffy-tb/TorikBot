@@ -20,7 +20,7 @@
       TEXT("fleeMobs", "Leave early for these mobs (names or ids, comma-separated)", { wide: true, list: true, help: "It leaves when one comes toward it, gets within 6 blocks, or is near while the bot is hurt. For a Warden it always leaves." }),
       CHECK("fleeWatch", "Stay away while one of them is still there", "Bots near home tell each other where they see one.")] },
     { title: "Save itself", intro: "Whatever job it has, or none. Its job waits until it's safe again.", rows: [
-      CHECK("rescue", "Get out of danger", "Swims up before it runs out of air, gets its head out of a block, leaves fire and lava, and puts itself out with a water bucket it carries. When it withers, an enderman hits it or a mob is far too strong, it leaves with the run-away command and heals first. It may dig its way out, except near home."),
+      CHECK("rescue", "Get out of danger", "Swims up before it runs out of air, gets its head out of a block, leaves fire and lava, and puts itself out with a water bucket it carries. When it withers, an enderman hits it, a mob is far too strong or it is below half its health on a trip, it leaves with the run-away command and heals first. It may dig its way out, except near home."),
       CHECK("rescueFight", "Defend itself when a mob attacks", "With a weapon it hits back, also when Kill Aura is off. Without one, or badly hurt, it runs. It doesn't do this near home.")] },
     { title: "After a death", intro: "The bot goes home and gets equipped again before its job goes on.", rows: [
       CHECK("recoverItems", "Pick up its dropped items when it died near home"), CHECK("useKits", "Use a finished kit when a tool is still missing"),

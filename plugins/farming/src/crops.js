@@ -83,9 +83,10 @@ const age = b => Number(b?.props?.age ?? 0);
 // Turn the farm into a list of jobs, nearest first.
 //   want(cropName) -> true when that crop should be harvested now (enabled and under its stock target)
 //   enabled: Set of crop names switched on for this farm (planting always happens for those)
+//   plan(soil) -> the crop a building plan has for that soil: nothing else is planted there
 //   memory: Map key -> crop name (what grew on each soil block), updated here
 // Returns { jobs: [{ type, pos, crop, soil?, log? }], seen: { crop: { ripe, growing } }, truncated }
-function scan(bot, { area, enabled, want, memory = new Map(), slice = null, finder, max = 4000, layout = "rows", rowAxis = "auto" }) {
+function scan(bot, { area, enabled, want, memory = new Map(), slice = null, finder, max = 4000, layout = "rows", rowAxis = "auto", plan = null }) {
   const b = area, mine = strip(b, slice), r = reader(bot);
   const row = layout === "rows" ? rowPlan(b, enabled, rowAxis) : () => null;
   const fits = soil => [...enabled].filter(n => CROPS[n]?.kind === "age" && CROPS[n].soil.includes(soil));
@@ -116,7 +117,7 @@ function scan(bot, { area, enabled, want, memory = new Map(), slice = null, find
       memory.set(key(p.offset(0, -1, 0)), crop);
       const ripe = age(blk) >= c.age; note(crop, ripe);
       // replant: the row layout's crop for this soil (the bot replants the same crop if it has no seed for it).
-      if (ripe && want(crop)) jobs.push({ type: "harvest", pos: p, crop, replant: c.soil.includes("farmland") ? row(p.offset(0, -1, 0)) || crop : crop });
+      if (ripe && want(crop)) jobs.push({ type: "harvest", pos: p, crop, replant: c.soil.includes("farmland") ? plan?.(p.offset(0, -1, 0)) || row(p.offset(0, -1, 0)) || crop : crop });
     } else if (c.kind === "stack") {
       // The bottom block of a column (inside the farm): break the one above it.
       const below = r.at(p.offset(0, -1, 0));
@@ -145,6 +146,7 @@ function scan(bot, { area, enabled, want, memory = new Map(), slice = null, find
   for (const { p, soil } of emptySoil) {
     const up = p.offset(0, 1, 0);
     if (!b.inside(up) || !isAir(r.at(up))) continue;
+    const set = plan?.(p); if (set) { if (enabled.has(set)) jobs.push({ type: "plant", pos: up, soil: p, crop: set, alts: [] }); continue; }
     const crop = (soil === "farmland" && row(p)) || pickCrop(memory, p, soil, enabled, r);
     if (crop) jobs.push({ type: "plant", pos: up, soil: p, crop, alts: fits(soil).filter(n => n !== crop) });
   }

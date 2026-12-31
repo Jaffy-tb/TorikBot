@@ -36,6 +36,9 @@ async function standStill(bot, { maxMs = 8000, interrupted = () => false } = {})
   } finally { if (afloat) swim(bot, false); }
 }
 
+// "You must wait 17 seconds before you can use this again": 17. Not for players' chat, and not for more than two minutes.
+const tooSoon = m => { if (m.length > 160 || /^\s*[<\[(]?(?!cooldown|wait|teleport|rtp|home|error|warning)\w{2,16}[>\])]?\s*[:»>]/i.test(m) || !/\b(wait|cool ?-?down|again in|before (you|using|trying))\b/i.test(m)) return 0; const k = /(\d+(?:[.,]\d+)?)\s*(m|min|mins|minutes?|s|sec|secs|seconds?)\b/i.exec(m), n = k ? Math.ceil(parseFloat(k[1].replace(",", ".")) * (/^m/i.test(k[2]) ? 60 : 1)) : 0; return n > 0 && n <= 120 ? n : 0; };
+
 // Send cmd while standing still and wait for the teleport. True if the bot moved >= minDistance.
 // While Combat & safety holds the bot (running away, getting gear) a job's command waits: a
 // gathering job that woke up would /rtp the bot away from the kits chest, and standing still for
@@ -47,19 +50,25 @@ async function teleportStill(bot, cmd, { waitMs = 25000, minDistance = 8, interr
   if (interrupted() || !bot.entity) return false;
   if (!calm) say(`couldn't stand fully still before ${cmd} (${bot.entity.isInWater ? "in water" : "still moving"}); trying anyway`, "alert");
   const from = bot.entity.position.clone(), world = worldOf(bot);
-  bot.torikNoCommands?.delete(cmd.trim().split(/\s+/)[0].toLowerCase()); send(bot, cmd);
-  const end = Date.now() + waitMs; let swims = false;
+  let end = Date.now() + waitMs, swims = false, again = 0, times = 0;
+  // Asked too soon after the last time, the server says how long it still takes: then it goes out once more by itself. If that
+  // was only the warm-up, the bot is gone by then. Every trip used to be called off over this (live, 2026-12-30).
+  const hear = m => { const s = tooSoon(String(m)); if (s && !again && times < 2) { times++; again = Date.now() + s * 1000 + 1500; end = Math.max(end, again + waitMs); } };
+  bot.on?.("messagestr", hear);
   try {
+    bot.torikNoCommands?.delete(cmd.trim().split(/\s+/)[0].toLowerCase()); send(bot, cmd);
+
     while (Date.now() < end) {
       if (!bot.entity || interrupted() || heldByOther(bot) || missing(bot, cmd)) return false;   // the last: the server has no such command
       halt(bot);   // never move during the warm-up
+      if (again && Date.now() >= again) { again = 0; send(bot, cmd); }
       // Another world counts as moved too: its spot can have nearly the same numbers.
       if (bot.entity.position.distanceTo(from) >= minDistance || worldOf(bot) !== world) { swims = false; await wait(Math.max(600, speed.delay(bot, "wait", 1500))); return true; }
       if (deep(bot) || swims && bot.entity.onGround !== true) { swims = true; swim(bot, true); } else swims = false;
       await wait(250);
     }
     return false;
-  } finally { if (swims && !heldByOther(bot)) swim(bot, false); }
+  } finally { bot.removeListener?.("messagestr", hear); if (swims && !heldByOther(bot)) swim(bot, false); }
 }
 
 // /home, and if it doesn't go through: /rtp, stand still, /home again.
@@ -111,4 +120,4 @@ async function walkHome(bot, { interrupted = () => false, say = () => {}, settle
   if (!r.ok && !arrived()) { say(`couldn't walk home: ${r.why}`, "alert"); return false; }
   await settle(); return true;
 }
-module.exports = { walkHome, send, missing, standStill, teleportStill, homeStill, worldOf };
+module.exports = { tooSoon, walkHome, send, missing, standStill, teleportStill, homeStill, worldOf };
