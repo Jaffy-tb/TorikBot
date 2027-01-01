@@ -115,3 +115,23 @@ test("a way home that never works lets go of the job in the end", async () => {
   const { w, bot, j } = start(); bot.teleportsWork = c => c !== "/home"; near(bot); bot.hurt(8); await wait(15000); bot.heal(20); await wait(15 * MIN);
   assert.strictEqual(commands(bot).filter(c => c === "/home").length, 10); assert.ok(!bot.torikHold); assert.deepStrictEqual(j.calls, ["pause", "resume"]); assert.match((await w.overview(7)).flee.problem, /couldn't get back home/); w.close();
 });
+test("starving in the middle of a job: the job waits while Auto eat gets food, and running away goes first", async () => {
+  const { w, bot } = start(); const seen = []; let inside = null; assert.strictEqual(await w.combat.holdFor(99, async () => {}), null, "no such bot");
+  // The walk of a job that was under way starts again afterwards.
+  const { goals } = require("mineflayer-pathfinder"), job = bot.pathfinder.goto(new goals.GoalNear(60, 64, 10, 1)).then(() => seen.push("job there"), e => seen.push(`job: ${e.message}`));
+  await wait(1000); const at = bot.entity.position.clone();
+  const r = w.combat.holdFor(7, async () => { inside = !!bot.torikHold && bot.torikHoldMine(); await bot.pathfinder.goto(new goals.GoalNear(at.x, 64, at.z - 8, 1)); seen.push("food"); return "ate"; });
+  await wait(20000, () => seen.length >= 1); assert.deepStrictEqual(seen, ["food"]); assert.strictEqual(inside, true); assert.strictEqual(await r, "ate"); await wait(100); assert.ok(!bot.torikHold);
+  await wait(40000, () => seen.length >= 2); assert.deepStrictEqual(seen, ["food", "job there"]); await job;
+  // A mob comes while it is at it.
+  let why = null; const long = w.combat.holdFor(7, async () => { for (;;) { await bot.pathfinder.goto(new goals.GoalNear(20 + Math.random() * 9, 64, 10, 1)); await new Promise(r => setTimeout(r, 500)); } }).catch(e => { why = e.message; });
+  await wait(2000); bot.food = 10; const z = near(bot); bot.hurt(8, z); await wait(3000); assert.ok(w.combat.isFleeing(7)); assert.strictEqual(await w.combat.holdFor(7, async () => "no"), null, "not now"); bot.remove(z);
+  await wait(30000, () => why); assert.match(why, /more urgent|goal was changed/); await long; w.close();
+});
+test("others can ask how NoFall looks after a bot's falls right now", async () => {
+  const how = async (c, more) => { const { w } = start({ homeSpot: null, ...c, ...more }); await wait(1000); const r = w.combat.noFall(7); w.close(); return r; };
+  assert.strictEqual(await how({ noFall: true, noFallMode: "packet" }), "packet"); assert.strictEqual(await how({ noFall: true, noFallMode: "both" }), "both");
+  assert.strictEqual(await how({ noFall: true, noFallMode: "both" }, { homeSpot: HOME }), "packet", "no water near home");
+  assert.strictEqual(await how({ noFall: false }), null); assert.strictEqual(await how({ noFall: true, flight: true }), null, "flying looks after it then");
+  const { w } = start(); assert.strictEqual(w.combat.noFall(99), null, "no such bot"); w.close();
+});

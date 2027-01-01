@@ -8,6 +8,7 @@ const HERE = new Set(["login", "start", "stop", "storage", "storage-helper"]);  
 const BOTH = /^\/inventory-drop\/dump-all(\/cancel)?$/;                           // for every bot there is
 const VIEW_MS = 4000;
 const addon = require("./addon-point")(), NOTE = "x-torik-note";
+const FLYING = /^\/settings\/(flight|elytra)$/;
 const note = req => { const n = addon.mark?.(req); return n == null ? {} : { [NOTE]: Buffer.from(JSON.stringify(n)).toString("base64") }; };
 
 function create({ hub, storages, log }) {
@@ -62,8 +63,8 @@ function create({ hub, storages, log }) {
   function middleware(req, res, next) {
     const t = target(req); if (t && !t.over) return pass(t, req, res);
     const p = req.path.replace(/\/+$/, "");
-    if (req.method === "GET" && (/^\/[\w-]+$/.test(p) || p === "/settings/flight")) {
-      const those = running().filter(x => p === "/settings/flight" || x.plugins?.has(p.slice(1))); if (!those.length) return next();
+    if (req.method === "GET" && (/^\/[\w-]+$/.test(p) || FLYING.test(p))) {
+      const those = running().filter(x => FLYING.test(p) || x.plugins?.has(p.slice(1))); if (!those.length) return next();
       const asked = Promise.all(those.map(async t => { try { const a = await call(t, { method: "GET", url: req.originalUrl, headers: note(req), timeout: VIEW_MS }); const b = await text(a); return { t, d: a.statusCode === 200 && isJson(a.headers["content-type"]) ? JSON.parse(b.toString("utf8")) : null }; } catch { return { t, d: null }; } }));
       const json = res.json; res.json = function (data) { res.json = json; if (res.statusCode !== 200) return json.call(res, data); asked.then(parts => { if (!res.headersSent) json.call(res, together(data, parts)); }).catch(e => { if (!res.headersSent) { log("warn", `Bots in threads: ${e.message}`); json.call(res, data); } }); return res; };
       return next();

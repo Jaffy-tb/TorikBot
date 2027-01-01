@@ -81,10 +81,11 @@ async function get(url, { json = false, timeout = 30000 } = {}) {
   const buf = Buffer.from(await res.arrayBuffer());
   return json ? { buf, data: JSON.parse(buf) } : { buf };
 }
-async function download({ manifest = MANIFEST, root = ROOT() } = {}) {
+async function download({ manifest = MANIFEST, root = ROOT(), have = null } = {}) {
   const { data: list } = await get(manifest, { json: true });
   const entry = list.versions.find(v => v.id === list.latest.release);
   if (!entry) throw new Error("Mojang's version list has no current release");
+  if (have && entry.id === have) return null;
   const meta = await get(entry.url, { json: true });
   if (entry.sha1 && sha1(meta.buf) !== entry.sha1) throw new Error("the version details did not match their checksum");
   const client = meta.data.downloads.client;
@@ -119,4 +120,16 @@ function ensure({ log = () => {}, onReady = () => {}, retryMs = RETRY_MS, ...opt
     .finally(() => { running = null; });
   return running;
 }
-module.exports = { load, ensure, download, installed, pictureMap };
+// An item of a newer Minecraft than the pictures came from: fetches the current ones, if there are newer.
+// Asked at most once a day; the old pictures stay until the new ones are complete.
+let asked = -Infinity;
+function newer({ log = () => {}, onReady = () => {}, now = Date.now(), ...opts } = {}) {
+  const at = installed(opts.root);
+  if (running || !at || now - asked < 24 * 3600000 || /^(off|false|0)$/i.test(process.env.TORIKBOT_PICTURES || "")) return running;
+  asked = now;
+  running = download({ ...opts, have: at.version }).then(r => { if (r) { log("info", `Item pictures updated: Minecraft ${r.version}`); onReady(); if (installed(opts.root)?.directory !== at.directory) fs.rmSync(at.directory, { recursive: true, force: true }); } return r; })
+    .catch(e => { log("warn", `Could not update the item pictures (${e.cause?.code || e.message}). Newer items keep their old pictures; trying again tomorrow.`); return null; })
+    .finally(() => { running = null; });
+  return running;
+}
+module.exports = { load, ensure, newer, download, installed, pictureMap };

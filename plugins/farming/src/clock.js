@@ -13,6 +13,7 @@ function watch(id, bot) {
   bot.once("end", () => { if (bots.get(id) === bot) bots.delete(id); });
 }
 const timeOf = bot => { const t = bot?.time?.timeOfDay; return typeof t === "number" && Number.isFinite(t) ? ((t % DAY) + DAY) % DAY : null; };
+const noNight = dimension => /^(minecraft:)?the_(end|nether)$/.test(dimension);
 // Shortest distance between two times of day (wraps at 24000).
 const apart = (a, b) => { const d = Math.abs(a - b) % DAY; return Math.min(d, DAY - d); };
 
@@ -23,6 +24,8 @@ function read(id, { now = Date.now() } = {}) {
   const others = [...bots.entries()].filter(([k, o]) => k !== id && o?.entity && String(o.game?.dimension || "") === dim && timeOf(o) !== null)
     .map(([k, o]) => ({ id: k, time: Math.round(timeOf(o)) }));
   const base = { time: own === null ? null : Math.round(own), cycle: bot?.time?.doDaylightCycle ?? null, synced: bot?.time?.serverSynced ?? null, syncAgeMs: typeof bot?.time?.syncedAt === "number" ? now - bot.time.syncedAt : null, others };
+  // No nights there. And on 26.1 a bot's clock in the End always reads 0 and is tied to nothing, which counted as night for good.
+  if (noNight(dim)) return { ...base, time: 6000, ok: true, why: "" };
   if (own === null) return { ...base, ok: false, why: "no game time from the server yet" };
   // Core rc.82: serverSynced = tied to the server's clock; syncedAt = Date.now() of the last time packet (one a second).
   if (bot.time.serverSynced === false) return { ...base, ok: false, why: "the clock isn't tied to the server" };

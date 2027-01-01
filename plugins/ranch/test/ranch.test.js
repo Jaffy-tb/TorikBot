@@ -397,6 +397,11 @@ test("shears sheep with wool, leaves lambs", async () => {
   assert.strictEqual(w.hits.length, 0);
 });
 
+test("no nights in the End, where a bot's clock is tied to nothing", async () => {
+  const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [{ name: "beef", count: 5 }] }); herd(w, 6); w.bot.game = { ...w.bot.game, dimension: "the_end" }; w.bot.time = { timeOfDay: 0, serverSynced: false };
+  const r = w.run(cow()); r.start(); await until(() => r.state.status === "night", 1500); assert.notStrictEqual(r.state.status, "night"); r.stop();
+});
+
 test("night: delivers, leaves with /home and stays out; a clock it can't trust counts as night", async () => {
   for (const time of [{ timeOfDay: 12000 }, { timeOfDay: 1000, serverSynced: false }]) {
     const w = world({ at: new Vec3(4.5, 64, 4.5), inv: [{ name: "beef", count: 5 }] });

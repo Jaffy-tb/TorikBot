@@ -9,7 +9,7 @@ test("rc.90: every core speed-up is on until its setting says off", () => {
   let rows = new Map();
   sw.start({ read: () => rows, log: (level, m) => logs.push([level, m]) });
   try {
-    assert.deepEqual(Object.values(sw.on), [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]);   // rc.148: eighteen with core_load_watch
+    assert.deepEqual(Object.values(sw.on), [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true]);   // rc.189: twenty-one with core_walking_leaps, which starts off
     assert.equal(logs.length, 0, "nothing to say while all are on");
     rows = new Map([["core_entity_sweep", "off"], ["core_lazy_state", '"OFF"'], ["core_role_cache", "on"], ["core_fluid_memo", "maybe"]]);
     sw.refresh();
@@ -23,7 +23,7 @@ test("rc.90: every core speed-up is on until its setting says off", () => {
     sw.refresh();
     assert.equal(sw.on.entitySweep, true); assert.equal(sw.on.lazyState, true, "a removed setting is on again");
     assert.equal(logs.length, 4);
-    assert.deepEqual(sw.states(), { core_statement_cache: "on", core_role_cache: "on", core_fast_block_changes: "on", core_fluid_memo: "on", core_entity_sweep: "on", core_lazy_state: "on", core_lite_block_changes: "on", core_route_reset_filter: "on", core_partial_drop_guard: "on", core_physics_lite_blocks: "on", core_light_buffers: "on", core_lazy_light: "on", core_tick_check: "on", core_walking: "on", core_walking_ways: "on", core_walking_lava: "on", core_enderman_eyes: "on", core_load_watch: "on" });
+    assert.deepEqual(sw.states(), { core_statement_cache: "on", core_role_cache: "on", core_fast_block_changes: "on", core_fluid_memo: "on", core_entity_sweep: "on", core_lazy_state: "on", core_lite_block_changes: "on", core_route_reset_filter: "on", core_partial_drop_guard: "on", core_physics_lite_blocks: "on", core_light_buffers: "on", core_lazy_light: "on", core_tick_check: "on", core_walking: "on", core_walking_ways: "on", core_walking_lava: "on", core_walking_lookout: "on", core_walking_leaps: "off", core_enderman_eyes: "on", core_fall_catch: "on", core_load_watch: "on" });
   } finally { sw.reset(); }
 });
 
@@ -62,5 +62,13 @@ test("rc.90: the timer reads the settings every 2 s and stops", (t) => {
     t.mock.timers.tick(sw.REFRESH_MS); assert.equal(reads, 3);
     sw.start({}); t.mock.timers.tick(sw.REFRESH_MS); assert.equal(reads, 5, "a second start reads once more but adds no timer");
     sw.stop(); t.mock.timers.tick(10 * sw.REFRESH_MS); assert.equal(reads, 5);
+  } finally { sw.reset(); }
+});
+
+test("the longer jumps are off until their setting says on", () => {
+  sw.reset(); let rows = new Map(); sw.start({ read: () => rows, log: () => {} });
+  try {
+    assert.equal(sw.on.leaps, false); rows = new Map([["core_walking_leaps", '"on"']]); sw.refresh(); assert.equal(sw.on.leaps, true);
+    rows = new Map([["core_walking_leaps", "maybe"]]); sw.refresh(); assert.equal(sw.on.leaps, false);
   } finally { sw.reset(); }
 });

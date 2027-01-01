@@ -33,7 +33,7 @@ test("makes tools, hoppers and a door from raw things and takes table and furnac
   } finally { world.close(); }
 });
 
-// Live (2026-12-29): a bot failed over and over with "the table doesn't show Oak Planks as the
+// a bot failed over and over with "the table doesn't show Oak Planks as the
 // result (it shows nothing; grid 1:1 oak_log)" until it could open some other window.
 for (const [name, stuck] of [["the server still has another window open", "window"], ["the server works nothing out", "blank"]])
   test(`makes planks in its own grid although ${name}`, { timeout: 120000 }, async () => {
@@ -82,5 +82,37 @@ test("what an earlier try left on the cursor and in the grid doesn't spoil the n
     await bot.clickWindow(at("oak_log"), 1, 0); await bot.clickWindow(2, 0, 0); await bot.clickWindow(at("oak_planks"), 0, 0); await new Promise(r => setTimeout(r, 300)); assert.equal(bot.inventory.selectedItem?.name, "oak_planks"); assert.ok(bot.inventory.slots[2]);
     await hand.tidy(bot); assert.equal(bot.inventory.selectedItem, null); assert.ok(![1, 2, 3, 4].some(s => bot.inventory.slots[s])); assert.equal(count("oak_planks"), 7); assert.equal(count("oak_log"), 2);
     assert.equal(await hand.make(bot, "crafting_table", 1), 1);
+  } finally { world.close(); }
+});
+
+test("flint comes out of the same few blocks of gravel, and a fletching table and a loom count as something a crew can make", { timeout: 60000 }, async () => {
+  const l = sum(hand.raw(reg, list({ fletching_table: 1, loom: 1 }))); assert.equal(l.flint, 2); assert.equal(l.string, 2);
+  const world = await createWorld({ ground: 64, size: 2 }); addBenches(world, null, { ms: 30 }); let dug = 0;
+  try {
+    const bot = await world.join("maker", new Vec3(8.5, 65, 8.5)); await new Promise(r => setTimeout(r, 500)); const old = world.hooks.dug;
+    world.hooks.dug = (p, name, at) => { if (name === "gravel") world.give("maker", ++dug % 4 ? "gravel" : "flint", 1); else old?.(p, name, at); };
+    world.give("maker", "gravel", 4); await new Promise(r => setTimeout(r, 200)); const has = n => bot.inventory.items().reduce((a, i) => a + (i.name === n ? i.count : 0), 0);
+    assert.equal(await hand.sift(bot, 2), 2); assert.equal(has("flint"), 2); assert.equal(has("gravel"), 2); assert.equal(dug, 8);
+  } finally { world.close(); }
+});
+
+// Once the base has furnaces, sand is brought home and becomes glass there, not out in the wild.
+test("at the base it works with the furnaces and the table that stand there, and sets nothing up", { timeout: 60000 }, async () => {
+  assert.deepEqual(sum(hand.raw(reg, list({ glass: 64 }), new Map(), { home: true })), { sand: 64, coal: 9 }, "no logs and cobblestone for furnaces of its own");
+  const world = await createWorld({ ground: 64, size: 2, build: ({ set }) => { for (const x of [4, 5, 6]) set(x, 65, 4, "furnace", { facing: "south", lit: "false" }); set(12, 65, 12, "crafting_table"); } }), log = addBenches(world, null, { ms: 30 }); hand._test.fast?.(30);
+  try {
+    const bot = await world.join("maker", new Vec3(8.5, 65, 12.5)), { goals } = require("mineflayer-pathfinder"); await new Promise(r => setTimeout(r, 500)); let walked = 0;
+    const at = { tables: [[12, 65, 12]], furnaces: [[4, 65, 4], [5, 65, 4], [6, 65, 4]], walk: async (x, y, z) => { walked++; await bot.pathfinder.goto(new goals.GoalNear(x, y, z, 2)); } };
+    world.give("maker", "sand", 40); world.give("maker", "coal", 10); await new Promise(r => setTimeout(r, 200)); const has = n => bot.inventory.items().reduce((a, i) => a + (i.name === n ? i.count : 0), 0);
+    assert.equal(await hand.make(bot, "glass_pane", 32, { at }), 32); assert.equal(has("glass"), 0); assert.equal(has("sand"), 28); assert.ok(walked >= 2); assert.equal(log.left, 0, "nothing stays in a furnace");
+    for (const x of [4, 5, 6]) assert.equal(world.at(x, 65, 4).name, "furnace"); assert.equal(world.at(12, 65, 12).name, "crafting_table"); assert.equal(has("furnace") + has("crafting_table"), 0);
+  } finally { world.close(); }
+});
+
+test("a name tag, from paper and one iron ingot (the endermite over an Enderman grinder gets one)", { timeout: 60000 }, async () => {
+  const world = await createWorld({ ground: 64, size: 2 }); addBenches(world, null, { ms: 30 }); hand._test.fast?.(30);
+  try {
+    const bot = await world.join("maker", new Vec3(8.5, 65, 8.5)); await new Promise(r => setTimeout(r, 500)); world.give("maker", "paper", 1); world.give("maker", "iron_ingot", 1); await new Promise(r => setTimeout(r, 200));
+    await hand.make(bot, "iron_nugget", 1, { log: () => {} }); assert.equal(await hand.make(bot, "name_tag", 1, { log: () => {} }), 1, "from the nuggets it has, not from gold"); assert.ok(bot.inventory.items().some(i => i.name === "name_tag"));
   } finally { world.close(); }
 });

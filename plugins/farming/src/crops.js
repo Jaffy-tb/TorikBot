@@ -117,7 +117,8 @@ function scan(bot, { area, enabled, want, memory = new Map(), slice = null, find
       memory.set(key(p.offset(0, -1, 0)), crop);
       const ripe = age(blk) >= c.age; note(crop, ripe);
       // replant: the row layout's crop for this soil (the bot replants the same crop if it has no seed for it).
-      if (ripe && want(crop)) jobs.push({ type: "harvest", pos: p, crop, replant: c.soil.includes("farmland") ? plan?.(p.offset(0, -1, 0)) || row(p.offset(0, -1, 0)) || crop : crop });
+      const set = ripe && c.soil.includes("farmland") ? plan?.(p.offset(0, -1, 0)) || null : null;
+      if (ripe && want(crop)) jobs.push({ type: "harvest", pos: p, crop, planned: !!set, replant: c.soil.includes("farmland") ? set || row(p.offset(0, -1, 0)) || crop : crop });
     } else if (c.kind === "stack") {
       // The bottom block of a column (inside the farm): break the one above it.
       const below = r.at(p.offset(0, -1, 0));

@@ -70,9 +70,12 @@ function create(db, server = () => "server", stackOf = () => 64) {
   const ledger = () => get("shop_ledger") || {};
   function note(purpose, { spent = 0, earned = 0, item, count, bot }) {
     const l = ledger(), p = l[purpose] ||= { spent: 0, earned: 0, day: day(), daySpent: 0, dayEarned: 0, last: [] }; if (p.day !== day()) Object.assign(p, { day: day(), daySpent: 0, dayEarned: 0 }); const r = n => Math.round(n * 100) / 100;
+    // All of it by item as well, as the last few are not the whole story. What there was before begins with what is still in that list.
+    if (!p.items) { p.items = {}; for (const x of p.last) if (x.spent !== undefined && x.item) { const e = p.items[x.item] ||= { count: 0, spent: 0 }; e.count += x.count; e.spent = r(e.spent + x.spent); } }
+    if (spent && item) { const e = p.items[item] ||= { count: 0, spent: 0 }; e.count += count || 0; e.spent = r(e.spent + spent); }
     p.spent = r(p.spent + spent); p.earned = r(p.earned + earned); p.daySpent = r(p.daySpent + spent); p.dayEarned = r(p.dayEarned + earned); p.last = [{ at: Date.now(), bot, item, count, ...(spent ? { spent: r(spent) } : {}), ...(earned ? { earned: r(earned) } : {}) }, ...p.last].slice(0, 30); put("shop_ledger", l);
   }
-  const spent = purpose => { const p = ledger()[purpose]; return { spent: p?.spent || 0, earned: p?.earned || 0, today: p?.day === day() ? p.daySpent : 0, earnedToday: p?.day === day() ? p.dayEarned : 0, last: p?.last || [] }; };
+  const spent = purpose => { const p = ledger()[purpose]; return { spent: p?.spent || 0, earned: p?.earned || 0, today: p?.day === day() ? p.daySpent : 0, earnedToday: p?.day === day() ? p.dayEarned : 0, last: p?.last || [], items: p?.items || null }; };
   const stale = () => { const m = mine(); return m.part ? Date.now() >= m.part.again : m.none ? Date.now() - m.none.at > (m.none.code === "later" ? 0.1 : 6) * HOUR : Date.now() - m.at > settings().refreshHours * HOUR; };
   return { settings, setSettings, mine, save, learn, keep, part, none, offers, price, step, clickOf, asks, buttons, clicked, pressed, press, unclear, waiting, await_, stop, stops, stopped, release, real, refuse, refused, allow, note, spent, ledger, stale, forget: () => { const s = mine().stops; book()[server()] = { ...fresh(), ...(s ? { stops: s } : {}) }; save(); } };
 }

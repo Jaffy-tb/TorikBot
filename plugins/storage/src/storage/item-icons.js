@@ -32,7 +32,7 @@ const representative = {
   chest: 'block/oak_planks', trapped_chest: 'block/oak_planks', ender_chest: 'block/obsidian',
   shield: 'item/shield', player_head: 'block/player_head', enchanted_golden_apple: 'item/golden_apple'
 };
-function createResolver({load, overrideDir, version = 'auto', warn = () => {}, packIcons = null}) {
+function createResolver({load, overrideDir, version = 'auto', warn = () => {}, packIcons = null, onMissing = () => {}, extra = []}) {
   const catalogues = [];
   const seen = new Set();
   const cache = new Map();
@@ -45,6 +45,8 @@ function createResolver({load, overrideDir, version = 'auto', warn = () => {}, p
       if (!seen.has(key)) { seen.add(key); catalogues.push(a); }
     } catch (e) { warn(`Could not load icon catalogue ${v}: ${e.message}`); }
   }
+  // Further picture sets, asked after the ones above (pictures downloaded from Mojang).
+  for (const a of extra) if (a?.directory && fs.existsSync(a.directory) && !seen.has(path.resolve(a.directory))) { seen.add(path.resolve(a.directory)); catalogues.push(a); }
   if (!catalogues.length) warn('No local Minecraft icon catalogues available; using placeholders.');
   function catalogueTexture(texture) {
     for (const a of catalogues) for (const relative of texturePaths(texture)) {
@@ -64,7 +66,7 @@ function createResolver({load, overrideDir, version = 'auto', warn = () => {}, p
     const looks = cleanLook(look);
     if (packIcons && looks && id) {
       try {
-        const hit = packIcons.resolve(id, looks);
+        const hit = packIcons.resolve(id, looks, ref => { const file = catalogueTexture(ref); return file && fs.readFileSync(file); });
         if (hit?.buffer) return {buffer:hit.buffer, source:'pack', pack:hit.pack};
         if (hit?.texture) { const file = catalogueTexture(hit.texture); if (file) return {file, source:'pack'}; }
       } catch (e) { warn(`Resource pack icon failed for ${id}: ${e.message}`); }
@@ -74,6 +76,18 @@ function createResolver({load, overrideDir, version = 'auto', warn = () => {}, p
       const file = safeFile(overrideDir, `${id}.png`);
       if (file) return {file, source:'custom'};
     }
+    // Shown as another item: a model of Minecraft's own (a pet egg made of paper), or a block from a newer
+    // version that the server sends to older ones as something else, with its real name (ViaBackwards:
+    // sulfur as sandstone with "minecraft:sulfur").
+    for (const real of [looks?.model, ...(looks?.cmd?.strings || [])]) {
+      if (!/^minecraft:[a-z0-9_]+$/.test(real || '') || plainName(real) === id) continue;
+      const hit = vanilla(plainName(real));
+      if (hit) return hit;
+      onMissing(plainName(real));
+    }
+    return vanilla(id);
+  }
+  function vanilla(id) {
     if (cache.has(id)) return cache.get(id);
     let result = null;
     for (const a of catalogues) {
@@ -122,15 +136,19 @@ function cleanLook(look) {
   if (typeof look.key === 'string' && /^[a-z0-9_.-]+:[a-z0-9_]+$/.test(look.key) && look.key.length <= 80) out.key = look.key;
   return out.model || out.cmd || out.key ? out : null;
 }
-let resolver;
+let resolver, fetching = false;
 function defaultResolver() {
   if (!resolver) {
-    let load;
+    let load, extra = [];
     // The minecraft-assets package if someone installed it, else the pictures downloaded from Mojang.
-    try { load = require('minecraft-assets'); }
-    catch { load = () => require('./mojang-assets').load(); }
+    // The package only knows items up to its own version: newer ones (sulfur) need Mojang's pictures too.
+    const mojang = require('./mojang-assets'), opts = {log:(level,m)=>console[level]('[icons]',m), onReady:reload};
+    try { load = require('minecraft-assets'); extra = [mojang.load()]; }
+    catch { load = () => mojang.load(); }
+    // ensure() tries again by itself every hour, so it is started once, not at every picture.
+    const onMissing = () => { if (mojang.installed()) return mojang.newer(opts); if (!fetching) { fetching = true; return mojang.ensure(opts); } };
     const dataDir = path.dirname(process.env.DB_PATH || '/app/data/storage.db');
-    resolver = createResolver({load, version:process.env.MC_VERSION, overrideDir:path.join(dataDir,'item-icons'), packIcons:packIcons(), warn:m=>console.warn('[icons]',m)});
+    resolver = createResolver({load, version:process.env.MC_VERSION, overrideDir:path.join(dataDir,'item-icons'), packIcons:packIcons(), onMissing, extra, warn:m=>console.warn('[icons]',m)});
     console.info('[icons] Local texture catalogues:', resolver.versions.join(', ') || 'none');
   }
   return resolver;
@@ -146,11 +164,11 @@ function packIcons() {
   return packs;
 }
 // New pictures arrived: look everything up again.
-const reload = () => { resolver = null; };
+const reload = () => { resolver = null; packs = null; };
 const resolveIcon = (name, variant, look) => defaultResolver().resolve(name, variant, look);
 const iconFile = (name, variant) => resolveIcon(name, variant)?.file || null;
 const iconUrl = (name, variant, look) => {
   const l = cleanLook(look);
-  return '/api/icons/'+encodeURIComponent(name || 'unknown')+'?v=19'+(validVariant(variant)?'&variant='+variant:'')+(l?'&look='+encodeURIComponent(JSON.stringify(l)):'');
+  return '/api/icons/'+encodeURIComponent(name || 'unknown')+'?v=20'+(validVariant(variant)?'&variant='+variant:'')+(l?'&look='+encodeURIComponent(JSON.stringify(l)):'');
 };
 module.exports = {createResolver, resolveIcon, iconFile, iconUrl, texturePaths, plainName, cleanLook, packIcons, reload};

@@ -1,5 +1,5 @@
 // What TorikBot's window does differently on Linux (packaging/windows/window/main.js loads it there).
-// The package's files in /opt/torikbot belong to the system. TorikBot adds plugins to its own program folder
+// The package's files in /opt/torikbot belong to the system (on a Mac, changing the app breaks its signature). TorikBot adds plugins to its own program folder
 // and can update its core, so each person runs a copy of that part: <home>/app, with the packages linked.
 const fs = require("node:fs"), path = require("node:path");
 const { files, alive } = require(fs.existsSync(path.join(__dirname, "backend.js")) ? "./backend" : "../../windows/window/backend");   // beside it in the package, not in the source
@@ -42,6 +42,10 @@ async function start({ dialog, shell, program, home, name }) {
     if (other.server && response === 0) await shell.openExternal(`http://localhost:${other.server}`).catch(() => {});
     return false;
   }
+  return firstStart({ dialog, program, home, name });
+}
+// Puts the files in place and, the first time, asks which plugins to start with (Macs do this too, mac.js).
+async function firstStart({ dialog, program, home, name }) {
   try { prepare(program, home); }
   catch (e) { dialog.showErrorBox(name, `${name} could not prepare its files in ${home}.\n${e.message}`); return false; }
   const choice = path.join(files(home).data, "plugins-choice.txt");
@@ -59,4 +63,4 @@ async function start({ dialog, shell, program, home, name }) {
 const updates = ({ app }) => ({ app: () => `${app}-linux`, file: () => version => `${app}_${version}_amd64.deb`,
   start: file => ["pkexec", ["/usr/bin/apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=60", file]] });
 
-module.exports = { BACKGROUND, prepare, running, start, updates };
+module.exports = { BACKGROUND, prepare, running, start, firstStart, updates };

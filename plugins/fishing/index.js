@@ -59,7 +59,9 @@ module.exports = {
       label: "Fishing", kind: "ongoing", has: id => !!s.modes()[id],
       pause: async id => { paused.add(id); const r = runners.get(id); if (r) { r.stop(); runners.delete(id); await new Promise(res => setTimeout(res, 1000)); } },
       // back: where it was fishing; auto mode walks back there (up to 300 blocks) before looking for water.
-      resume: (id, { back = null } = {}) => { paused.delete(id); if (s.modes()[id]) startRunner(id, { back }); }
+      resume: (id, { back = null } = {}) => { paused.delete(id); if (s.modes()[id]) startRunner(id, { back }); },
+      // In AFK mode the server's own plugin fishes; what it catches isn't seen here.
+      progress: id => { const r = runners.get(id)?.state; return r ? { n: r.catches, fine: r.mode === "afk" && r.status === "afk", doing: r.detail || r.status } : null; }
     };
     // A job another plugin already gave this bot (Mob farm, Crafting, Emerald trading, ...).
     const jobElsewhere = (id, self) => {

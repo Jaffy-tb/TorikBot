@@ -18,12 +18,12 @@ test("knows what it can throw away", () => {
   assert.deepEqual(names(bot(["flint", "oak_boat", "bread", "rotten_flesh", "crafting_table", "coal", "raw_iron", "water_bucket", "water_bucket", "diamond"]), {}), ["flint", "oak_boat", "rotten_flesh"]);
   assert.deepEqual(names(bot(["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "iron_sword", "diamond_sword", "iron_boots", "iron_helmet"], { 8: it("diamond_boots") }), {}), ["iron_boots", "iron_sword", "stone_pickaxe", "wooden_pickaxe"]);
   const many = Array(30).fill("cobblestone"), keep = new Set(["cobblestone"]); assert.equal(names(bot(many), { keep, want: 10 }).length, 0); assert.equal(names(bot(many), { keep, want: 10, stoneToo: true }).length, 4); assert.equal(names(bot(many), { want: 10 }).length, 4);
-  const slabs = [...Array(11).fill("cobblestone_slab"), "dirt"], some = new Set(["cobblestone_slab"]), need = () => 130; assert.equal(names(bot(slabs), { keep: some, need }).length, 8, "more slabs than are left to place"); assert.equal(names(bot([...slabs, ...Array(24).fill("raw_iron")]), { keep: new Set([...some, "raw_iron"]), need, want: 10, stoneToo: true }).length, 9);
+  const slabs = [...Array(11).fill("cobblestone_slab"), "dirt"], some = new Set(["cobblestone_slab"]), need = () => 130; assert.equal(names(bot(slabs), { keep: some, need }).length, 8, "more slabs than are left to place"); assert.equal(names(bot([...slabs, ...Array(24).fill("raw_iron")]), { keep: new Set([...some, "raw_iron"]), need, want: 10, stoneToo: true }).length, 8, "what the plan takes stays");
   assert.ok(bag.useful(require("prismarine-registry")("1.21.4"), [{ item: "white_bed", count: 1 }, { item: "glass", count: 1 }], hand.plan).has("sand"));
   const heaps = [...Array(20).fill("sand"), ...Array(14).fill("raw_iron"), "oak_log", "iron_pickaxe"], all = new Set(["sand", "raw_iron", "oak_log"]); assert.equal(names(bot(heaps), { keep: all, want: 10 }).length, 0);
   const gone = names(bot(heaps), { keep: all, want: 10, stoneToo: true, hard: true }); assert.equal(gone.length, 10); assert.ok(!gone.some(n => /log|pickaxe/.test(n)));
   assert.equal(names(bot([...Array(35).fill("raw_iron"), "oak_log"]), { keep: all, want: 10, hard: true }).length, 10);
-  // Live (2026-12-29): the only stone pickaxe went, twice.
+  // the only stone pickaxe went, twice.
   const tool = (name, digs, max = { wooden: 59, stone: 131, iron: 250, diamond: 1561 }[name.split("_")[0]]) => it(name, { maxDurability: max, durabilityUsed: max - digs }), gone_ = l => { const b = { ...fake(l.map((x, n) => Object.assign(x, { slot: 9 + n }))), registry: { foodsByName: {} } }; b.inventory.emptySlotCount = () => 0; return bag.junk(b, { want: 10, hard: true }).map(i => `${i.name} ${i.maxDurability - i.durabilityUsed}`).sort(); };
   assert.deepEqual(gone_([tool("wooden_pickaxe", 50), tool("wooden_pickaxe", 40), tool("stone_pickaxe", 100)]), ["wooden_pickaxe 40"], "stone is better than wood");
   assert.deepEqual(gone_([tool("wooden_pickaxe", 50), ...Array.from({ length: 4 }, () => tool("stone_pickaxe", 131)), tool("iron_pickaxe", 2)]), ["iron_pickaxe 2", "wooden_pickaxe 50"], "the spare ones for a long trip stay");
@@ -34,6 +34,25 @@ test("knows what it can throw away", () => {
   assert.ok(!names(bot([...Array(35).fill("sand"), "raw_iron"]), { keep: all, want: 34, hard: true, spare: new Set(["raw_iron"]) }).includes("raw_iron"));
   const at = (x, z) => ({ entity: { position: new Vec3(x, 65, z) }, blockAt: q => ({ boundingBox: q.y <= 64 && q.x >= 0 && q.x < 8 && q.z >= 0 && q.z < 8 ? "block" : "empty" }) });
   const s = bag.openSide(at(6.5, 3.5)); assert.deepEqual([s.dx, s.dz], [1, 0], "over the edge is best"); assert.equal(bag.openSide(at(3.5, 3.5)).far, 5);
+});
+
+// diamond leggings and a diamond pickaxe were thrown away for a bit of room.
+test("good diamond gear it has twice is never thrown away, only what is worn out or worse", async () => {
+  const at = l => l.map((x, n) => Object.assign(x, { slot: 9 + n })), all = l => { const b = { ...fake(at(l), { 7: it("diamond_leggings", { slot: 7, durabilityUsed: 200 }) }), registry: { foodsByName: {} } }; b.inventory.emptySlotCount = () => 0; return b; };
+  const gone = b => bag.junk(b, { want: 30, hard: true, stoneToo: true, last: true }).map(i => i.name).sort(), l = () => [it("diamond_leggings"), it("diamond_leggings", { durabilityUsed: 395 }), it("iron_leggings"), it("diamond_sword"), it("diamond_sword", { durabilityUsed: 9 }), it("stone_sword")];
+  const b = all(l()); assert.deepEqual(gone(b), ["diamond_leggings", "iron_leggings", "stone_sword"]); assert.deepEqual(kit.spares(b, b.inventory.items()).map(i => [i.name, i.durabilityUsed]).sort(), [["diamond_leggings", 0], ["diamond_sword", 9]]);
+  const worn = all([it("diamond_leggings")]); worn.inventory.slots[7].durabilityUsed = 399; assert.deepEqual(kit.spares(worn, worn.inventory.items()), [], "what it wears is about to break: this one is next");
+  const heap = all(Array.from({ length: 14 }, () => it("diamond_boots"))); assert.equal(kit.spares(heap, heap.inventory.items()).length, 9); assert.equal(gone(heap).length, 4, "not without end");
+  const thrown = [], over = { ...fake([it("diamond_boots", { slot: 9 }), it("iron_boots", { slot: 10 })], { 8: it("netherite_boots", { slot: 8 }) }), entity: { position: new Vec3(0, 65, 0) }, tossStack: async i => { thrown.push(i.name); over.inventory.slots[i.slot] = null; const f = over.inventory.items; over.inventory.items = () => f().filter(x => x !== i); } };
+  for (const i of over.inventory.items()) { over.inventory.slots[i.slot] = i; i.type = i.slot; } await kit.wear(over, { drop: true }); assert.deepEqual(thrown, ["iron_boots"], "taking off");
+});
+
+// a server's keys are paper with a name, and its starter gear has one too. Nothing like that may ever go.
+test("never throws away what has a name of its own", async () => {
+  const thrown = [], key = it("paper", { slot: 9, type: 1, customName: "Vote Key" }), paper = it("paper", { slot: 9, type: 1 }), boots = it("iron_boots", { slot: 10, type: 2, customName: "Starter Boots" }), old = it("iron_boots", { slot: 11, type: 2 });
+  const bot = { ...fake([key, boots, old], { 8: it("diamond_boots", { slot: 8, type: 3 }), 9: key, 10: boots, 11: old }), entity: { position: new Vec3(0, 65, 0) }, blockAt: () => ({ boundingBox: "empty" }), look: async () => {}, registry: { foodsByName: {} } };
+  bot.tossStack = async i => { thrown.push(i.customName || i.name); bot.inventory.slots[i.slot] = null; const items = bot.inventory.items; bot.inventory.items = () => items().filter(x => x !== i); }; bot.inventory.emptySlotCount = () => 0;
+  assert.equal(await bag.empty(bot, [paper]), 0, "the slot holds a key by now"); await kit.wear(bot, { drop: true }); await bag.empty(bot, bag.junk(bot, { want: 36, hard: true, stoneToo: true })); assert.equal(await bag.toss(bot, key, () => true), false); assert.deepEqual(thrown, ["iron_boots"]);
 });
 
 const JUNK = ["flint", "wheat_seeds", "feather", "oak_boat", "string", "bone", "arrow", "clay_ball", "leather_boots", "poppy", "dandelion", "brown_mushroom", "red_mushroom", "egg", "ink_sac", "paper", "sugar", "bowl", "cactus", "kelp", "lapis_lazuli", "redstone", "gunpowder", "slime_ball", "rotten_flesh"];
@@ -75,7 +94,7 @@ test("builds with what it carries, before it goes out for helper blocks", { time
   } finally { await t.close(); }
 });
 
-// Live (2026-12-29): bots whose bag was full went gathering for the build instead of finishing their gear.
+// bots whose bag was full went gathering for the build instead of finishing their gear.
 test("with a bag full of materials it still finishes its gear before it goes out for the build", { timeout: 240000 }, async () => {
   const asked = [], t = await setup({ rtp: { at: new Vec3(-60.5, 65, 60.5), world: "overworld" }, build: ({ set }) => { for (let x = 20; x <= 22; x++) for (let z = 20; z <= 22; z++) set(x, 65, z, "blue_wool"); }, others: { gathering: { canGather: () => true, cancelCollect() {},
     // The mine: brings what it is asked for, but the bag fills up with rock after a few diamonds.
@@ -95,10 +114,11 @@ test("with a bag full of materials it still finishes its gear before it goes out
   } finally { await t.close(); }
 });
 
-// Live (2026-12-29): no pickaxe and a bag full of things for the build, so the planks had no slot, over and over.
-for (const [name, broken, pool] of [["and it is full of materials", false], ["and its pickaxe breaks out there", true], ["and never in the water, where it lands", false, true]]) test(`a bot for the build without a pickaxe makes itself one first, ${name}`, { timeout: 200000 }, async () => {
+// no pickaxe and a bag full of things for the build, so the planks had no slot, over and over.
+for (const [name, broken, pool] of [["and it is full of materials", false], ["and its pickaxe breaks out there", true], ["and never in the water, where it lands", false, true], ["and swims out where there is no lava", false, "lava"]]) test(`a bot for the build without a pickaxe makes itself one first, ${name}`, { timeout: 200000 }, async () => {
   const asked = [], t = await setup({ rtp: { at: new Vec3(-60.5, 65, 60.5), world: "overworld" }, build: ({ set }) => { for (let x = 20; x <= 22; x++) for (let z = 20; z <= 22; z++) set(x, 65, z, x === 21 ? "glass" : "stone_bricks");
-    if (pool) for (let x = -69; x <= -53; x++) for (let z = 53; z <= 69; z++) for (let y = 61; y <= 64; y++) set(x, y, z, "water"); }, others: { gathering: { canGather: () => true, cancelCollect() {},
+    if (pool) for (let x = -69; x <= -53; x++) for (let z = 53; z <= 69; z++) for (let y = 61; y <= 64; y++) set(x, y, z, "water");
+    if (pool === "lava") for (let n = -70; n <= 70; n++) { if (n <= -52) set(n, 64, 52, "lava"); if (n >= 52) for (const x of [-52, -70]) set(x, 64, n, "lava"); } }, others: { gathering: { canGather: () => true, cancelCollect() {},
     collect: async (id, q) => { const b = t.live.get(id), can = hand.canDig(b, q.item); asked.push({ item: q.item, can, picks: b.inventory.items().filter(i => /_pickaxe$/.test(i.name)).length }); await t.wait(200);
       if (broken && q.item === "sand" && asked.filter(x => x.item === "sand").length === 1) for (const n of ["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe"]) t.w.take(b.username, n, 9);
       if (can) t.w.give(b.username, q.item, q.count); await t.wait(300); return { ok: can, got: can ? q.count : 0, message: can ? "" : "needs a better tool" }; } } } });
@@ -106,12 +126,14 @@ for (const [name, broken, pool] of [["and it is full of materials", false], ["an
   try {
     const lead = t.add(), mate = t.add(), HOME = new Vec3(-1.5, 65, 0.5); await t.enter(lead.id, HOME, "the_end"); const r0 = await t.call("post", "/building/copy", {}, { bot: lead.id, corner1: "20 65 20", corner2: "22 65 22", mode: "copy", name: "Floor" }), bid = r0.out.result.id;
     await t.call("put", "/building/builds/:bid", { bid }, { at: "3 65 -3", returnWaitSeconds: 0, walkMax: 40, alone: true, gear: false });
-    const b = t.live.get(lead.id); t.w.give(b.username, "bread", 64); if (!broken) for (const [n, c] of [["oak_log", 20], ["cobblestone", 64 * 2], ["sand", 64 * 32]]) t.w.give(b.username, n, c);
+    const b = t.live.get(lead.id); let burnt = 0;
+    b.on("physicsTick", () => { const p = b.entity?.position; if (p && [-0.3, 0.3].some(x => [-0.3, 0.3].some(z => [0.01, 0.4].some(y => b.blockAt(p.offset(x, y, z))?.name === "lava")))) burnt++; });
+    t.w.give(b.username, "bread", 64); if (!broken) for (const [n, c] of [["oak_log", 20], ["cobblestone", 64 * 2], ["sand", 64 * 32]]) t.w.give(b.username, n, c);
     await t.wait(500); if (!broken) assert.equal(b.inventory.emptySlotCount(), 0);
     await t.enter(mate.id, HOME, "the_end"); for (const x of [lead, mate]) t.homes[x.name] = { at: HOME, world: "the_end" };
     const r = await t.call("post", "/building/builds/:bid/crew", { bid }, { lead: lead.id, bots: [mate.id], count: 0, homesHere: true, agreed: true }); assert.equal(r.code, 200, r.out.error);
     await t.call("post", "/building/bots/:id/stop", { id: mate.id });
     const mine = () => t.live.get(lead.id)?.inventory.items().map(i => i.name) || [], ok = await t.until(async () => (await t.view()).builds.find(x => x.id === bid).done, 150000);
-    if (process.env.VERBOSE) console.log(asked, mine()); assert.ok(ok, JSON.stringify([asked, mine(), (await t.view()).bots.map(x => x.work)])); assert.ok(mine().some(n => /_pickaxe$/.test(n)), "it has one"); assert.ok(asked.every(x => x.can), JSON.stringify(asked)); assert.ok(wet.length && !wet.includes(true), "it crafted in the water");
+    if (process.env.VERBOSE) console.log(asked, mine()); assert.ok(ok, JSON.stringify([asked, mine(), (await t.view()).bots.map(x => x.work)])); assert.ok(mine().some(n => /_pickaxe$/.test(n)), "it has one"); assert.ok(asked.every(x => x.can), JSON.stringify(asked)); assert.ok(wet.length && !wet.includes(true), "it crafted in the water"); assert.equal(burnt, 0, "it touched lava");
   } finally { hand.make = make; await t.close(); }
 });

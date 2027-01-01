@@ -4,6 +4,12 @@
 const { DIRS, OPP, CW, CCW } = require("./blocks");
 const REACH = 4.4, EYE = 1.62, SNEAK_EYE = 1.27;
 const FACES = Object.entries(DIRS);
+// How many steps a piece of scaffolding at t would be from what carries it. From 7 on it falls down.
+function scaffoldDistance(at, [x, y, z]) {
+  const low = at(x, y - 1, z); let n = !low ? 7 : low.name === "scaffolding" ? Number(low.props.distance) : low.sturdy.up ? 0 : 7;
+  for (const k of H) { const d = at(x + DIRS[k][0], y, z + DIRS[k][2]); if (d?.name === "scaffolding") n = Math.min(n, Number(d.props.distance) + 1); }
+  return n;
+}
 const H = ["north", "south", "west", "east"];
 
 // Which way must the bot look, and which faces may it click, for a block to come out as wanted?
@@ -26,7 +32,7 @@ function rules(want) {
   else if (/_fence_gate$|^campfire$|^soul_campfire$/.test(name)) r.look = f;
   else if (/^(trapped_|copper_|.*_copper_)?chest$/.test(name)) { r.look = f && OPP[f]; r.chest = true; }
   else if (/anvil$/.test(name)) r.look = null;
-  else if (/^(wheat|carrots|potatoes|beetroots|(pumpkin|melon)_stem|nether_wart|sugar_cane|cactus|bamboo(_sapling)?|torchflower_crop|pitcher_crop|sweet_berry_bush|.*_sapling)$/.test(name)) r.faces = ["up"];
+  else if (/^(wheat|carrots|potatoes|beetroots|(pumpkin|melon)_stem|nether_wart|sugar_cane|cactus|bamboo(_sapling)?|torchflower_crop|pitcher_crop|sweet_berry_bush|.*_sapling|wither_rose)$/.test(name)) r.faces = ["up"];
   else if (name === "cocoa") { r.look = f; r.faces = [OPP[f]]; }
   else if (p.axis) r.faces = p.axis === "x" ? ["east", "west"] : p.axis === "z" ? ["north", "south"] : ["up", "down"];
   else if (/rod$|_shulker_box$|^shulker_box$|amethyst_(cluster|bud)$/.test(name)) r.faces = f ? [f] : null;
@@ -48,9 +54,9 @@ const LOOK = { north: [0, 0], south: [Math.PI, 0], west: [Math.PI / 2, 0], east:
 function points(d, face, half) {
   const [nx, ny, nz] = DIRS[face], out = [], boxes = d.boxes.length ? d.boxes : [[0, 0, 0, 1, 1, 1]];
   for (const b of boxes) {
-    const mid = (i, t) => b[i] + (b[i + 3] - b[i]) * t;
+    const mid = (i, t) => b[i] + ((i === 1 ? Math.min(1, b[4]) : b[i + 3]) - b[i]) * t;   // a fence is a block and a half high to walk into, but one block to click on
     for (const [u, v] of [[0.5, 0.5], [0.5, 0.25], [0.5, 0.8], [0.2, 0.5], [0.8, 0.5], [0.15, 0.15], [0.85, 0.85], [0.15, 0.85], [0.85, 0.15]]) {
-      const q = ny ? [mid(0, u), ny > 0 ? b[4] : b[1], mid(2, v)] : nx ? [nx > 0 ? b[3] : b[0], mid(1, v), mid(2, u)] : [mid(0, u), mid(1, v), nz > 0 ? b[5] : b[2]];
+      const q = ny ? [mid(0, u), ny > 0 ? Math.min(1, b[4]) : b[1], mid(2, v)] : nx ? [nx > 0 ? b[3] : b[0], mid(1, v), mid(2, u)] : [mid(0, u), mid(1, v), nz > 0 ? b[5] : b[2]];
       if (!ny && half && (half === "top") !== (q[1] > 0.5)) continue;
       out.push(q);
     }
@@ -81,27 +87,37 @@ function hit(b, c, a, d) {
   return lo;
 }
 
+// The block a face could be clicked on so that `want` comes out at t: { ref, d }, or null when that face won't do.
+function grip(at, r, o, want, t, face) {
+  const [nx, ny, nz] = DIRS[face], half = o.half ?? null; if (o.faces && !o.faces.includes(face)) return null;
+  if (half && !r.options && ny && (half === "top") !== (ny < 0)) return null;     // a slab or stair clicked from above is a bottom one
+  const ref = [t[0] - nx, t[1] - ny, t[2] - nz], d = at(...ref); if (!d || d.air || d.fluid || d.replaceable || d.unknown || /_bed$/.test(d.name) || !d.boxes.length) return null;   // never against a bed: it blows up in the End
+  if (/_slab$/.test(want.name) && d.name === want.name && ((d.props.type === "bottom" && face === "up") || (d.props.type === "top" && face === "down"))) return null;  // would turn it into a double slab
+  if (r.attach && !(d.sturdy[face] || face === "up" && d.rim && /rail$|^(repeater|comparator)$/.test(want.name) || ((face === "up" || face === "down") && d.post))) return null;
+  if (half && !ny && !points(d, face, half).length) return null;     // beside a top slab there is nothing to click for a bottom one
+  return { ref, d };
+}
+// Is there anything it can go against, from wherever? And the cells beside t where a block would do: a top slab needs one at its side.
+function ready(at, t, want) { if (want.name === "scaffolding" && scaffoldDistance(at, t) > 6) return false; const r = rules(want); return (r.options || [r]).some(o => FACES.some(([face]) => grip(at, r, o, want, t, face))); }
+const against = want => { const r = rules(want); return FACES.filter(([face, [, ny]]) => (r.options || [r]).some(o => !(o.faces && !o.faces.includes(face)) && !(o.half && !r.options && ny && (o.half === "top") !== (ny < 0)))).map(([, [a, b, c]]) => [-a, -b, -c]); };
+
 // The best way to put `want` at t = [x, y, z], standing with the feet at feet = [x, y, z].
 // at(x, y, z) -> facts of the block there (null: not loaded). tier 0: the clicked face is in plain
 // sight and looking at it gives the right direction. 1: it has to look away while clicking.
 // 2, 3: the same, but the face can't be seen from here (the server still takes it).
 function plan(at, feet, t, want, wantFacts, { maxTier = 0, partner = null, avoid = null, reach = REACH } = {}) {
-  const r = rules(want); let best = null;
+  const r = rules(want), poles = want.name === "scaffolding"; let best = null;
+  if (poles && scaffoldDistance(at, t) > 6) return null;
   const body = wantFacts.boxes.length > 0 && overlaps(feet, t, Math.min(1, Math.max(...wantFacts.boxes.map(b => b[4])))); if (body) return null;
   for (const o of r.options || [r]) {
-    const look = o.look ?? null, six = r.look6, half = o.half ?? null;
+    // The second half of a double chest turns the way the first one does, wherever the bot looks.
+    const look = partner ? null : o.look ?? null, six = r.look6, half = o.half ?? null;
     for (const [face, [nx, ny, nz]] of FACES) {
-      if (o.faces && !o.faces.includes(face)) continue;
-      if (half && !r.options && ny && (half === "top") !== (ny < 0)) continue;     // a slab or stair clicked from above is a bottom one
-      const ref = [t[0] - nx, t[1] - ny, t[2] - nz], d = at(...ref);
-      if (!d || d.air || d.fluid || d.replaceable || d.unknown || /_bed$/.test(d.name) || avoid?.(ref)) continue;   // never against a bed: it blows up in the End
-      if (!d.boxes.length) continue;
-      if (/_slab$/.test(want.name) && d.name === want.name && ((d.props.type === "bottom" && face === "up") || (d.props.type === "top" && face === "down"))) continue;  // would turn it into a double slab
-      if (r.attach && !(d.sturdy[face] || ((face === "up" || face === "down") && d.post))) continue;
+      const g = grip(at, r, o, want, t, face); if (!g || avoid?.(g.ref)) continue; const { ref, d } = g;
       const chestBeside = r.chest && ny === 0 && /chest$/.test(d.name) && d.name !== "ender_chest";
       if (partner && !(ref[0] === partner[0] && ref[1] === partner[1] && ref[2] === partner[2])) continue;
       if (!partner && chestBeside) continue;
-      const sneak = d.interactive || r.chest && want.name !== "ender_chest";
+      const sneak = d.interactive || poles && d.name === "scaffolding" || r.chest && want.name !== "ender_chest";
       const eye = [feet[0], feet[1] + (sneak ? SNEAK_EYE : EYE), feet[2]];
       for (const q of points(d, face, half && ny === 0 ? half : null)) {
         const p = [ref[0] + q[0], ref[1] + q[1], ref[2] + q[2]], v = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]], dist = Math.hypot(...v);
@@ -138,7 +154,9 @@ function partnerOf(want, t) {
 function stand(at, x, y, z) {
   const floor = at(x, y - 1, z), a = at(x, y, z), b = at(x, y + 1, z);
   if (!floor || !a || !b || floor.empty || floor.fluid || a.boxes.some(k => k[4] > 0.2) || b.boxes.length || a.fluid || b.fluid) return null;
-  if (floor.top > 1.01 || /^(cactus|magma_block|campfire|soul_campfire|sweet_berry_bush|fire|soul_fire|powder_snow)$/.test(floor.name) || /^(cactus|sweet_berry_bush|fire|soul_fire|powder_snow|cobweb|wither_rose)$/.test(a.name)) return null;
+  // An open trapdoor is a thin edge beside a hole: the pad of an enderman grinder is full of them, and a bot on its way over it fell in (test, 2026-12-31).
+  if (/_trapdoor$/.test(floor.name) && String(floor.props?.open) === "true") return null;
+  if (floor.top > 1.01 || /^(cactus|magma_block|campfire|soul_campfire|sweet_berry_bush|fire|soul_fire|powder_snow|composter|(water_|lava_|powder_snow_)?cauldron)$/.test(floor.name) || /^(cactus|sweet_berry_bush|fire|soul_fire|powder_snow|cobweb|wither_rose)$/.test(a.name)) return null;
   return [x + 0.5, y - 1 + floor.top, z + 0.5];
 }
-module.exports = { plan, rules, sight, partnerOf, stand, clear, lookDirs, overlaps, REACH, EYE };
+module.exports = { scaffoldDistance, ready, against, plan, rules, sight, partnerOf, stand, clear, lookDirs, overlaps, REACH, EYE };

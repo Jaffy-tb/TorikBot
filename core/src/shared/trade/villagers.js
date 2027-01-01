@@ -112,6 +112,18 @@ function findTradeButton(w) {
   }
   return byName;
 }
+// What the menu's information item says about the villager, in the plugin's own wording (an owner may have
+// changed it, then this stays empty): { job: "farmer", "none", "nitwit"..., baby }.
+const MENU_JOBS = new Set(["armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith"]);
+function menuFacts(w) {
+  const top = w.inventoryStart ?? w.slots.length;
+  for (let s = 0; s < top; s++) {
+    const lore = (Array.isArray(w.slots[s]?.components) ? w.slots[s].components : []).find(c => /^(minecraft:)?lore$/.test(c?.type))?.data; if (!Array.isArray(lore)) continue;
+    const text = lore.map(l => { try { return titleText(l) || ""; } catch { return ""; } }).join("\n"), job = /^\s*profession:\s*([a-z]+)/im.exec(text)?.[1].toLowerCase(); if (!job) continue;
+    return { job: job === "unemployed" || job === "none" ? "none" : MENU_JOBS.has(job) ? job : null, baby: /^\s*age stage:\s*(kid|baby)\b/im.test(text) };
+  }
+  return { job: null, baby: false };
+}
 function isBaby(bot, e) {
   const keys = bot.registry?.entitiesByName?.villager?.metadataKeys;
   const i = keys ? keys.indexOf("baby") : -1;
@@ -134,6 +146,7 @@ const CLOSE = 2.8, MAX_REACH = 4;
 function current(bot, entity, within = 2.5) {
   if (!entity) return null;
   if (entity.isValid !== false) return entity;
+  const again = bot.entities?.[entity.id]; if (again?.position && again.isValid !== false && (again.name === "villager" || isRealisticVillager(bot, again))) return again;   // sent again as the same one
   const at = entity.position;
   if (!at) return null;
   let best = null, bestD = Infinity;
@@ -145,11 +158,13 @@ function current(bot, entity, within = 2.5) {
   }
   return best;
 }
-// current(), waiting up to waitMs for the server to send the villager again.
+// current(), waiting up to waitMs for the server to send the villager again. In a hall its neighbour stands two blocks away: in the
+// moment a villager was away because its job changed, the bot read and used the neighbour's trades. So first only
+// one at the same place counts, and one a few steps off only when nobody came back there.
 async function live(bot, entity, waitMs = 3000) {
-  const end = Date.now() + waitMs;
+  const end = Date.now() + waitMs, wide = Date.now() + waitMs / 2;
   for (;;) {
-    const e = current(bot, entity);
+    const e = current(bot, entity, Date.now() < wide ? .9 : 2.5);
     if (e || Date.now() >= end) return e;
     await wait(250);
   }
@@ -195,7 +210,7 @@ async function openMerchant(bot, entity, { timeoutMs = 8000, alsoHold = () => fa
     try { await bot.lookAt(entity.position.offset(0, (entity.height || 1.95) * 0.85, 0), true); } catch {}
     // Two tries: a plain right-click, then a right-click at a point on the villager
     // (what the vanilla client sends first), in case the server wants that one.
-    let w = null;
+    let w = null, about = null;
     for (let attempt = 1; attempt <= 2 && !w; attempt++) {
       const got = new Promise(res => bot.once("windowOpen", res));
       let t;
@@ -209,14 +224,14 @@ async function openMerchant(bot, entity, { timeoutMs = 8000, alsoHold = () => fa
     if (!/merchant|villager/i.test(String(w.type))) {
       // RealisticVillagers: its menu opened. Click its Trade button; the server swaps the
       // menu for the real trading window.
-      const btn = findTradeButton(w);
+      const btn = findTradeButton(w); about = menuFacts(w);
       const title = titleText(w.title) || String(w.type);
       if (!btn) {
         const items = []; for (let s = 0; s < (w.inventoryStart ?? 0); s++) if (w.slots[s]) items.push(`${s}: ${itemLabel(w.slots[s])}${customId(w.slots[s]) ? ` [${customId(w.slots[s])}]` : ""}`);
         inv.closeWin(bot, w);
         throw new Error(`a "${title}" window opened instead of the villager's trades, with no Trade button (items: ${items.slice(0, 12).join("; ") || "none"})`);
       }
-      if (btn.kind === "no-trades") { inv.closeWin(bot, w); throw Object.assign(new Error("has no trades left (the menu shows Empty trades)"), { code: "NO_TRADES" }); }
+      if (btn.kind === "no-trades") { inv.closeWin(bot, w); throw Object.assign(new Error("has no trades left (the menu shows Empty trades)"), { code: "NO_TRADES", about }); }
       const got = new Promise(res => bot.once("windowOpen", res));
       let t;
       await speed.wait(bot, "click", 250);
@@ -230,7 +245,7 @@ async function openMerchant(bot, entity, { timeoutMs = 8000, alsoHold = () => fa
     while (!offersBy.has(w.id) && Date.now() < end) await wait(100);
     const packet = offersBy.get(w.id);
     if (!packet) { inv.closeWin(bot, w); throw new Error("the villager opened but its offers never arrived (they may not decode on this version)"); }
-    return { window: w, offers: parseOffers(bot, packet) };
+    return { window: w, offers: parseOffers(bot, packet), about };
   } finally { c.removeListener("trade_list", onTrades); c.removeListener("open_window", onOpen); }
 }
 
@@ -331,7 +346,8 @@ async function tradeVillager(bot, entity, { match, check = () => {}, maxTrades =
       // Also one at a time when the inventory can't hold every trade the payment covers:
       // a shift-click would fill it and leave payment that drops when the window closes.
       if (shared || maxTrades - result.trades < covers || fit < covers) {
-        const free = inv.playerSlots(w).find(s => !w.slots[s]) ?? inv.playerSlots(w).find(s => sameOut(w.slots[s]) && w.slots[s].count + (offer.out.count || 1) <= stackMax(w.slots[s]));
+        // Onto a stack of the same first: an empty slot for each one filled a bag with 24 single emeralds (2026-12-31).
+        const own = inv.playerSlots(w), it = w.slots[2] || offer.out.raw || offer.out, free = own.find(s => sameOut(w.slots[s]) && extra(w.slots[s]) === extra(it) && w.slots[s].count + (offer.out.count || 1) <= stackMax(w.slots[s])) ?? own.find(s => !w.slots[s]);
         if (free == null) { result.status = "full"; break; }
         await click(2, 0);
         await speed.wait(bot, "click", 150);

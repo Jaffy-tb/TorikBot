@@ -17,7 +17,7 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
   let fly = null;           // { how, speed, wet, points, i, done, sunk, pulls, lost, last }
   let led = null;           // the next steps of its route when it left the ground
   let abilities = 0, asked = 0, askedWhy = null;
-  let stands = [], cell = "", peak = null, inLava = 0, cushionUntil = null, graceUntil = 0, saving = false, taken = false, complained = 0, over = false, stood = false;
+  let stands = [], cell = "", peak = null, inLava = 0, cushionUntil = null, graceUntil = 0, saving = false, taken = false, complained = 0, over = false, stood = false, left = null, toldFall = -Infinity, movedAt = -Infinity;
   const pilot = { air, get ready() { return !!ready(); }, get arrived() { return stood && !!ready(); }, get flying() { return !!fly; }, get saving() { return saving; }, get how() { return fly?.how || null; }, pulls: 0, saved: 0 };
   const me = () => bot.entity?.position;
   const world = () => String(bot.game?.dimension || "");
@@ -228,13 +228,21 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     }
     return null;
   }
+  // Combat's NoFall takes the damage out of a fall. catch.js knows whether that can be trusted.
+  const noFall = () => { try { return bot.torikCatch?.noFall ? bot.torikCatch.noFall() : !!combat()?.noFall?.(id()); } catch { return false; } };
+  // Such a fall costs nothing, but a bot shouldn't walk into one: what it was doing when it left the ground. No places.
+  function sayFall(deep) {
+    if (clock() - toldFall < 30000) return; toldFall = clock();
+    const s = led?.[0], from = left || {}, moved = (clock() - movedAt) / 1000;
+    log("info", `Falls about ${Math.round(deep)} blocks; NoFall takes care of it. It left the ground ${from.digs ? `while digging ${from.digs}` : s ? `on a walk${s.kind ? ` (${s.kind})` : ""}, next step ${Math.round(Math.abs(s.y - from.y))} ${s.y < from.y - 0.5 ? "lower" : s.y > from.y + 0.5 ? "higher" : "up or down"}` : "without a walk"}${moved < 60 ? `, ${Math.round(moved)} s after the server moved it` : ""}`);
+  }
   // Every tick on foot. A fall is let be until it would kill: then the bot flies back to where it stood.
   function watch() {
     const e = bot.entity, p = e.position;
     if (!ready()) { inLava = 0; cushionUntil = null; peak = e.onGround || peak === null ? p.y : Math.max(peak, p.y); return; }
     if (e.isInLava) { if (++inLava >= 3) return danger("lava"); } else inLava = 0;
     if (e.onGround || e.isInWater || e.elytraFlying || bot.vehicle) { peak = p.y; if (e.onGround) { stood = true; cushionUntil = graceUntil = 0; remember(); } led = null; return; }
-    if (!led) { try { led = bot.torikWalking?.ahead?.() || []; } catch { led = []; } }   // first moment off the ground: the next step is the one that led over the edge
+    if (!led) { left = { y: p.y, digs: bot.targetDigBlock?.name || "" }; try { led = bot.torikWalking?.ahead?.() || []; } catch { led = []; } }   // first moment off the ground: the next step is the one that led over the edge
     if (peak === null || p.y > peak) peak = p.y;
     const fallen = peak - p.y;
     if (fallen < 3 || e.velocity.y > -0.3) return;
@@ -245,7 +253,7 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
     if (u.kind === "lava") return danger("lava");
     if (u.kind !== "ground") return;
     const hurt = Math.ceil(peak - u.y - 3), kills = hurt >= (bot.health ?? 20), soft = !kills && hurt > 0 && (clock() < graceUntil || (clock() < cushionUntil && !!how({ rescue: true })));
-    if (!soft && (!kills || combat()?.hasNoFall?.(id()))) return;
+    if (!soft && (!kills || noFall())) { if (kills) sayFall(peak - u.y); return; }
     danger(soft ? "end of a flight" : "deadly fall");
   }
   function danger(what) {
@@ -341,7 +349,7 @@ function createPilot(bot, { permit, log = () => {}, tell = () => {}, walker = nu
   const onTick = () => { if (!bot.entity) return; if (cushionUntil === null && ready()) cushionUntil = clock() + 30000; if (fly) step(); else watch(); };
   function onForced() {
     const p = me(); if (!p) return;
-    const was = fly?.last; peak = p.y; cell = "";
+    const was = fly?.last; peak = p.y; cell = ""; movedAt = clock();
     if (!fly) return;
     const d = was ? was.distanceTo(p) : 0;
     if (d > TELEPORTED || !was) { fly.sunk = 0; const f = fly; if (saving) taken = true; leave("moved"); if (f.how === "plain") graceUntil = clock() + 10000; return; }

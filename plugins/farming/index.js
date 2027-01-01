@@ -13,6 +13,19 @@ const clock = require("./src/clock");
 const baseFarms = require("./src/base-farms");
 let stopAll = () => {}, unhook = () => {};
 
+// The fields in the base of a crew on its own: the crew looks after them by itself (src/base-farms.js).
+function crewFields(ctx, { s, live, info, online, shared, each = () => {} }) {
+  const has = (fn, id) => { try { return !!fn?.(id); } catch { return false; } };
+  const bases = baseFarms.create({ shared: () => shared, live: id => online(id)() ? live.get(id) : null, on: () => s.bases(), nameOf: id => info(id)?.name || `bot ${id}`, log: (l, t) => ctx.log(l, t),
+    finder: bot => { const F = require("./src/core-lib")("finder"); return Object.assign(o => F.findBlocks(bot, o), { get lastTruncated() { return F.findBlocks.lastTruncated; } }); },
+    busy: id => !!s.bots()[id] || ctx.bots.isStorageBot?.(id) || has(shared.controller?.busy, id) || ["isHiding", "isFleeing", "isEscaping", "isRegearing"].some(k => has(shared.combat?.[k], id)) || Object.entries(shared.jobs || {}).some(([n, j]) => !["farming", "building"].includes(n) && has(j?.has, id)),
+    runner: ({ id, ...job }) => createRunner({ ...job, id, online: online(id), goals: ctx.bot.goals, notify: (text, kind) => ctx.bots.notify(id, text, kind), log: (level, msg) => ctx.log(level, `[${info(id)?.name || id}] ${msg}`) }) });
+  ctx.schedule?.every?.(30000, () => { try { bases.check(); } catch (e) { ctx.log("warn", `Farming: the fields of a crew: ${e.message}`); } each(bases); });
+  return bases;
+}
+// How the page shows them: by name, not by number.
+const shown = (bases, info) => bases.view().map(f => ({ ...f, by: f.by == null ? null : info(f.by)?.name || `bot ${f.by}` }));
+
 module.exports = {
   name: "farming",
   description: "Crop farming: harvest ripe crops between two corners, replant, keep stock targets, deliver to storage or farm chests.",
@@ -32,14 +45,11 @@ module.exports = {
       return { index: Math.max(0, on.indexOf(id)), count: Math.max(1, on.length) };
     };
 
-    // The fields in the base of a crew on its own: the crew looks after them by itself (src/base-farms.js).
-    const has = (fn, id) => { try { return !!fn?.(id); } catch { return false; } };
-    const bases = baseFarms.create({ shared: () => shared, live: id => online(id)() ? live.get(id) : null, on: () => s.bases(), nameOf: id => info(id)?.name || `bot ${id}`, log: (l, t) => ctx.log(l, t),
-      finder: bot => { const F = require("./src/core-lib")("finder"); return Object.assign(o => F.findBlocks(bot, o), { get lastTruncated() { return F.findBlocks.lastTruncated; } }); },
-      busy: id => !!s.bots()[id] || ctx.bots.isStorageBot?.(id) || has(shared.controller?.busy, id) || ["isHiding", "isFleeing", "isEscaping", "isRegearing"].some(k => has(shared.combat?.[k], id)) || Object.entries(shared.jobs || {}).some(([n, j]) => !["farming", "building"].includes(n) && has(j?.has, id)),
-      runner: ({ id, bot, farm, memory, once }) => createRunner({ bot, id, farm, memory, once, online: online(id), goals: ctx.bot.goals, notify: (text, kind) => ctx.bots.notify(id, text, kind), log: (level, msg) => ctx.log(level, `[${info(id)?.name || id}] ${msg}`) }) });
+    const bases = crewFields(ctx, { s, live, info, online, shared });
     endShifts = bases.stop;
-    ctx.schedule?.every?.(30000, () => { try { bases.check(); } catch (e) { ctx.log("warn", `Farming: the fields of a crew: ${e.message}`); } });
+    // Those of crews that run in a thread of their own (tend(ctx) below), for the page.
+    const far = new Map(); ctx.threads?.on?.("fields", x => { far.set(x.of, { at: Date.now(), fields: x.fields || [] }); });
+    const farFields = () => [...far.values()].filter(x => Date.now() - x.at < 90000).flatMap(x => x.fields);
 
     const paused = new Set();
     function startRunner(id) {
@@ -88,6 +98,8 @@ module.exports = {
       resume: id => { if (bases.has(id)) return bases.resume(id); paused.delete(id); if (s.bots()[id]) startRunner(id); },   // it walks or teleports back to the farm itself
       requestTrip: id => { const r = runners.get(id); if (!r) return false; r.requestTrip(); return true; },
       dumpTrip: (id, reason) => { const r = runners.get(id); return r ? r.requestTrip(reason) : null; },
+      // Night, nothing ripe and full stocks are no fault; a field it can't get at is.
+      progress: id => { const r = runners.get(id)?.state || bases.viewOf(id); return r ? { n: r.harvested + r.planted + r.picked + r.delivered, on: !(["night", "stocked"].includes(r.status) || r.status === "waiting" && !/couldn't reach/.test(r.detail)), doing: r.detail || r.status } : null; },
       // Plain Drop inventory trips leave seeds with a farmer, so it can replant.
       keep: (item, id) => { const f = s.farm(s.bots()[id]); return !!f && Object.entries(f.crops).some(([n, c]) => c.on && crops.CROPS[n].seed === item.name && crops.CROPS[n].item !== item.name); }
     };
@@ -139,7 +151,7 @@ module.exports = {
     }
     const view = () => ({
       crops: Object.fromEntries(Object.entries(crops.CROPS).map(([n, c]) => [n, { label: c.label, item: c.item, seed: c.seed || null, kind: c.kind }])),
-      defaults: store.FARM_DEFAULTS, bases: { on: s.bases(), fields: bases.view().map(f => ({ ...f, by: f.by == null ? null : info(f.by)?.name || `bot ${f.by}` })) },
+      defaults: store.FARM_DEFAULTS, bases: { on: s.bases(), fields: [...shown(bases, info), ...farFields()] },
       plugins: { inventoryDrop: !!shared.homeDump?.run, dropWithCrops: !!shared.homeDump?.supportsDump, storage: !!shared.storage?.totals },
       farms: s.farms().map(f => ({ ...f, missing: store.missing(f), stock: stockView(f), bots: Object.entries(s.bots()).filter(([, x]) => x === f.id).map(([b]) => Number(b)) })),
       bots: ctx.bots.list().map(b => {
@@ -189,6 +201,16 @@ module.exports = {
       if (!r) throw fail(409, "That bot isn't farming right now");
       r.requestTrip("you asked it to");
     }));
+  },
+  // In a thread with the bots of a base with its own storage (core/src/threads/group.js) the farms of the Farming page aren't
+  // worked, those are the main program's. But the crew there has to harvest its own fields: without this nobody did.
+  tend(ctx) {
+    const s = store.create(ctx.db), live = new Map(), shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {}, info = id => ctx.bots.list().find(b => b.id === id), online = id => () => info(id)?.state?.status === "online" && !!live.get(id)?.entity;
+    const bases = crewFields(ctx, { s, live, info, online, shared,
+      each: b => { if (!s.bases()) b.stop(); ctx.threads?.tell?.("fields", { of: process.pid + ":" + require("worker_threads").threadId, fields: shown(b, info) }); } });
+    stopAll = bases.stop; ctx.bots.onConnect((bot, b) => { live.set(b.id, bot); clock.watch(b.id, bot); bot.once("end", () => { if (live.get(b.id) === bot) { live.delete(b.id); bases.gone(b.id); } }); });
+    shared.jobs = shared.jobs || {}; shared.jobs.farming = { label: "Farming", kind: "ongoing", has: id => bases.has(id), pause: async id => bases.pause(id), resume: id => bases.resume(id), requestTrip: () => false, dumpTrip: () => null, keep: () => false };
+    shared.farming = { bases: () => bases.view(), grows: build => bases.grows(build), tends: () => bases.tends(), isFarming: id => bases.has(id), crops: () => crops.CROPS };
   },
   shutdown() { stopAll(); try { unhook(); } catch {} }
 };

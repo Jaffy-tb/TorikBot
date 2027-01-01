@@ -6,7 +6,8 @@ const { Vec3 } = require("vec3");
 const FIGHT_MS = 1500;
 const SWORD_CHARGE = 0.65, SWEEPS_ABOVE = 0.88;   // a sword sweeps only above 90% charge
 const REST_MS = 120000, HITS_ARMED = 25, HITS_BARE = 80;
-const CHASE_TO = 2, STUCK_MS = 6000, CHASE_MS = 20000;
+const CHASE_TO = 2, STUCK_MS = 6000, CHASE_MS = 20000, LOOK_MS = 1000;
+const SHOOTS_FROM = 20;   // a guard goes this far for what hurts its ward: archers keep their distance
 
 module.exports = function createAura(guard) {
   const { bot, hands } = guard;
@@ -77,6 +78,7 @@ module.exports = function createAura(guard) {
   // ---- the tick ----
   function waitingFor() {
     if (guard.eating()) return "waiting: eating";
+    if (bot.entity?.elytraFlying) return "waiting: gliding";   // a look at a mob would steer it there
     if (switching || hands.busy) return "waiting: switching items";
     if (bot.currentWindow) return `waiting: a ${String(bot.currentWindow.type || "").replace(/^minecraft:/, "") || "container"} window is open`;
     if (bot.usingHeldItem) return "waiting: using its held item";
@@ -132,15 +134,36 @@ module.exports = function createAura(guard) {
   function gone(e) { struck.delete(e.id); resting.delete(e.id); if (chase?.entity === e) endChase(); }
 
   // ---- Defend ----
+  // What it looks after: the bot itself, or what another plugin has it guard. auraWard() says
+  // { position, radius } each time, or null while there is nothing to look after.
+  function ward(o) {
+    const w = o.auraWard?.();
+    return w?.position ? { position: w.position, radius: w.radius, slack: 4, other: true } : { position: bot.entity.position, radius: o.defendRadius, slack: 8, other: false };
+  }
+  const mostOf = (e, w) => w.other && creatures.wantsIt(e) ? Math.max(w.radius, SHOOTS_FROM) : w.radius;
+  const after = e => creatures.kindOf(e) === "hostile" && e.name !== "creeper";
+  // Whom to go after, nearest to the ward first. A guard also goes for creepers, and for what attacked its ward.
+  function intruder(o, w, from) {
+    if (!w.other) return guard.mobs.within(w.radius, e => after(e) && Math.abs(e.position.y - bot.entity.position.y) <= 6 && allowed(e, o)).slice(0, 4).find(f => f.distance <= 3 || sees(from, f.entity))?.entity;
+    const wanted = e => { const k = creatures.kindOf(e); return (k === "hostile" || k === "player" || creatures.wantsIt(e)) && Math.abs(e.position.y - w.position.y) <= 6 && e.position.distanceTo(w.position) <= mostOf(e, w) && allowed(e, o); };
+    const reach = Math.max(w.radius, SHOOTS_FROM) + w.position.distanceTo(bot.entity.position), eyes = w.position.offset(0, 1.62, 0);
+    return [...guard.mobs.within(reach, wanted), ...(o.auraPlayers ? guard.people.within(reach, wanted) : [])].map(f => ({ ...f, off: f.entity.position.distanceTo(w.position) }))
+      .sort((a, b) => a.off - b.off).slice(0, 6).find(f => f.distance <= 3 || f.off <= 3 || sees(from, f.entity) || sees(eyes, f.entity))?.entity;
+  }
+  const start = (entity, t) => { chase = { entity, closest: entity.position.distanceTo(bot.entity.position), gainedAt: t, since: t, lookedAt: t, goalAt: 0, goal: null }; };
   function follow(o) {
     if (!o.auraDefend || guard.options.flight || bot.torikHold || !bot.pathfinder) return endChase();
-    const t = Date.now(), from = eye();
-    if (!chase || !allowed(chase.entity, o) || chase.entity.position.distanceTo(bot.entity.position) > o.defendRadius + 8) {
+    const t = Date.now(), from = eye(), w = ward(o);
+    if (!chase || !allowed(chase.entity, o) || chase.entity.position.distanceTo(w.position) > mostOf(chase.entity, w) + w.slack) {
       endChase();
-      const found = guard.mobs.within(o.defendRadius, e => creatures.kindOf(e) === "hostile" && e.name !== "creeper" && Math.abs(e.position.y - bot.entity.position.y) <= 6 && allowed(e, o))
-        .slice(0, 4).find(f => f.distance <= 3 || sees(from, f.entity));
+      const found = intruder(o, w, from);
       if (!found) return null;
-      chase = { entity: found.entity, closest: found.distance, gainedAt: t, since: t, goalAt: 0, goal: null };
+      start(found, t);
+    } else if (w.other && t - chase.lookedAt >= LOOK_MS) {
+      // Something else got to the ward meanwhile: that goes first.
+      chase.lookedAt = t;
+      const found = intruder(o, w, from), off = e => e.position.distanceTo(w.position);
+      if (found && found !== chase.entity && off(found) < off(chase.entity) - 4) { endChase(); start(found, t); }
     }
     const d = chase.entity.position.distanceTo(bot.entity.position);
     if (d <= chase.closest - 0.5) { chase.closest = d; chase.gainedAt = t; }

@@ -28,7 +28,7 @@ const PF_LISTENER_SHA1 = "ce61809448150f1a430fe0492a7f3696279ef7fb";
 const CLIMB = /^(?:ladder|vine|scaffolding|(?:twisting|weeping|cave)_vines(?:_plant)?)$/;
 const WET = /^(?:water|lava|bubble_column)$/;
 const stats = { installed: 0, notFound: 0, seen: 0, skipped: { ownDig: 0, opened: 0 }, would: { ownDig: 0, opened: 0 }, kept: {}, finished: 0,
-  dropCuts: { partial: 0, noPath: 0, timeout: 0, would: 0, nodes: 0, maxDrop: 0 } };
+  dropCuts: { partial: 0, noPath: 0, timeout: 0, would: 0, nodes: 0, maxDrop: 0 }, traps: 0 };
 try { require("./path-budget").stats.routeResets = stats; } catch {}
 
 const idsByRegistry = new WeakMap();
@@ -240,11 +240,68 @@ function cutDrops(bot, results) {
   }
   return 0;
 }
+// rc.187: the same for drops of 2 or 3 blocks that lead onto a ledge, a balcony or into a pit with no way on: a small
+// piece of ground (up to SMALL places) that has neither the goal nor a way back. Bots that searched long for their way through
+// a building walked towards the goal meanwhile and jumped onto such a ledge, and from there nothing led anywhere.
+// The unfinished route ends before the drop, and for TRAP_MS the searches of this bot keep out of that piece.
+const SMALL = 200, TRAP_MS = 120000, AHEAD = 24;
+const cellOf = n => { const [x, y, z] = String(n.hash || "").split(",").map(Number); return [x, y, z].every(Number.isInteger) ? { x, y, z } : { x: Math.floor(n.x), y: Math.floor(n.y), z: Math.floor(n.z) }; };
+const name = c => `${c.x},${c.y},${c.z}`;
+// The places a bot can get to from `land`, when they are few and neither the goal nor `edge` (where it came from) is one; else null.
+function closedIn(moves, land, edge, goal) {
+  const Move = require("mineflayer-pathfinder/lib/move"), seen = new Map([[name(land), land]]), open = [new Move(land.x, land.y, land.z, 0, 0)];
+  const far = c => Math.abs(c.x - edge.x) + Math.abs(c.z - edge.z) - (c.y - edge.y);
+  while (open.length) {
+    let k = 0; for (let i = 1; i < open.length; i++) if (far(open[i]) < far(open[k])) k = i;   // the way back first: it settles most cases at once
+    const n = open.splice(k, 1)[0]; if (goal?.isEnd?.(n)) return null;
+    for (const m of moves.getNeighbors(n)) {
+      const h = name(m); if (m.y >= edge.y || seen.has(h)) { if (m.y >= edge.y) return null; continue; }
+      if (seen.size >= SMALL) return null;
+      seen.set(h, m); open.push(m);
+    }
+  }
+  return [...seen.values()];
+}
+// What a step into such a place costs: too much, unless the bot is in one already.
+function trapped(bot, t, b) {
+  const u = t.until.size && b?.position ? t.until.get(name(b.position)) : 0; if (!u || u <= Date.now()) return 0;
+  const p = bot.entity?.position; return p && t.until.has(name(cellOf({ x: p.x, y: p.y + 0.01, z: p.z }))) ? 0 : 101;
+}
+function avoidTraps(bot, results, goal = bot.pathfinder?.goal, now = Date.now()) {
+  if (!switches.on.partialDropGuard || !results || !["partial", "noPath", "timeout"].includes(results.status) || !results.path?.length || !bot.entity) return 0;
+  const pf = bot.pathfinder, moves = pf?.movements; if (!moves?.getNeighbors) return 0;
+  const t = bot.torikTraps ||= { until: new Map(), known: new Map() }, path = results.path; let from = cellOf({ x: bot.entity.position.x, y: bot.entity.position.y + 0.01, z: bot.entity.position.z });
+  if (t.known.size > 300) t.known.clear();
+  for (let i = 0; i < path.length && (i < AHEAD || results.status !== "partial"); i++) {
+    const n = cellOf(path[i]);
+    if (from.y - n.y >= 2 && !path[i].toBreak?.length && !path[i].toPlace?.length) {
+      const k = name(n); let old = t.known.get(k);
+      if (!old || old.goal !== goal || now > old.until) { const cells = closedIn(moves, n, from, goal); t.known.set(k, old = { cells, goal, until: now + (cells ? TRAP_MS : 20000) }); }
+      if (old.cells) {
+        // Also the air above it, up to where the bot would step off or to whatever lies across it, such as a bridge.
+        if (t.until.size > 5000) t.until.clear();
+        for (const c of old.cells) for (let y = c.y; y <= from.y; y++) { if (y > c.y && bot.blockAt(new Vec3(c.x, y, c.z), false)?.boundingBox === "block") break; t.until.set(`${c.x},${y},${c.z}`, old.until); }
+        if (!moves.exclusionAreasStep.some(r => r.torikTraps === t)) moves.exclusionAreasStep.push(Object.assign(b => trapped(bot, t, b), { torikTraps: t }));
+        const cut = path.length - i; stats.traps++;
+        if (i > 0) path.length = i; else path.splice(0, path.length, stayNode(bot.entity.position, path[0]));
+        return cut;
+      }
+    }
+    from = n;
+  }
+  return 0;
+}
+// A goal in such a place itself: it is no trap then.
+function forgetTraps(bot, goal) {
+  const t = bot.torikTraps; if (!t?.until.size || !goal?.isEnd) return;
+  for (const [k, v] of t.known) if (v.cells?.some(c => { try { return goal.isEnd(c); } catch { return true; } })) { t.until.clear(); t.known.clear(); return; }
+}
 // First on path_update (before any goto's own listener, which is added at each goto).
 function guardDrops(bot) {
   if (!bot || bot.torikDropGuard || typeof bot.on !== "function") return false;
   bot.torikDropGuard = true;
-  bot.on("path_update", r => { try { cutDrops(bot, r); } catch {} });
+  bot.on("path_update", r => { try { cutDrops(bot, r); avoidTraps(bot, r); } catch {} });
+  bot.on("goal_updated", g => forgetTraps(bot, g));
   return true;
 }
 
@@ -257,4 +314,4 @@ function install(bot) {
   return true;
 }
 
-module.exports = { install, wrap, judge, finish, nearRoute, underRoute, track, cutDrops, guardDrops, stayNode, stats, PF_LISTENER_SHA1, DROP_LIMIT };
+module.exports = { install, wrap, judge, finish, nearRoute, underRoute, track, cutDrops, avoidTraps, closedIn, guardDrops, stayNode, stats, PF_LISTENER_SHA1, DROP_LIMIT };

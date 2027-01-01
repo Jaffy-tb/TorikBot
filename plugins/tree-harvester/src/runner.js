@@ -242,7 +242,7 @@ function createRunner(o) {
       while (last && Date.now() - quiet < patience && Date.now() - began < 5000) {
         await run.pause(150);
         const now = t.logs.filter(q => still(t, q)).length;
-        if (now < last) { state.logs += last - now; last = now; quiet = Date.now(); if (!state.fells) { state.fells = true; log("info", "this axe fells whole trees"); } }
+        if (now < last) { state.logs += last - now; globalThis.TorikBotShared?.tally?.(o.id, "mined", t.name, last - now); last = now; quiet = Date.now(); if (!state.fells) { state.fells = true; log("info", "this axe fells whole trees"); } }
       }
     }
     return true;

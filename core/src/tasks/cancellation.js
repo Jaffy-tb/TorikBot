@@ -46,5 +46,15 @@ async function bounded(fn,ms,message,{grace=0,onAbandon}={}){
 }
 function abortSession(bot,reason){const connection=require('../bot/connection');if(connection.getBot()===bot)connection.resetSession?.(bot,reason);}
 function network(fn,ms,message,bot,{grace=GRACE_MS}={}){return bounded(fn,ms,message,{grace,onAbandon:e=>abortSession(bot,e.message)});}
-function sleep(ms,{interruptible=true}={}){if(!interruptible)return new Promise(r=>setTimeout(r,ms));let timer;return bounded(()=>new Promise(r=>{timer=setTimeout(r,ms);}),ms+1000,'Wait timed out',{onAbandon:()=>clearTimeout(timer)});}
+// rc.193: one timer and nothing that could run out. It used to be bounded() with a limit of a second more, and when
+// the program was busy for that long right at the start, the limit came first: "Wait timed out", and the task failed.
+function sleep(ms,{interruptible=true}={}){
+ const signal=interruptible?cur()?.controller.signal:null;
+ return new Promise((resolve,reject)=>{
+  let timer;const stop=()=>{clearTimeout(timer);reject(new CancelledError());};
+  if(signal?.aborted)return stop();
+  timer=setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve();},Math.max(0,Number(ms)||0));
+  signal?.addEventListener('abort',stop,{once:true});
+ });
+}
 module.exports={activity,current,list,begin,end,request,requested,check,navigationCheck,critical,bounded,network,sleep,abortSession,GRACE_MS,CancelledError};

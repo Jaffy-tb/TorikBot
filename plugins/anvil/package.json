@@ -1,6 +1,6 @@
 {
   "name": "torikbot-anvil",
-  "version": "1.2.20",
+  "version": "1.2.21",
   "private": true,
   "description": "Auto anvil: combines enchanted books of one enchantment pairwise up to the level you ask for (custom-enchant servers where two books of a level make the next), farming XP with the XP farm plugin.",
   "main": "index.js",

@@ -5,7 +5,7 @@ const flags = { core_path_budget: 'off', core_path_block_memo: 'off' };
 const setFlags = f => { Object.assign(flags, f); pb.install({ readFlag: k => flags[k] }); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-test('the budget is on when nothing is set, and a set "off" stays off', async () => {
+test('the budget and the memo are on when nothing is set, and a set "off" stays off', async () => {
   let set = { core_path_budget: '"off"', core_path_block_memo: 'off' };
   assert.deepEqual(pb.install({ readFlag: k => set[k] ?? null }), { astar: true, movements: true, physics: true });
   const AStar = require('mineflayer-pathfinder/lib/astar');
@@ -15,7 +15,7 @@ test('the budget is on when nothing is set, and a set "off" stays off', async ()
   assert.deepEqual(pb.flags(), { budget: false, shared: true, memo: false, keep: true, lite: true, weight: 1 });
   assert.equal(pb.stats.skipped, 0, 'nothing skipped while off');
   set = {}; pb.install({ readFlag: k => set[k] ?? null }); a.compute(); a.compute();
-  assert.deepEqual([pb.flags().budget, pb.flags().memo], [true, false]); assert.ok(pb.stats.skipped > 0, 'the second step of the same turn waits');
+  assert.deepEqual([pb.flags().budget, pb.flags().memo], [true, true]); assert.ok(pb.stats.skipped > 0, 'the second step of the same turn waits');
 });
 
 test('install patches the pathfinder once', () => {

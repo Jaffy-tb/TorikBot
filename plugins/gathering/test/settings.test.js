@@ -10,7 +10,7 @@ test("defaults are the documented ones", () => {
     resources: [], where: "here", location: null, rtpCommand: "/rtp", teleportWaitSeconds: 10, quantity: 0, searchRadius: 64, mineMode: "xray", onlyExposed: false, explore: true,
     branchY: null, minY: null, maxY: null, healthThreshold: 8, emergencyCommand: "", healthyAt: 16, regainSeconds: 45, eatAt: 14, homeMethod: "command", homeCommand: "/home", homePosition: null,
     chestRadius: 8, dumpChests: [], foodChests: [], foodToCarry: 32, keepBlocks: 64, keepItems: ["totem_of_undying"], onlyWanted: true, dropUnwanted: "full", whenFull: "home", noGhostBlocks: true, avoidDanger: true,
-    healSeconds: 120, afterHome: "start", biomes: [], rtpIfNoneMinutes: 0, homeAfter: 0, fortuneCombine: true, fortuneMinLevel: 0, fortuneMaxLevel: 15, fortuneCombinesPerTrip: 4
+    healSeconds: 120, afterHome: "start", biomes: [], rtpIfNoneMinutes: 0, homeAfter: 0, fortuneCombine: true, fortuneMinLevel: 0, fortuneMaxLevel: 15, fortuneCombinesPerTrip: 4, nether: true, netherCommand: ""
   });
 });
 test("lists, points and numbers are read in every accepted form", () => {

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-shop",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "private": true,
   "description": "Works the server's /shop: reads what it sells and buys and for how much, and buys or sells for jobs that you allow to.",
   "main": "index.js",

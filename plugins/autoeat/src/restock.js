@@ -7,6 +7,8 @@
 // storage network": the bot opens the chest itself and tells the storage plugin what the
 // chest holds afterwards, so the counts stay right).
 // Nothing close by (Food chest within walkMax, storage chest within storageRange): /home first.
+// Chests known to hold food always come first, also a Food chest a longer walk away. Chests around
+// home that nobody has looked into yet come last, and those known to hold none aren't opened at all.
 const { Vec3 } = require("vec3");
 const food = require("./food");
 const clicks = require("./clicks");
@@ -15,6 +17,8 @@ const teleport = require("./teleport");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const CONTAINERS = ["chest", "trapped_chest", "barrel"];
 const NOT_FROM = new Set(["dropoff", "bringto", "destination", "ignore"]);   // never take food out of these
+const FAR_FOOD = 160;     // on a food trip, a Food chest up to this far is walked to when nothing closer has food
+const EMPTY_MS = 10 * 60000;   // a chest nobody keeps track of that held no food: not opened again for this long
 const RAW_AT_MOST = 24;   // raw food a bot takes along when there is nothing cooked
 const fmt = p => `${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}`;
 const GEAR = /_(pickaxe|axe|shovel|hoe|sword)$|^(shears|fishing_rod|bow|crossbow|trident|mace|shield|flint_and_steel)$/;
@@ -25,8 +29,19 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
   const ownStorages = bot => { const s = shared().storages, id = s?.idOfBot(bot); return id != null && s.idOf(id) != null ? { db: s.db(id), shared: s.shared(id) } : null; };
   function registered(bot) {
     const from = ownStorages(bot)?.db || db; if (!from) return [];
-    try { return from.prepare("SELECT id,x,y,z,role,name,detected_name FROM chests WHERE enabled=1").all(); } catch { return []; }
+    const rows = more => from.prepare(`SELECT id,x,y,z,role,name,detected_name${more} FROM chests WHERE enabled=1`).all();
+    try { return rows(",last_scanned_at"); } catch { try { return rows(""); } catch { return []; } }
   }
+  // What the storage index knows of a registered chest: "ready", "raw" or "none"; null when nobody has looked into it.
+  function contents(bot, cfg) {
+    const from = ownStorages(bot)?.db || db, has = new Map(), names = [...food.allowedSet(cfg, bot)].filter(n => !food.GOLDEN.has(n)); let known = false;
+    if (from && names.length) try {
+      for (const r of from.prepare(`SELECT DISTINCT chest_id, item_name FROM chest_contents WHERE item_name IN (${names.map(() => "?").join(",")})`).all(...names)) if (!food.isRaw(r.item_name, cfg)) has.set(r.chest_id, "ready"); else if (!has.has(r.chest_id)) has.set(r.chest_id, "raw");
+      known = true;
+    } catch {}
+    return r => r && known && r.last_scanned_at ? has.get(r.id) || "none" : null;
+  }
+  const emptySeen = new Map(), at = p => `${p.x},${p.y},${p.z}`;   // chests without a row that held no food -> when
   // A bot of a crew on its own (Base building) whose storage isn't there yet takes from no chest at all.
   const cutOff = bot => !!bot?.torikAlone?.(), closed = bot => cutOff(bot) && !ownStorages(bot);
   const storageApi = bot => { const own = ownStorages(bot), s = own ? own.shared.storage : cutOff(bot) ? bot.torikStorage?.() : shared().storage; return s && typeof s.sources === "function" ? s : null; };
@@ -54,22 +69,32 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     }
     return out;
   }
+  // Is there ready food where a storage bot gets its own: a Food chest, and the Storage chests only with useStorage on?
+  // Food it may not fetch is no reason to leave the raw food it can.
+  const readyNear = (bot, cfg) => { const what = contents(bot, cfg); return registered(bot).some(r => r.role === "food" && what(r) === "ready") || (!!cfg.useStorage && storageFood(bot, cfg).length > 0); };
   // "At home": chests and barrels close to the bot that aren't Drop-Off / Bring-To / ignored.
   function homeContainers(bot, cfg) {
     if (cutOff(bot) || ownStorages(bot)) return [];
     const ids = CONTAINERS.map(n => bot.registry?.blocksByName?.[n]?.id).filter(id => id !== undefined);
     if (!ids.length || typeof bot.findBlocks !== "function") return [];
-    const rows = new Map(registered(bot).map(r => [`${r.x},${r.y},${r.z}`, r]));
+    const rows = new Map(registered(bot).map(r => [`${r.x},${r.y},${r.z}`, r])), holds = contents(bot, cfg), seen = new Set(), out = [];
     let found = [];
     try { found = bot.findBlocks({ matching: ids, maxDistance: cfg.homeSearch, count: 48 }); } catch {}
-    return found.map(p => ({ p, r: rows.get(`${p.x},${p.y},${p.z}`) })).filter(({ r }) => !r || !NOT_FROM.has(r.role))
-      .map(({ p, r }) => ({ pos: p, id: r?.id, label: r ? (r.detected_name || r.name || `chest at ${fmt(p)}`) : `${bot.blockAt?.(p)?.name || "chest"} at ${fmt(p)}` }))
-      .sort((a, b) => a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position));
+    for (const p of found) {
+      if (seen.has(at(p))) continue;
+      // Both halves of a double chest are one chest, and storage may know it by the other one.
+      let both = [p]; try { const h = halves(bot, p).map(b => b.position); if (h.length) both = h; } catch {}
+      for (const q of both) seen.add(at(q));
+      const r = both.map(q => rows.get(at(q))).find(Boolean), has = holds(r), pos = r ? new Vec3(r.x, r.y, r.z) : p;
+      if (r && NOT_FROM.has(r.role) || has === "none" || !r && Date.now() - emptySeen.get(at(p)) < EMPTY_MS) continue;
+      out.push({ pos, id: r?.id, has, label: r ? (r.detected_name || r.name || `chest at ${fmt(p)}`) : `${bot.blockAt?.(p)?.name || "chest"} at ${fmt(p)}` });
+    }
+    return out.sort((a, b) => a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position));
   }
   const nearHome = bot => { try { if (cutOff(bot)) { const h = bot.torikHome?.(); return !!h && bot.entity.position.distanceTo(new Vec3(h.x, h.y, h.z)) < 48; } return !!shared().homeDump?.chestsNear?.(bot, 96)?.length; } catch { return false; } };
 
   // Walking with retries and holding something harmless: shared helpers in core (rc.27).
-  const hands = require("./core-lib")("hands");
+  const hands = require("./core-lib")("hands"), halves = (bot, p) => require("./core-lib")("open").halves(bot, p);
   const walker = hands.walker;
   const holdSafe = bot => hands.holdSafe(bot, { isFood: (b, i) => food.isFood(b, i) && food.plain(i) });
   async function goHome(bot, cfg, say, check) {
@@ -94,6 +119,8 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       await c.sync();
       const set = food.allowedSet(cfg, bot);
       const value = it => food.value(bot, it);
+      src.sawRaw = w.slots.slice(0, w.inventoryStart).some(i => food.fetchable(bot, i, cfg, set, { raw: true }));
+      if (src.id == null) { if (w.slots.slice(0, w.inventoryStart).some(i => food.fetchable(bot, i, cfg, set)) || src.sawRaw) emptySeen.delete(at(src.pos)); else emptySeen.set(at(src.pos), Date.now()); if (emptySeen.size > 500) emptySeen.delete(emptySeen.keys().next().value); }
       // Best food first, so the bot carries good food when the chest has a mix.
       const slots = [...Array(w.inventoryStart).keys()].filter(s => food.fetchable(bot, w.slots[s], cfg, set, { raw }))
         .sort((a, b) => Number(food.RISKY.has(w.slots[a].name)) - Number(food.RISKY.has(w.slots[b].name)) || value(w.slots[b]) - value(w.slots[a]));
@@ -136,16 +163,25 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     }
     // No storage plugin: look into the picked chests first, so it knows which hold food.
     if ((cutOff(bot) || cfg.useStorage) && storageApi(bot)?.refresh) { await storageApi(bot).refresh(bot, { goals, walk: walker(bot), say, check }); check(); }
-    let list = near();
+    // In this order: Food chests, the chests around home that hold food, storage chests, Food chests further
+    // away, and last the chests around home nobody has looked into. A Food chest known to be empty goes to
+    // the end of its group: somebody may have filled it since.
+    const me = bot.entity.position, holds = contents(bot, cfg), rows = new Map(registered(bot).map(r => [r.id, r]));
+    const none = s => Number(holds(rows.get(s.id)) === "none"), emptyLast = l => l.sort((a, b) => none(a) - none(b));   // sort keeps the order of equal ones
+    let list = near(), unknown = [];
+    const foods = emptyLast(list.filter(s => s.kind === "food")), stored = list.filter(s => s.kind === "storage");
+    const reach = Math.max(cfg.walkMax, cfg.storageRange || 0, travel ? FAR_FOOD : 0);
+    const far = (candidates(bot, cfg).filter(s => s.kind === "food" && s.pos.distanceTo(me) > s.range && s.pos.distanceTo(me) <= reach && !none(s)));
+    let around = [];
+    if (cfg.source === "home") {
+      const extra = homeContainers(bot, cfg).filter(h => ![...list, ...far].some(s => s.pos.equals(h.pos)));
+      around = extra.filter(h => h.has === "ready"); unknown = extra.filter(h => h.has !== "ready").map(h => ({ ...h, unknown: true, rawOnly: h.has === "raw" }));
+    }
+    list = [...foods, ...around, ...stored, ...far];
     // Nothing ready to eat anywhere: raw food is better than none (index.js cooks it, if there is a furnace).
     const rawToo = cfg.cookRaw && !have0;
-    if (rawToo) list = list.concat(candidates(bot, cfg, { raw: true }).filter(s => s.kind === "storage" && s.pos.distanceTo(bot.entity.position) <= s.range && !list.some(x => x.pos.equals(s.pos))));
-    if (cfg.source === "home") {
-      // Food chests, then the chests and barrels around home, then storage chests.
-      const extra = homeContainers(bot, cfg).filter(h => !list.some(s => s.pos.equals(h.pos)));
-      const firstStorage = list.findIndex(s => s.kind === "storage");
-      list = firstStorage < 0 ? list.concat(extra) : [...list.slice(0, firstStorage), ...extra, ...list.slice(firstStorage)];
-    }
+    if (rawToo) list = list.concat(candidates(bot, cfg, { raw: true }).filter(s => s.kind === "storage" && s.pos.distanceTo(bot.entity.position) <= s.range && !list.some(x => x.pos.equals(s.pos))).map(s => ({ ...s, rawOnly: true })));
+    list = list.concat(unknown.filter(h => !list.some(s => s.pos.equals(h.pos))));
     if (!list.length && (cutOff(bot) || ownStorages(bot))) return { took: 0, have: have0, wanted, wentHome, message: "the bot's own storage has no food close by" };
     if (!list.length) {
       const why = cfg.source === "home" ? `no chest or barrel within ${cfg.homeSearch} blocks of home`
@@ -155,11 +191,13 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     }
     let took = 0, tried = 0;
     for (const src of list) {
-      if (took >= wanted) break;
+      const need = cfg.carry - food.count(bot, cfg);
+      if (need <= 0 || took && src.unknown) break;   // some food is enough to stop searching
+      if (src.rawOnly) continue;
       check();
       tried++;
       try {
-        const n = await takeFrom(bot, cfg, src, wanted - took, { say, check });
+        const n = await takeFrom(bot, cfg, src, need, { say, check });
         if (n) say(`took ${n} food from ${src.label}`, "info");
         took += n;
       } catch (e) {
@@ -169,6 +207,7 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
       if (!bot.inventory.emptySlotCount?.()) break;
     }
     if (!took && rawToo) for (const src of list) {
+      if (!src.rawOnly && !src.sawRaw) continue;
       const want = Math.min(wanted, RAW_AT_MOST) - food.rawCount(bot, cfg);
       if (want <= 0 || !bot.inventory.emptySlotCount?.()) break;
       check();
@@ -179,6 +218,6 @@ function createRestock({ db = null, shared = () => globalThis.TorikBotShared || 
     return { took, have, wanted, wentHome, tried, message: took ? `took ${took} food (now carries ${have})` : `found no allowed food in ${tried} chest${tried === 1 ? "" : "s"}` };
   }
 
-  return { restock, candidates, storageFood, homeContainers, goHome, takeFrom };
+  return { restock, candidates, storageFood, readyNear, homeContainers, goHome, takeFrom };
 }
 module.exports = { createRestock };

@@ -13,7 +13,7 @@ function loadPlugin({ bots = [{ id: 1, name: "Tester" }], settings = {}, shared 
   const ctx = { db, lib, speed: lib.speed, log: (level, text) => { live2(level, text); logs.push({ level, text }); }, bot: { goals },
     bots: { list: () => list, storageBotId: () => list.find(b => b.storageBot)?.id ?? null, onConnect: fn => { connect = fn; }, notify: (id, text, kind) => { live2(id, text); lines.push({ id, text, kind }); }, addRole() {}, rolesChanged() {}, addStorageBotVeto() {} },
     http: { get: route("GET"), put: route("PUT"), post: route("POST") }, schedule: { every: (ms, fn) => timers.push(fn) } };
-  const plugin = require("../../index.js"); plugin._waits = { idle: 300, ...waits }; plugin.init(ctx);
+  const plugin = require("../../index.js"); plugin._waits = { idle: 300, settle: 100, level: 100, drop: 300, ...waits }; plugin.init(ctx);
   const timer = setInterval(() => timers.forEach(t => t()), 1000);
   const p = { plugin, ctx, db, lines, logs, shared: globalThis.TorikBotShared,
     join(bot, id = 1) { const m = new Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = []; m.maxDropDown = 1; m.allowParkour = false; bot.pathfinder.setMovements(m); live.set(id, bot); connect(bot, { id, name: list.find(b => b.id === id).name }); bot.once("end", () => live.delete(id)); },

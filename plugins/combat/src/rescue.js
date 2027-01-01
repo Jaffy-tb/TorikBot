@@ -49,6 +49,7 @@ module.exports = function createRescue(guard) {
     for (const x of [-0.24, 0.24]) for (const z of [-0.24, 0.24]) { const b = bot.blockAt(e.offset(x, 0, z), false); if (chokes(b) && !out.some(o => o.position.equals(b.position))) out.push(b); }
     return out;
   }
+  const inside = () => { try { return ` (${[...new Set(wall().map(b => b.name))].join(", ") || "one that only the server sees"}; ${name(cell(bot.entity.position)) || "?"} at its feet)`; } catch { return ""; } };
   const CONTROLS = ["forward", "back", "left", "right", "jump", "sneak", "sprint"];
   // Is nobody steering the bot? The jumps that keep it afloat are its own.
   const idle = () => !bot.torikHold && !bot.pathfinder?.goal && !bot.targetDigBlock && !bot.currentWindow && !CONTROLS.some(c => bot.controlState?.[c] && !(floating && c === "jump"));
@@ -199,7 +200,7 @@ module.exports = function createRescue(guard) {
     if (busy || guard.closed || bot.torikFlying) return;
     if (floating) sink();
     const job = busy = { what, over: false, alone: idle(), at: Date.now(), until: Date.now() + LONGEST_MS };
-    self.count++; const said = note(what, TITLE[what] + (what === "water" ? facts_() : ""), what === "water" && bot.health <= 12);
+    self.count++; const said = note(what, TITLE[what] + (what === "water" ? facts_() : what === "wall" ? inside() : ""), what === "water" && bot.health <= 12);
     hold.take(OWNER);
     hold.anyway(async () => {
       let ok = false;
@@ -357,7 +358,7 @@ module.exports = function createRescue(guard) {
   }
   // Stays up until it has its breath back, which is what counts and not how it looks. Where the air doesn't rise, or
   // it goes on drowning, there is none, and it looks for another place: two rescues in a row had ended without any
-  // air, and the bot was dead (live, 2026-12-30). Resolves to: has it got it back?
+  // air, and the bot was dead. Resolves to: has it got it back?
   async function breathIn(job, breathes) {
     const from = Date.now(), told_ = typeof bot.oxygenLevel === "number"; let best = air(), rose = from, up = from;
     while (going(job)) {

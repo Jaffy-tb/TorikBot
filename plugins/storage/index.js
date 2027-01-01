@@ -76,7 +76,7 @@ module.exports = {
     if (!ctx.own) {
     // Custom item icons (ProjectE red matter...): keep a copy of the resource pack the server sends.
     ctx.bots?.onConnect?.((bot, { id }) => require("./src/storage/pack-capture").watch(bot, {
-      hidden: !!ctx.bots.list?.().find(b => b.id === id)?.vpn,
+      id, hidden: !!ctx.bots.list?.().find(b => b.id === id)?.vpn,
       log: (level, msg) => ctx.log?.(level, msg),
       onSaved: () => { try { require("./src/storage/item-icons").packIcons().reload(); } catch {} }
     }));

@@ -33,6 +33,9 @@ module.exports = {
       return out;
     };
     const farming = () => globalThis.TorikBotShared?.farming;
+    // For plugins that dig on purpose: the box around a place (null: none) that this bot has to leave alone.
+    const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {};
+    shared.zones = { boxes: () => [...boxes()], at: (p, id = null) => boxes().find(b => Z.inside(b, p) && !(id != null && b.farmId != null && farming()?.isFarming?.(id))) || null };
     const live = new Map();
     function attach(bot, id) {
       const r = Z.rules({ zones: boxes, cost: config().cost, exempt: b => b.farmId != null && !!farming()?.isFarming?.(id) });

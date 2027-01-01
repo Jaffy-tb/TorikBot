@@ -14,4 +14,6 @@ COPY . .
 RUN mkdir -p /app/data
 ENV NODE_ENV=production
 EXPOSE 3000
-CMD ["npm", "start"]
+# node itself, not "npm start": npm passes Docker's stop signal to a shell that ends without telling node, and
+# every bot is cut off at once instead of leaving the server one at a time.
+CMD ["node", "core/src/server.js"]

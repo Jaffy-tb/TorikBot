@@ -17,7 +17,7 @@ function createMaker({ ctx, s, live, info, shared, turn = null }) {
   // on its own). The result promise gives the record back when the run ends.
   // 1.2.13: bots running makeOn right now (id -> { name, level, by }), so other bots take turns.
   const makers = new Map();
-  function makeOn(bot, id, { name, level, count = 1, config = {}, record = null, save = () => {}, notify = () => {}, log = (lv, m) => ctx.log(lv, m) } = {}) {
+  function makeOn(bot, id, { name, level, count = 1, config = {}, record = null, save = () => {}, notify = () => {}, log = (lv, m) => ctx.log(lv, `[${info(id)?.name || `bot ${id}`}] ${m}`) } = {}) {
     const n = store.cleanName(name);
     const o = record && (record.made || 0) < record.count ? record : { id: `job-${id}-${Date.now()}`, name: n, level: Number(level), count, made: 0, status: "queued", message: "" };
     if (o.count - (o.made || 0) < count) o.count = (o.made || 0) + count;

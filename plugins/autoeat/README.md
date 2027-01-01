@@ -61,5 +61,17 @@ three times. Jobs should ask `isEating(id)` before they change what is held (Gat
 
 1.5.6: what a bot still has to plant for its base (`bot.torikPlants()`, a Set of item names) is neither eaten nor cooked, unless it starves.
 
+1.5.7: a bot with nothing else to eat takes rotten flesh at 2 hunger or less, instead of starving. Any other food
+comes first, and flesh with a name of its own is left alone.
+
+1.5.8: a librarian bot nearly starved next to full chests.
+- Chests known to hold food come first: Food chests, chests around home, storage chests, then a Food chest further
+  away than `walkMax` (up to `storageRange`, on a trip up to 160 blocks). Chests around home nobody has looked into
+  come last, those known to hold no food aren't opened, and a double chest counts once.
+- One food trip at a time for each bot. `safePoint()` waits for a trip under way instead of starting another.
+- At 2 food or 6 health a bot gets food first, whatever its job does: with Combat & safety 2.2.12 or newer
+  (`holdFor`) the job waits meanwhile and goes on afterwards, also when it always has a window open. Without it the
+  job's own `safePoint()` may then go /home for food. A trip that brought nothing is repeated after 45 s, not 3 minutes.
+
 1.3.4: `src/hand.js` (food into the hand with a number-key swap) written anew. It reports kept
 and ignored clicks to the speed service.

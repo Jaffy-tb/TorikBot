@@ -102,17 +102,17 @@ function createGuard({ bot, id, name, world }) {
 
   // ---- the options in force ----
   // Worked out again only when the saved options, the zone or an override changed.
-  // Endermen come back by teleport and can be far too strong. Only a mob farm hits them, or Kill Aura on
-  // neutral mobs with a bot that neither gathers nor builds nor has a home out at a build.
-  const FARMS = guard.FARMS = ["mobfarm", "xpfarm", "base-kit"];
-  const spares = own => !overrides.owners(id).some(o => FARMS.includes(o)) && (!own.auraNeutral || world.gathers(id) || !!ownHome());
+  // Endermen come back by teleport and can be far too strong. Only a mob farm hits them, a bodyguard once one
+  // attacks, or Kill Aura on neutral mobs with a bot that neither gathers nor builds nor has a home out at a build.
+  const FARMS = guard.FARMS = ["mobfarm", "xpfarm", "base-kit", "enderman-lure"];
+  const spares = own => !overrides.owners(id).some(o => o === "bodyguard" || FARMS.includes(o)) && (!own.auraNeutral || world.gathers(id) || !!ownHome());
   guard.refresh = () => {
     const own = saved.options(id), forced = overrides.of(id), inside = own.homeSafe && !ownHome() && guard.nearHome(), sparesEndermen = spares(own);   // a build out in the wild isn't a safe base
     if (options && basis[0] === own && basis[1] === forced && basis[2] === inside && basis[3] === sparesEndermen) return options;
     const crossed = near !== null && near !== inside && basis[0]?.homeSafe === own.homeSafe;
     basis = [own, forced, inside, sparesEndermen]; near = inside;
     options = { ...own, ...(inside ? { ...(own.homeAll ? ALL_PAUSED : PAUSED_AT_HOME), ...noFallAtHome(own) } : null), ...forced, sparesEndermen };
-    if (crossed) say(inside ? `Combat: Within ${own.homeRadius} blocks of home: ${own.homeAll ? "everything that fights or flies is paused, Auto Armor and Auto Totem too" : "Player escape, Kill Aura, Defend and Flight paused"}` : `Combat: More than ${own.homeRadius} blocks from home: safety features back on`);
+    if (crossed) say(inside ? `Combat: Within ${own.homeRadius} blocks of home: ${own.homeAll ? "everything that fights or flies is paused, Auto Armor and Auto Totem too" : "Player escape, Kill Aura, Defend and Flight paused"}` : ownHome() ? "Combat: This bot's home is out at a build, so its safety features stay on there too" : `Combat: More than ${own.homeRadius} blocks from home: safety features back on`);
     if (!told && world.gathers(id) && (own.noFall || own.killAura)) {
       told = true;
       guard.log("info", `Combat: This bot gathers or builds, so it has ${[["noFall", "NoFall"], ["killAura", "Kill Aura"], ["autoArmor", "Auto Armor"], ["autoTotem", "Auto Totem"]].filter(([k]) => own[k]).map(([, t]) => t).join(", ")}. Change it on the Combat & safety page`);

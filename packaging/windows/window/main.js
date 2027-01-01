@@ -1,15 +1,15 @@
-// TorikBot's window on Windows and Linux (Electron's main process). backend.js runs TorikBot itself, bridge.js
+// TorikBot's window on Windows, Linux and Mac (Electron's main process). backend.js runs TorikBot itself, bridge.js
 // connects the window to it. Everything TorikBot saves is in %LOCALAPPDATA%\TorikBot, never in the
-// program folder. What Linux does differently is in linux.js (packaging/linux/window).
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, screen, session, shell } = require("electron");
+// program folder. What Linux and Macs do differently is in linux.js and mac.js (packaging/linux/window, packaging/mac/window).
+const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, powerMonitor, screen, session, shell } = require("electron");
 const fs = require("node:fs"), path = require("node:path");
 const edition = require("./edition.json"), { name: NAME, appId, dataFolder, origin: ORIGIN } = edition;
 const backend = require("./backend"), { createBridge } = require("./bridge"), updating = require("./updates"), updateSource = require("./update-source");
 
-const linux = process.platform === "linux" ? require("./linux") : null;
-const HOME = process.env.TORIKBOT_HOME || path.join(process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"), dataFolder);
-const PROGRAM = path.resolve(process.resourcesPath, "..", ".."), ROOT = linux ? HOME : PROGRAM;   // on Linux the program folder belongs to the system, so TorikBot runs from a copy
-const SAVED = path.join(HOME, "window", "window.json"), ICON = path.join(PROGRAM, linux ? "torikbot.png" : "torikbot.ico");
+const linux = process.platform === "linux" ? require("./linux") : null, mac = process.platform === "darwin" ? require("./mac") : null, own = linux || mac;
+const HOME = process.env.TORIKBOT_HOME || path.join(mac ? app.getPath("appData") : process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"), dataFolder);
+const PROGRAM = mac ? path.join(process.resourcesPath, "torikbot") : path.resolve(process.resourcesPath, "..", ".."), ROOT = own ? HOME : PROGRAM;   // on Linux and Macs the program's own files must stay as they are, so TorikBot runs from a copy
+const SAVED = path.join(HOME, "window", "window.json"), ICON = path.join(PROGRAM, own ? "torikbot.png" : "torikbot.ico");
 const VERSION = (() => { try { return require(path.join(PROGRAM, "app", "package.json")).version; } catch { return "0.0.0"; } })();
 const CHECK_EVERY = (edition.updateCheckMinutes || 60) * 60 * 1000;
 // How the window comes back after an update: as it was, never in front of what somebody is doing (updates.js, installer.iss).
@@ -34,7 +34,7 @@ function main() {
 
   // ---- the window
   function status() {
-    const text = { starting: ["Starting TorikBot", "", 1], restarting: ["Restarting TorikBot", detail, 1], failed: ["TorikBot could not start", `${detail}\nDetails are in ${path.join(HOME, "logs", "torikbot.log")}\n${linux ? "Quit TorikBot, then start it again." : "Quit TorikBot from its icon by the clock, then start it again."}`, 0] }[state];
+    const text = { starting: ["Starting TorikBot", "", 1], restarting: ["Restarting TorikBot", detail, 1], failed: ["TorikBot could not start", `${detail}\nDetails are in ${path.join(HOME, "logs", "torikbot.log")}\n${own ? "Quit TorikBot, then start it again." : "Quit TorikBot from its icon by the clock, then start it again."}`, 0] }[state];
     return { query: { title: text[0], text: text[1], busy: String(text[2]) } };
   }
   const show = () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } else open(); };
@@ -73,11 +73,11 @@ function main() {
     wc.on("render-process-gone", (_e, d) => { if (d.reason !== "clean-exit" && !quitting) setTimeout(load, 500); });
     wc.on("before-input-event", (e, k) => {
       if (k.type !== "keyDown") return;
-      const key = k.key.toLowerCase(), zoom = { "=": 0.5, "+": 0.5, "-": -0.5, 0: 0 }[key];
-      if (key === "f5" || (k.control && !k.shift && !k.alt && key === "r")) { e.preventDefault(); load(); }
-      else if (k.control && !k.alt && zoom !== undefined) { e.preventDefault(); wc.setZoomLevel(zoom ? Math.min(4, Math.max(-3, wc.getZoomLevel() + zoom)) : 0); }
-      else if (k.alt && key === "arrowleft") { e.preventDefault(); wc.navigationHistory.goBack(); }
-      else if (k.alt && key === "arrowright") { e.preventDefault(); wc.navigationHistory.goForward(); }
+      const key = k.key.toLowerCase(), zoom = { "=": 0.5, "+": 0.5, "-": -0.5, 0: 0 }[key], ctrl = mac ? k.meta : k.control;
+      if (key === "f5" || (ctrl && !k.shift && !k.alt && key === "r")) { e.preventDefault(); load(); }
+      else if (ctrl && !k.alt && zoom !== undefined) { e.preventDefault(); wc.setZoomLevel(zoom ? Math.min(4, Math.max(-3, wc.getZoomLevel() + zoom)) : 0); }
+      else if (mac ? ctrl && key === "[" : k.alt && key === "arrowleft") { e.preventDefault(); wc.navigationHistory.goBack(); }
+      else if (mac ? ctrl && key === "]" : k.alt && key === "arrowright") { e.preventDefault(); wc.navigationHistory.goForward(); }
     });
     wc.on("context-menu", (_e, p) => {
       const items = [];
@@ -92,18 +92,20 @@ function main() {
   async function closing(w) {
     if (typeof saved.keepRunning !== "boolean") {
       const { response, checkboxChecked } = await dialog.showMessageBox(w, { type: "question", title: NAME, message: "Keep the bots running?",
-        detail: `${NAME} can go on in the background. ${linux ? linux.BACKGROUND : "Its icon by the clock opens it again or quits it."}`, buttons: ["Keep running", `Quit ${NAME}`, "Cancel"], defaultId: 0, cancelId: 2, noLink: true, checkboxLabel: "Remember my answer", checkboxChecked: true });
+        detail: `${NAME} can go on in the background. ${own ? own.BACKGROUND : "Its icon by the clock opens it again or quits it."}`, buttons: ["Keep running", `Quit ${NAME}`, "Cancel"], defaultId: 0, cancelId: 2, noLink: true, checkboxLabel: "Remember my answer", checkboxChecked: true });
       if (response === 2) return;
       if (checkboxChecked) { save({ keepRunning: response === 0 }); menu(); }
       if (response === 1) return quit();
     } else if (!saved.keepRunning) return quit();
     if (w.isDestroyed()) return;
-    w.hide();
+    if (mac && w.isFullScreen()) { w.once("leave-full-screen", () => { if (!w.isDestroyed()) w.hide(); }); w.setFullScreen(false); }   // hiding a full screen window on a Mac leaves a black screen
+    else w.hide();
     clearTimeout(freeing); freeing = setTimeout(() => { if (win === w && !w.isDestroyed() && !w.isVisible()) w.destroy(); }, HIDDEN_FOR);
   }
 
-  // ---- the icon by the clock
+  // ---- the icon by the clock (on a Mac: in the menu bar)
   function menu() {
+    if (mac) mac.menu({ Menu, name: NAME, quitting, ready: updates?.state.step === "idle", automatic: isAutomatic(), onCheck: () => checkNow(), onAutomatic: automatic, onQuit: () => quit() });
     tray?.setToolTip(quitting ? `${NAME}: the bots are leaving the server...` : NAME);
     tray?.setContextMenu(Menu.buildFromTemplate(quitting ? [{ label: "Stopping: the bots are leaving the server...", enabled: false }] : [
       { label: `Open ${NAME}`, click: show },
@@ -120,7 +122,8 @@ function main() {
     if (updated) save({ page });
     await bots?.stop();
     // On Windows the installer starts the new version itself. Starting this one now would keep its files in use.
-    if (updated && linux) app.relaunch({ args: [...process.argv.slice(1).filter(a => !Object.values(BACK).includes(a)), ...(BACK[back] && back !== "behind" && !openAgain ? [BACK[back]] : [])] });   // there somebody has just typed the password, so it may come to the front
+    // On Linux somebody has just typed the password, so there it may come to the front.
+    if (updated && own) app.relaunch({ args: [...process.argv.slice(1).filter(a => !Object.values(BACK).includes(a)), ...(BACK[back] && !(linux && back === "behind") && !openAgain ? [BACK[back]] : [])] });
     else if (openAgain && !updated) app.relaunch();
     app.exit(0);
   }
@@ -178,7 +181,7 @@ function main() {
   }
   function startUpdates() {
     let shown = "";
-    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, log: line => { try { fs.appendFileSync(path.join(bots.logs, "updates.log"), `${new Date().toISOString()} ${line}\n`); } catch {} }, ...(linux ? { system: linux.updates(edition), onInstalled: () => quit() } : {}), onChange(s) {
+    updates = updating.create({ edition, version: VERSION, folder: path.join(HOME, "window", "update"), source: updateSource, saved, save, log: line => { try { fs.appendFileSync(path.join(bots.logs, "updates.log"), `${new Date().toISOString()} ${line}\n`); } catch {} }, ...(own ? { system: own.updates(edition, { exe: process.execPath }), onInstalled: () => quit() } : {}), onChange(s) {
       const now = `${s.step} ${s.latest}`; if (now !== shown) { shown = now; menu(); }
       if (win && !win.isDestroyed()) win.setProgressBar(s.step === "downloading" ? s.percent / 100 : -1);
     } });
@@ -206,9 +209,10 @@ function main() {
   app.on("before-quit", e => { if (!quitting) { e.preventDefault(); quit(); } });
   process.on("uncaughtException", e => { try { fs.appendFileSync(path.join(HOME, "logs", "window.log"), `${new Date().toISOString()} ${e.stack}\n`); } catch {} });
   app.whenReady().then(async () => {
-    if (linux && !await linux.start({ app, dialog, shell, program: PROGRAM, home: HOME, name: NAME })) return app.exit(0);
+    if (own && !await own.start({ app, dialog, shell, program: PROGRAM, home: HOME, name: NAME })) return app.exit(0);
     const s = session.defaultSession;
-    Menu.setApplicationMenu(null);
+    if (mac) { app.on("activate", () => { if (quitting) openAgain = true; else show(); }); powerMonitor.on("shutdown", e => { e.preventDefault(); quit(); }); }   // a click on its icon in the Dock; the Mac is shutting down
+    else Menu.setApplicationMenu(null);
     s.setSpellCheckerEnabled(false);
     const allowed = new Set(["clipboard-sanitized-write"]);
     s.setPermissionRequestHandler((_wc, what, done) => done(allowed.has(what)));
@@ -221,7 +225,7 @@ function main() {
       if (now === "failed" || (first && !ours(win?.webContents.getURL() || "")) || (now !== "ready" && !ours(win?.webContents.getURL() || ""))) load();
     } });
     bridge.open(new URL(ORIGIN).host, bots.pipe);
-    try { tray = new Tray(nativeImage.createFromPath(ICON)); tray.on("click", show); menu(); }
+    try { tray = new Tray(mac ? mac.ICON : nativeImage.createFromPath(ICON)); if (!mac) tray.on("click", show); menu(); }
     catch { save({ keepRunning: false }); }   // no icon to come back from: closing quits
     if (saved.page) { if (ours(saved.page)) page = saved.page; save({ page: undefined }); }   // the page that was open before an update
     if (how !== "hidden" || !tray) open(how === "hidden" ? "shown" : how);

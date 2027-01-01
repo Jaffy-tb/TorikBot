@@ -1,6 +1,6 @@
 {
   "name": "torikbot-crafting",
-  "version": "1.10.2",
+  "version": "1.11.4",
   "private": true,
   "description": "Crafts items from storage at a crafting table and sends the results to the dumpchest.",
   "main": "index.js",

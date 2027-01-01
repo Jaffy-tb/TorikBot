@@ -20,6 +20,8 @@
 // It comes up in the middle of the opening (rc.154): only jumping, a current pushed it back under the roof beside it for good.
 // Nothing is ever dug or placed for it, and the rules plugins add (zones, walking areas) count here too.
 //
+// Longer jumps, when even that isn't enough: leaps.js.
+//
 // add() puts such steps among the pathfinder's own; the steps carry `torik` { kind, x, y, z, ... } and
 // drive() walks them, in place of the pathfinder, until the bot is there.
 const { Vec3 } = require("vec3");
@@ -45,7 +47,8 @@ const propsOf = b => { try { return b.getProperties(); } catch { return {}; } };
 const isOpen = p => p.open === true || p.open === "true";
 const iron = b => /^iron_/.test(b.name);
 
-function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date.now }) {
+function create(bot, { loose, leaping = () => false, dropping = () => 0, planning, fail, again = () => {}, log = () => {}, now = Date.now }) {
+  let leaps = null; try { leaps = require("./leaps").create(bot, { on: leaping, planning, now }); } catch (e) { log("warn", `The bot walks without the longer jumps: ${e.message}`); }
   const of = b => b && b.type !== undefined ? kindsOf(bot.registry).get(b.type) : undefined;
   const isWater = b => of(b) === "water" || (b?.isWaterlogged === true && b.boundingBox === "empty");
   // Bubbles: over magma they pull down, over soul sand they push up. In them a bot can breathe, as in the game.
@@ -98,6 +101,16 @@ function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date
       if (upright && !n.torik && n.y <= y && n.x - x === -upright[0] && n.z - z === -upright[1]) { out.splice(i, 1); continue; }
       if (k === "hurts" || of(moves.getBlock(n, 0, 0, 0)) === "hurts") n.cost += HURT_COST;
       else if (k !== undefined && !n.toPlace.length && (k === "door" || (k === "hatch" || k === "gate") && isOpen(propsOf(f)))) out.splice(i, 1);
+    }
+
+    // Round a corner onto a ladder, or off one, the pathfinder steps over the open cell beside it: that needs a floor, or it is a jump (leaps.js).
+    const floor = b => b.physical && !b.climbable, hangs = climbs(moves, feet, x, y, z) && !floor(below);
+    const beside = (dx, dz) => at(dx, 1, dz).safe && (at(dx, 0, dz).safe && floor(at(dx, -1, dz)) || at(dx, 2, dz).safe && floor(at(dx, 0, dz)));
+    for (let i = out.length - 1; i >= 0; i--) {
+      const n = out[i], a = n.x - x, c = n.z - z;
+      if (a && c && Math.abs(a) === 1 && Math.abs(c) === 1 && !n.torik && !n.toBreak.length && !n.toPlace.length && (hangs || at(a, 0, c).climbable) && !beside(a, 0) && !beside(0, c)) out.splice(i, 1);
+      // Straight onto one: to the middle of its cell. The pathfinder heads for the ladder itself, and coming from the side the bot got stuck on its edge.
+      else if (!n.torik && !n.toBreak.length && !n.toPlace.length && Math.abs(a) + Math.abs(c) === 1 && of(at(a, 0, c)) === "ladder" && (n.y === y || n.y === y + 1)) n.torik = { kind: n.y === y ? "onto" : "climb", x: n.x, y: n.y, z: n.z };
     }
 
     // Snow: the pathfinder takes it for air. But the bot stands on top of it, has to jump for more than half a
@@ -154,11 +167,12 @@ function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date
         const cost = moves.exclusionStep(d); if (cost < 100) push(2 * a, dy, 2 * c, 3 + cost + (toggle ? 8 : 0), "door", { door: [x + a, y, z + c], wants: along, toggle }); break;
       }
     }
-    // Straight down over an edge: one step always, further only when nothing else leads there.
-    const deep = loose() ? DROP : STEP_DOWN;
+    // Straight down over an edge: one step always, further only when nothing else leads there, and more than three
+    // blocks only for a bot that is stuck up somewhere.
+    const deep = loose() ? Math.max(DROP, dropping()) : STEP_DOWN;
     if (!isWater(feet) && moves.maxDropDown <= deep) for (const [a, c] of SIDES) {
       if (!at(a, 1, c).safe || !at(a, 0, c).safe) continue;
-      for (let d = 1; d <= deep && at(a, -d, c).safe && !at(a, -d, c).climbable && !isWater(at(a, -d, c)); d++) { const f = at(a, -d - 1, c); if (f.physical) { const k = of(f); if (k === undefined || k === "hatch" && !isOpen(propsOf(f))) push(a, -d, c, d > 1 ? 6 : 1); break; } }
+      for (let d = 1; d <= deep && at(a, -d, c).safe && !at(a, -d, c).climbable && !isWater(at(a, -d, c)); d++) { const f = at(a, -d - 1, c); if (f.physical) { const k = of(f); if (k === undefined || k === "hatch" && !isOpen(propsOf(f))) push(a, -d, c, d > DROP ? 6 * (d - 1) : d > 1 ? 6 : 1); break; } }
     }
     breath(moves, node, out);
     if (!loose()) return out;
@@ -171,7 +185,7 @@ function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date
       if (!allowParkour && allowSprinting && !isWater(feet)) { moves.allowSprinting = false; for (const [a, c] of SIDES) moves.getMoveParkourForward(node, { x: a, z: c }, extra); }
     } finally { moves.allowSprinting = allowSprinting; }
     for (const m of extra) { m.cost += 12 + moves.exclusionStep(moves.getBlock(m, 0, 0, 0)); if (m.cost <= 100) out.push(m); }
-    return out;
+    return leaps && leaping() ? leaps.add(moves, node, out) : out;
   }
 
   // ---- walking such a step
@@ -283,17 +297,26 @@ function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date
     }
   }
   // Called each tick before the pathfinder. true: this step is walked here, the pathfinder waits.
+  const mid = v => Number.isInteger(v) ? v + 0.5 : v, leapNext = route => route.length > 1 && route[1].torik?.kind === "leap";
   function step(route) {
+    // In front of a longer jump: the pathfinder would jump right away, in the tick in which it gets there.
+    { const a = route[0], p = bot.entity.position; if (leapNext(route) && !a.torik && !a.toBreak?.length && !a.toPlace?.length && Math.abs(mid(a.x) - p.x) < 0.45 && Math.abs(mid(a.z) - p.z) < 0.45 && Math.abs(a.y - p.y) < 0.6) route.shift(); }
     const n = route[0], t = n?.torik;
     // What there is to dig or place on the way, the pathfinder does first.
     if (!t || n.toBreak?.length || n.toPlace?.length || bot.pathfinder?.isMining?.() || bot.pathfinder?.isBuilding?.()) { cur = null; return false; }
     if (cur?.node?.hash !== n.hash) { cur = { node: n, since: now() }; stats.steps[t.kind] = (stats.steps[t.kind] || 0) + 1; }
     n.x = t.x + 0.5; n.y = t.y; n.z = t.z + 0.5;   // the pathfinder moved it to the top of a ladder's or door's own shape
     if (busy) return true;
+    if (t.kind === "leap") {   // a longer jump: leaps.js
+      const how = leaps ? leaps.drive(t, cur.since) : "fail"; if (how === "there") { cur = null; if (route.length > 1) route.shift(); else n.torik = undefined; return true; }
+      if (how === "fail" || now() - cur.since > STEP_MS && !leaps.busy()) { cur = null; stats.given++; fail(n); }
+      return true;
+    }
     if (arrived(t)) {
       // What it opened it shuts again behind it.
       if (t.toggle && (cur.shut ||= now()) && now() - cur.shut < 2500 && !turned(t.door, !t.wants)) { keys({}); return true; }
-      cur = null; return false;
+      cur = null; if (!leapNext(route)) return false;
+      route.shift(); return true;
     }
     if (now() - cur.since > STEP_MS + (t.toggle || t.hatch ? 3000 : 0)) { cur = null; stats.given++; fail(n); return true; }
     drive(t); return true;
@@ -312,6 +335,6 @@ function create(bot, { loose, fail, again = () => {}, log = () => {}, now = Date
       return !!bot.entity && !bot.torikHold && !bot.pathfinder?.goal && !headUnder();
     } finally { if (!bot.torikHold) keys({}); }
   }
-  return { add, step, breathe, surface, settle, owed };
+  return { add, step, breathe, surface, settle, owed, leaps };
 }
 module.exports = { create, stats, DROP };

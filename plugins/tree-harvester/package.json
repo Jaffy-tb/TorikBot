@@ -1,6 +1,6 @@
 {
   "name": "torikbot-tree-harvester",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "Cuts whole trees, forest after forest, and brings the wood home or sells it. Leaves buildings alone.",
   "main": "index.js",

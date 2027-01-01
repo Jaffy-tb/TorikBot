@@ -52,6 +52,16 @@ test('kept memo: height starts fresh, unloaded blocks are not kept, far reads mo
   slice(m, [p]); assert.equal(m.built, 5, 'the old window was let go');
 });
 
+test('rc.166: a plugin that calls a fence post walkable says so for that read only', () => {
+  const bot = new EventEmitter(), m = fakeMoves(bot), p = around(1)[0], plain = m.getBlock;
+  // As Animal farming does it: a post with a carpet counts as a floor.
+  m.getBlock = function (...a) { const b = plain.apply(this, a); b.physical = true; b.height = 65.0625; return b; };
+  const [a] = slice(m, [p]); assert.equal(a.physical, true);
+  delete m.getBlock;   // the carpet is gone, or the bot has left the pen
+  const [b] = slice(m, [p]); assert.equal(b, a, 'still the kept block');
+  assert.notEqual(b.physical, true); assert.equal(b.height, p[1] + 1);
+});
+
 test('kept memo: at most MEMO_CAP blocks, emptied when unused, dropped when the connection ends (rc.94)', () => {
   const bot = new EventEmitter(), m = fakeMoves(bot);
   const many = []; for (let i = 0; i <= pb.MEMO_CAP; i++) many.push([BASE[0] + (i % 200), 64 + Math.floor(i / 40000), BASE[2] + Math.floor(i / 200)]);
@@ -163,4 +173,53 @@ test('rc.103: forgetAt forgets a kept block without a blockUpdate event', () => 
   const after = slice(m, pts); assert.equal(m.built, 5); assert.equal(after[1].type, 7);
   pb.forgetAt(new EventEmitter(), ...pts[2]); slice(m, pts); assert.equal(m.built, 5, 'another bot: nothing forgotten');
   assert.equal(bot.listeners('blockUpdate').filter(f => f.torikMemoForget === true).length, 1, 'its own listener is tagged for fast-blocks');
+});
+
+// Mineflayer's own block plugin, fed with packets: blocks change in every way a server can change
+// them, and after each round every kept block must be what the world has there now.
+test('rc.166: whatever a server changes, a kept block is never an old one', async t => {
+  const registry = require('prismarine-registry')('26.1'), Chunk = require('prismarine-chunk')(registry);
+  const { Movements } = require('mineflayer-pathfinder'), fast = require('../src/bot/fast-blocks');
+  setFlags({ core_path_block_memo: 'on', core_path_memo_keep: 'on' });
+  let seed = 7; const rnd = n => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return Math.floor(((t ^ t >>> 14) >>> 0) / 4294967296 * n); };
+  const bot = new EventEmitter(); bot.setMaxListeners(100); bot._client = new EventEmitter(); bot.registry = registry; bot.version = '26.1'; bot.entities = {};
+  bot.supportFeature = f => registry.supportFeature(f); bot.entity = { position: new Vec3(0, 64, 0) }; bot.game = { minY: -64, height: 384 }; bot.inventory = { items: () => [], slots: [] };
+  require('mineflayer/lib/plugins/blocks')(bot, { version: '26.1', storageBuilder: null, hideErrors: false });
+  bot._client.on('respawn', () => bot.emit('respawn'));   // as Mineflayer's health plugin does
+  fast.wrapBlockAt(bot); assert.equal(fast.wrapBlockChanges(bot, Vec3), true, 'the live fast path is in use');
+  const world = n => ({ worldState: { dimension: n, name: 'minecraft:w' + n } });
+  bot._client.emit('login', world(0));
+  const names = ['air', 'stone', 'water', 'lava', 'oak_fence', 'white_carpet', 'sand', 'oak_door', 'ladder', 'cactus'];
+  const kinds = names.map(n => registry.blocksByName[n]), anyState = () => { const k = kinds[rnd(kinds.length)]; return k.minStateId + rnd(Math.min(12, k.maxStateId - k.minStateId + 1)); };
+  const fresh = () => { const c = new Chunk({ minY: -64, worldHeight: 384 }), s = anyState(); for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 62; y < 66; y++) c.setBlockStateId(new Vec3(x, y, z), rnd(3) ? s : anyState()); return c; };
+  const load = (x, z) => bot.world.setColumn(x, z, fresh());   // where a map_chunk packet ends up
+  const loadAll = () => { for (let x = -2; x < 2; x++) for (let z = -2; z < 2; z++) load(x, z); };
+  loadAll();
+  const m = new Movements(bot), plain = Movements.prototype.getBlock.original;
+  const at = () => [rnd(64) - 32, 62 + rnd(4), rnd(64) - 32], fields = ['type', 'stateId', 'safe', 'physical', 'height', 'liquid', 'climbable', 'replaceable', 'canFall', 'openable'];
+  const done = {}; let reads = 0; const kept0 = pb.stats.blockReads - pb.stats.blocksBuilt;
+  for (let round = 0; round < 300; round++) {
+    for (let i = rnd(6); i >= 0; i--) {
+      const what = rnd(100), [x, y, z] = at(); let did;
+      if (what < 60) { did = 'one block'; bot._client.emit('block_change', { location: { x, y, z }, type: anyState() }); }
+      else if (what < 90) { did = 'several'; const records = []; for (let k = 0; k < 12; k++) records.push((anyState() << 12) | (rnd(16) << 8) | (rnd(16) << 4) | (rnd(2) ? 14 : 15)); bot._client.emit('multi_block_change', { chunkCoordinates: { x: x >> 4, y: 3, z: z >> 4 }, records }); }
+      else if (what < 94) { did = 'area loaded again'; load(x >> 4, z >> 4); }
+      else if (what < 97) { did = 'area unloaded'; bot._client.emit('unload_chunk', { chunkX: x >> 4, chunkZ: z >> 4 }); }
+      else if (what < 98) { did = 'new world'; bot._client.emit('respawn', world(1 + round)); if (rnd(2)) loadAll(); }
+      else if (what < 99) { did = 'another server'; bot._client.emit('login', world(5000 + round)); if (rnd(2)) loadAll(); }
+      else { did = 'loaded'; loadAll(); }
+      done[did] = (done[did] || 0) + 1;
+    }
+    m.torikBlockMemo = pb.memoFor(m); m.torikBlockMemo.col = null; m.torikBlockMemo.colWorld = null;   // as a search slice begins
+    try {
+      for (let k = 0; k < 3000; k++) {
+        const [x, y, z] = at(), p = new Vec3(x, y, z), kept = m.getBlock(p, 0, 0, 0), real = plain.call(m, p, 0, 0, 0); reads++;
+        for (const f of fields) if (kept[f] !== real[f]) assert.fail(`round ${round}, ${x} ${y} ${z}: ${f} ${kept[f]}, really ${real[f]} (${real.name})`);
+      }
+    } finally { m.torikBlockMemo = null; }
+  }
+  assert.equal(Object.keys(done).length, 7, JSON.stringify(done));
+  const kept = pb.stats.blockReads - pb.stats.blocksBuilt - kept0; assert.ok(kept > reads / 10, `only ${kept} of ${reads} were kept ones`); t.diagnostic(`${kept} of ${reads} reads were kept ones; ${JSON.stringify(done)}`);
+  assert.ok(fast.stats.lite > 0, 'light changes too');
+  bot.emit('end');
 });

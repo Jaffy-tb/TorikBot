@@ -221,6 +221,7 @@ function createStorages({ core, host, dir, pluginDir }) {
     }
     return dumps.get(r);
   }
+  const forBuild = build => records().find(r => r.build != null && r.build === build)?.id ?? null;   // the storage of a base that bots built (Base building)
   const api = {
     dumpOf,
     idOfBot: bot => bot ? botIds.get(bot) ?? null : null,   // the id of a mineflayer bot
@@ -235,6 +236,7 @@ function createStorages({ core, host, dir, pluginDir }) {
     homeOf: id => { const r = recordOf(id); if (!r) return null; let v = null; try { v = spot(running.get(r.id)?.db.prepare("SELECT x,y,z FROM chests WHERE role='dropoff' AND enabled=1 ORDER BY id LIMIT 1").get()); } catch {} return v || r.at; },
     owns: (bot, p) => { const r = recordOf(api.idOfBot(bot)), here = plainWorld(bot?.game?.dimension); try { return !!r && (!r.dimension || !here || here === r.dimension) && !!running.get(r.id).db.prepare("SELECT 1 FROM chests WHERE x=? AND y=? AND z=?").get(p.x, p.y, p.z); } catch { return false; } },
     refuses: id => { const r = recordOf(id); return r ? `That bot belongs to ${r.name}, which has a storage of its own. This job works with the main storage, so pick a bot of the main base.` : null; },
+    forBuild,
     list: () => records().map(r => ({ id: r.id, name: r.name, ready: r.ready, build: r.build, dimension: r.dimension, storageBotId: known(r.botId) ? r.botId : null, helpers: r.helpers.filter(known), members: r.members.filter(known) }))
   };
   // A member's own storage bot works for storage too: other plugins leave it alone like the main one.
@@ -252,7 +254,6 @@ function createStorages({ core, host, dir, pluginDir }) {
     commands: () => [...running.values()].flatMap(st => [...st.registry.commands.keys()]), middleware, make, join, leave, setStorageBot, setReady, rename, remove, isStorageBot, forTask, get: id => running.get(Number(id)) || null,
     // One storage's storage bot by its id (null: it isn't one).
     workerFor: id => isStorageBot(id) ? running.get(recordOf(id).id) || null : null,
-    forBuild: build => records().find(r => r.build != null && r.build === build)?.id ?? null,
     setStatus: fn => { statusOf = fn; },
     tick: () => { for (const st of running.values()) { for (const { fn } of st.registry.ticks) try { fn(); } catch (e) { st.log("warn", "Scheduled check failed", { error: e.message }); } st.queue.processQueue().catch(e => st.log("error", "Queue polling failed", { error: e.message })); } },
     prune: async fn => { for (const st of running.values()) await fn(st.db, st.log); },

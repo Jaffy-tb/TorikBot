@@ -47,7 +47,7 @@
 // Setting core_path_lite_blocks = "off" goes back to whole blocks (on when not set).
 // Each is switched on and off without a restart: settings core_path_budget / core_path_block_memo
 // set to "on" or "off" (read every 2 s). Both started off in rc.84, so the first run could be measured
-// both ways. Since rc.165 the budget is on unless set to "off"; the memo still waits for "on".
+// both ways. Since rc.165 the budget, and since rc.166 the memo, is on unless set to "off".
 // Keeping the memo between slices (rc.94) follows core_path_block_memo and can
 // be turned off by itself with core_path_memo_keep = "off" (on when not set).
 // rc.96: why searches end without an answer (stats.dropReasons, stats.resets, stats.afterGoal; see
@@ -162,7 +162,6 @@ function memoFor(moves) {
 }
 
 let flags = { budget: false, shared: true, memo: false, keep: true, lite: true, weight: 1 }, flagsAt = -Infinity, readFlag = null;
-const isOn = v => v != null && /^(on|true|1|yes)$/i.test(String(v).replace(/"/g, "").trim());
 const isOff = v => v != null && /^(off|false|0|no)$/i.test(String(v).replace(/"/g, "").trim());
 function weightOf(v) {
   const w = v == null ? NaN : Number(String(v).replace(/"/g, "").trim());
@@ -171,7 +170,7 @@ function weightOf(v) {
 function refreshFlags(now) {
   if (!readFlag || now - flagsAt < 2000) return;
   flagsAt = now;
-  try { flags = { budget: !isOff(readFlag("core_path_budget")), shared: !isOff(readFlag("core_path_budget_shared")), memo: isOn(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
+  try { flags = { budget: !isOff(readFlag("core_path_budget")), shared: !isOff(readFlag("core_path_budget_shared")), memo: !isOff(readFlag("core_path_block_memo")), keep: !isOff(readFlag("core_path_memo_keep")), lite: !isOff(readFlag("core_path_lite_blocks")), weight: weightOf(readFlag("core_path_weight")) }; } catch {}
 }
 
 // rc.95: light blocks for the route search. The source of mineflayer-pathfinder 2.4.5's
@@ -199,7 +198,7 @@ function liteKind(registry) {
       this.material = t.material; this.harvestTools = t.harvestTools; this.drops = t.drops;
       this._properties = t._properties; this.isWaterlogged = t.isWaterlogged; this.entity = undefined;
       this.climbable = false; this.safe = false; this.physical = false; this.replaceable = false;
-      this.liquid = false; this.height = 0; this.canFall = false; this.openable = false; this.torikHeight = 0;
+      this.liquid = false; this.height = 0; this.canFall = false; this.openable = false; this.torikHeight = 0; this.torikPhysical = false;
     };
     Lite.prototype = Block.prototype;
     k = { Block, Lite, byState: [] };
@@ -403,13 +402,14 @@ function patchMovements(Movements) {
     stats.blockReads++;
     let b = memo.map.get(key);
     // getMoveJumpUp raises one block's height for a block it would place there; every read
-    // starts again from the block's own height, as a freshly built block would.
-    if (b !== undefined) { b.height = b.torikHeight; return b; }
+    // starts again from the block's own height, as a freshly built block would. rc.166: and from its own
+    // "can be stood on", which Animal farming sets on a fence post for as long as it has a carpet.
+    if (b !== undefined) { b.height = b.torikHeight; b.physical = b.torikPhysical; return b; }
     b = liteOk && flags.lite ? liteGetBlock(this, memo, pos, dy, x, y, z) : undefined;
     if (b === undefined) b = getBlock.call(this, pos, dx, dy, dz);
     stats.blocksBuilt++;
     if (b && b.position) {   // unloaded: not kept
-      b.torikHeight = b.height;
+      b.torikHeight = b.height; b.torikPhysical = b.physical;
       if (memo.persist) {
         if (memo.map.size >= MEMO_CAP) clearMemo(memo);
         memo.cols.add(colKey(x >> 4, z >> 4));

@@ -1,6 +1,6 @@
 {
   "name": "torikbot-storage",
-  "version": "1.29.14",
+  "version": "1.29.27",
   "private": true,
   "description": "Storage plugin for TorikBot: chest registry, item index, sorting, delivery and auto-eat.",
   "main": "index.js",

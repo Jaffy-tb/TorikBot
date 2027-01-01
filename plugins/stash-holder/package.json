@@ -1,0 +1,24 @@
+{
+  "name": "torikbot-stash-holder",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Bots that wait logged off in your stashes: they list what is in the chests, bring you what you ask for, and check whether a stash was found.",
+  "main": "index.js",
+  "torikbot": {
+    "apiVersion": 1,
+    "title": "Stash holder",
+    "worksWith": [
+      "storage",
+      "inventory-drop",
+      "trusted-players",
+      "combat",
+      "controller"
+    ],
+    "without": {
+      "storage": "keeps its own list all the same, but shows no item pictures, and connected stashes send items to your chests."
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
+}

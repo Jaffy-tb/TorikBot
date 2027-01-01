@@ -11,6 +11,7 @@ const native = item => Object.keys(NATIVE).find(w => NATIVE[w].test(item)) || "o
 const fill = (cmd, name) => cmd.replace(/\{name\}/g, name);
 
 // live: Map bot id -> Mineflayer bot, chests(): enabled storage chests, first: ids to ask first (storage bots)
+const CROWD = 3;
 function createTravel({ live = new Map(), chests = () => [], first = () => [], lib, log = () => {}, goals = null, scale = 1 }) {
   const letting = new Set();   // bots that let another one in right now, one at a time
   const nap = ms => sleep(ms * scale);
@@ -38,24 +39,26 @@ function createTravel({ live = new Map(), chests = () => [], first = () => [], l
   }
 
   // Over to another of our bots. True when it stands beside it.
-  async function visit(bot, id, host, s, { interrupted = () => false, say = () => {} } = {}) {
+  // host.there(): whether it still is where it is wanted. A bot that left meanwhile takes the visitor along to wherever it is.
+  async function visit(bot, id, host, s, { interrupted = () => false, say = () => {}, close = false } = {}) {   // close: also to one that is right there
+    const here = () => calm(host.bot) && (!live.has(host.id) || live.get(host.id) === host.bot) && host.there?.() !== false;
     const near = () => !!bot.entity && !!host.bot.entity && worldOf(bot) === worldOf(host.bot) && bot.entity.position.distanceTo(host.bot.entity.position) <= 24;
-    if (near()) return true;
+    if (near() && !close) return true;
     for (let i = 0; letting.has(host.id); i++) { if (interrupted() || i > 360) return false; await nap(250); }
     letting.add(host.id);
     try {
-      await lib("teleport").standStill(bot, { interrupted }); if (interrupted() || !bot.entity || !calm(host.bot)) return false;
+      await lib("teleport").standStill(bot, { interrupted }); if (interrupted() || !bot.entity || !here()) return false;
       const from = bot.entity.position.clone(), world = worldOf(bot), T = lib("teleport"), cmd = fill(s.tpaCommand, host.name), ok = fill(s.acceptCommand, bot.username);
       say(`asking ${host.name} to let it teleport over`);
       T.send(bot, cmd); await nap(1500);
-      if (!host.bot.entity || interrupted() || T.missing(bot, cmd)) return false;
+      if (!here() || interrupted() || T.missing(bot, cmd)) return false;
       T.send(host.bot, ok);
       for (let i = 0; i < (s.returnWaitSeconds + 10) * 4; i++) {
         if (interrupted() || !bot.entity || T.missing(bot, cmd) || T.missing(host.bot, ok)) return false;
-        if (bot.entity.position.distanceTo(from) >= 8 || worldOf(bot) !== world) break;
+        if (bot.entity.position.distanceTo(from) >= (close ? 1.5 : 8) || worldOf(bot) !== world) break;
         await nap(250);
       }
-      await nap(1000); await settle(bot); return near();
+      await nap(1000); await settle(bot); return near() && !(close && bot.entity.position.distanceTo(from) < 1.5);
     } finally { letting.delete(host.id); }
   }
   async function toStorage(bot, id, s, io = {}) {
@@ -126,14 +129,15 @@ function createTravel({ live = new Map(), chests = () => [], first = () => [], l
     for (let i = 0; i < 60 && bot.entity && worldOf(bot) === "the_end" && !interrupted(); i++) await nap(250);
   }
 
-  // From the End or the Nether to the overworld. The way that worked last time goes first, and one
-  // that failed rests for half an hour. memo is kept by the build, so its bots learn from each other.
-  // Only a command that did nothing says little: most servers make a player wait between two teleports.
-  // It rests for that bot alone, for a minute first, then twice as long each time.
+  // From the End or the Nether to the overworld. The way that worked last time goes first. memo is kept by the
+  // build, so its bots learn from each other. One that failed rests for that bot alone, for a minute first, then twice
+  // as long each time: most servers make a player wait between two teleports, and any of them goes wrong now and then
+  // (one bad /rtp kept seven bots waiting for half an hour). It rests for all only after CROWD
+  // different bots in a row were taken somewhere else by it, five minutes and then longer, or when the server lacks the command.
   // -> { ok, how, landed: at a random place, ready to gather, why }
   async function toOverworld(bot, id, s, { interrupted = () => false, say = () => {}, memo = {}, home = null } = {}) {
     const out = () => !!bot.entity && worldOf(bot) === "overworld"; if (out()) return { ok: true, how: null, landed: false };
-    const cmd = (command, waitMs) => async () => { if (!command) throw new Error("not set"); if (!await lib("teleport").teleportStill(bot, command, { waitMs, minDistance: 32, interrupted })) throw Object.assign(new Error("it didn't go through"), { idle: !lib("teleport").missing?.(bot, command) }); await settle(bot); if (!out()) throw new Error("it doesn't lead out of there"); };
+    const cmd = (command, waitMs) => async () => { if (!command) throw new Error("not set"); if (!await lib("teleport").teleportStill(bot, command, { waitMs, minDistance: 32, interrupted })) throw Object.assign(new Error("it didn't go through"), { lacks: !!lib("teleport").missing?.(bot, command) }); await settle(bot); for (let i = 0; i < 20 && !out() && !interrupted(); i++) await nap(250); if (!out()) throw Object.assign(new Error("it doesn't lead out of there"), { nowhere: true }); };   // the new world can come a moment after the jump
     const wait = (s.returnWaitSeconds + 15) * 1000 * scale, ways = [
       { name: s.rtpCommand, landed: true, go: cmd(s.rtpCommand, wait) },
       ...(home ? [{ name: home, go: cmd(home, wait) }] : []),
@@ -145,14 +149,15 @@ function createTravel({ live = new Map(), chests = () => [], first = () => [], l
       } },
       { name: s.spawnCommand, go: cmd(s.spawnCommand, wait) }
     ].filter(w => w.name);
-    const bad = memo.bad ||= new Map(), idle = (memo.idle ||= new Map()).get(id) || memo.idle.set(id, new Map()).get(id), t = Date.now(), ready = ways.filter(w => (bad.get(w.name)?.until || 0) < t && (idle.get(w.name)?.until || 0) < t), why = [];
+    const bad = memo.bad ||= new Map(), row = memo.row ||= new Map(), idle = (memo.idle ||= new Map()).get(id) || memo.idle.set(id, new Map()).get(id), t = Date.now(), ready = ways.filter(w => (bad.get(w.name)?.until || 0) < t && (idle.get(w.name)?.until || 0) < t), why = [];
     for (const w of ready.sort((a, b) => (b.name === memo.good) - (a.name === memo.good))) {
       if (interrupted() || !bot.entity) return { ok: false, why: "interrupted" };
       say(`leaving with ${w.name}`);
-      try { await w.go(); if (!out()) throw new Error("still there"); memo.good = w.name; idle.delete(w.name); log("info", `out with ${w.name}`); return { ok: true, how: w.name, landed: !!w.landed }; }
-      catch (e) { if (interrupted() || !bot.entity) return { ok: false, why: "interrupted" }; if (out()) return { ok: true, how: w.name, landed: false }; why.push(`${w.name}: ${e.message}`);
-        if (e.idle) { const n = (idle.get(w.name)?.n || 0) + 1; idle.set(w.name, { n, until: Date.now() + Math.min(30, 2 ** (n - 1)) * 60000 * scale, why: e.message }); }
-        else { bad.set(w.name, { until: Date.now() + 30 * 60000 * scale, why: e.message }); if (memo.good === w.name) memo.good = null; }
+      try { await w.go(); if (!out()) throw new Error("still there"); memo.good = w.name; idle.delete(w.name); bad.delete(w.name); row.delete(w.name); log("info", `out with ${w.name}`); return { ok: true, how: w.name, landed: !!w.landed }; }
+      catch (e) { if (interrupted() || !bot.entity) return { ok: false, why: "interrupted" }; if (out()) return { ok: true, how: w.name, landed: !!(w.landed && e.nowhere) }; why.push(`${w.name}: ${e.message}`);
+        const n = (idle.get(w.name)?.n || 0) + 1; idle.set(w.name, { n, until: Date.now() + Math.min(30, 2 ** (n - 1)) * 60000 * scale, why: e.message });
+        const who = row.get(w.name) || row.set(w.name, new Set()).get(w.name); if (e.nowhere) who.add(id);
+        if (e.lacks || who.size >= CROWD) { const times = (bad.get(w.name)?.times || 0) + 1; bad.set(w.name, { times, until: Date.now() + (e.lacks ? 30 : Math.min(30, 5 * 2 ** (times - 1))) * 60000 * scale, why: e.message }); row.delete(w.name); if (memo.good === w.name) memo.good = null; }
         log("info", `couldn't get out with ${w.name}: ${e.message}`); }
     }
     return { ok: false, why: (why.length ? why : [...bad, ...idle].map(([n, b]) => `${n}: ${b.why}`)).join("; ") || "no way out" };

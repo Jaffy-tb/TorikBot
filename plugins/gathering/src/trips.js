@@ -37,7 +37,7 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
   // A bot in water sinks, and one that sinks never stands still: the command wouldn't even be sent,
   // and it would come up for air again and again. So ashore first. Where there is no shore, it stays at the
   // surface meanwhile: core sends the command from there once the bot is afloat (rc.138 on).
-  let wetFails = 0;
+  let wetFails = 0, noUse = null;   // noUse: the home command was sent here and changed nothing
   async function pause(ms) { return floating(() => run.pause(ms)); }
   // While something else waits, a bot in water stays at the surface.
   async function floating(wait) { const stop = water.inside() ? water.keepUp() : null; try { return await wait(); } finally { stop?.(); } }
@@ -140,6 +140,26 @@ function createTrips({ bot, run, cfg, legs, teleport, base, say, memory, lavaNea
       }
       return false;
     },
+    // Home already, but not at a spot it can unload from: to where it usually arrives. Nothing when it stands right there.
+    async afresh() {
+      if (!trips.freshStart()) return;
+      if (trips.onFoot()) { try { await legs.walkFar(cfg.homePosition, { range: 2, kind: "home" }); } catch (e) { run.rethrow(e); say(`couldn't walk to the home spot: ${e.message}`, "info"); } return; }
+      const from = bot.entity.position.clone();
+      await dry(false);
+      // Only this command: with no luck it is still at home, and a random teleport would take it away from there.
+      await floating(() => teleport.teleportStill(bot, cfg.homeCommand, { waitMs: (cfg.teleportWaitSeconds + 15) * 1000, minDistance: 4, interrupted, say }));
+      run.check();
+      if (between(from, bot.entity.position) <= 4) { noUse = { from, until: Date.now() + 9 * 60000 }; return; }
+      await settle(); if (base.isHome() === true) base.landed = bot.entity.position.clone();
+    },
+    // What it would use for that, or null when there is nothing or it stands there already.
+    freshStart() {
+      const usual = cfg.homePosition || base.usual(); if (usual && between(usual, bot.entity.position) <= 1.5) return null;
+      if (noUse && Date.now() < noUse.until && between(noUse.from, bot.entity.position) <= 1.5) return null;
+      return trips.onFoot() ? (cfg.homePosition ? "walking to the home spot" : null) : cfg.homeCommand;
+    },
+    // It walks home, so what it needs for the way back it has to take along (job.js).
+    onFoot: () => cfg.homeMethod === "walk" || !cfg.homeCommand || !!teleport.missing?.(bot, cfg.homeCommand),
     showWhere: () => showPos(bot.entity?.position), sleep
   };
   return trips;

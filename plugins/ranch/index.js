@@ -78,6 +78,8 @@ module.exports = {
       resume: id => { paused.delete(id); startRunner(id); },   // it finds its own way back to the pen
       requestTrip: id => { const r = runners.get(id); if (!r) return false; r.requestTrip(); return true; },
       dumpTrip: (id, reason) => runners.get(id)?.requestTrip(reason) ?? null,
+      // Night and animals that still grow are no fault; a missing sword, feed or shears is.
+      progress: id => { const r = runners.get(id)?.state; return r ? { n: r.bred + r.fedYoung + r.killed + r.sheared + r.delivered, on: !(r.status === "night" || r.status === "waiting" && !/no sword|no feed|no shears|needs two grown/.test(r.detail)), doing: r.detail || r.status } : null; },
       keep: (item, id) => { const p = s.pen(s.bots()[id]); return !!p && Object.entries(p.animals).some(([n, a]) => a.on && A.ANIMALS[n].feed.includes(item.name)); }
     };
     ctx.bots.addRole?.(b => s.bots()[b.id] ? "ranch" : null);

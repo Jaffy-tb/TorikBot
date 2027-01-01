@@ -3,7 +3,9 @@
 // into blocks and refuses blocks where somebody stands.
 const test = require("node:test"), assert = require("node:assert");
 const { createWorld, everydayRules, Vec3, goals, Movements } = require("./support/walk-world");
-const walking = require("../src/bot/walking"), resets = require("../src/bot/route-resets"), switches = require("../src/utils/core-switches");
+const walking = require("../src/bot/walking"), leaps = require("../src/bot/leaps"), resets = require("../src/bot/route-resets"), switches = require("../src/utils/core-switches");
+switches.on.leaps = true;   // off by default
+switches.stop(); switches.start = () => {};   // these tests turn switches themselves; the database, once loaded, would turn them back every 2 s
 const STONE = "stone";
 function digger(bot, dig = false) {
   const m = new Movements(bot); m.canDig = dig; m.allow1by1towers = true; m.allowParkour = false; m.maxDropDown = 3; m.placeCost = 4;
@@ -106,8 +108,8 @@ test("a long way the search can't finish at once is walked in stretches", async 
 }));
 
 test("no way is still no way, with the pathfinder's own words", async () => course({
-  build: w => { w.fill([0, 64, 0], [6, 64, 2], STONE); w.fill([10, 64, 0], [14, 64, 2], STONE); }, start: [1.5, 65, 1.5]
-}, async ({ go }) => { await assert.rejects(go(new goals.GoalBlock(12, 65, 1), 8000), /No path to the goal/); }));
+  build: w => { w.fill([0, 64, 0], [6, 64, 2], STONE); w.fill([13, 64, 0], [17, 64, 2], STONE); }, start: [1.5, 65, 1.5]
+}, async ({ go }) => { await assert.rejects(go(new goals.GoalBlock(15, 65, 1), 8000), /No path to the goal/); }));
 
 test("another goal or none ends the walk at once", async () => course({
   build: w => { w.fill([0, 64, 0], [30, 64, 2], STONE); }, start: [1.5, 65, 1.5]
@@ -230,4 +232,16 @@ test("a bot that runs over an edge without a floor in reach is put back in the s
   bot.pathfinder.setGoal(new goals.GoalBlock(29, 65, 5)); await new Promise(r => setTimeout(r, 200));
   for (let i = 0; i < 6; i++) { bot.entity.position.x = 4.9; bot.entity.position.z = 2.5; bot.entity.velocity.x = 0; await new Promise(r => bot.once("move", r)); bot.entity.velocity.x = 0.45; await new Promise(r => setTimeout(r, 150)); assert.ok(bot.entity.position.y > 64.8, `fell, now at ${bot.entity.position}`); }
   await go(new goals.GoalBlock(29, 65, 5)); assert.equal(p.void, 0);
+}));
+test("the hourly log line has what was counted since the last one, no places, and nothing when nothing happened", () => {
+  walking.hourText(); assert.equal(walking.hourText(), "");
+  walking.stats.caught += 2; walking.stats.edges += 5; walking.stats.wentOn += 9; leaps.stats.landed += 3;
+  assert.equal(walking.hourText(), "Walking near edges in the last hour: 5 sneaked up to an edge, 2 steps over an edge taken back, 3 longer jumps landed"); assert.equal(walking.hourText(), "");
+});
+test("no way: while it thinks it never walks without a goal, and it goes as near as it can", async () => course({
+  build: w => { w.fill([0, 64, 0], [14, 64, 2], STONE); w.fill([26, 64, 0], [30, 64, 2], STONE); }, start: [1.5, 65, 1.5], rules: onFoot
+}, async ({ bot, p, go }) => {
+  let free = 0; bot.on("physicsTick", () => { if (!bot.pathfinder.goal && bot.controlState.forward) free++; });
+  await assert.rejects(go(new goals.GoalBlock(28, 65, 1)), /No path to the goal/); await new Promise(r => setTimeout(r, 5000));
+  assert.equal(free, 0); assert.ok(bot.entity.position.x > 13.5, `${bot.entity.position}`); assert.ok(!bot.pathfinder.goal); assert.equal(p.void, 0);
 }));

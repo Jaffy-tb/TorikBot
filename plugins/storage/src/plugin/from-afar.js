@@ -33,7 +33,7 @@ function install(ctx) {
     ctx.threads.tell('chest', { id: Number(chestId), by, ...index.describeRows(items.filter(own.inChest), registry || items[0]?.registry || null) });
     return { chest: Number(chestId), removed: {}, added: {} };
   }
-  const { version, customKeys, plainItem, stock, totals, sources, boxedSources, bringToChests, dropoffChest } = own;
-  bridge.shared().storage = Object.freeze({ version, customKeys, fromAfar: true, reportContents, plainItem, stock, totals, sources, boxedSources, bringToChests, dropoffChest });
+  const { version, customKeys, plainItem, stock, totals, sources, boxedSources, bringToChests, dropoffChest, didntOpen, opened } = own;
+  bridge.shared().storage = Object.freeze({ version, customKeys, fromAfar: true, reportContents, plainItem, stock, totals, sources, boxedSources, bringToChests, dropoffChest, didntOpen, opened });
 }
 module.exports = { hear, whoHas, install };

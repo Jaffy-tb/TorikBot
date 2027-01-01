@@ -70,3 +70,10 @@ test("a sweep never reaches calm endermen, unless neutral mobs are fair game", (
   assert.ok(creatures.mustSpare(bot, e, { ...DEFAULTS, auraNeutral: false }, who)); assert.ok(!creatures.mustSpare(bot, e, DEFAULTS, who));
   creatures.attacked(e); assert.ok(!creatures.mustSpare(bot, e, { ...DEFAULTS, auraNeutral: false }, who)); w.close();
 });
+test("the endermite of an Enderman grinder is left alone, endermen there are not", () => {
+  const { w, bot, may, mob } = setup(), who = { own: () => false, trusted: () => false }, o = { ...DEFAULTS, auraNeverNames: [], auraIgnoreNamed: false };
+  const lure = mob("endermite", { tag: "Mite Wazowski" }), wild = mob("endermite"), man = mob("enderman", { tag: "Bob" });
+  assert.ok(!may(lure, { auraIgnoreNamed: false })); assert.ok(!may(lure, { auraIgnoreNamed: false, auraOnly: ["endermite"] })); assert.ok(creatures.mustSpare(bot, lure, o, who), "and no sword sweeps beside it");
+  assert.ok(may(wild), "one without a name is a mob like any other"); assert.ok(!creatures.mustSpare(bot, wild, o, who)); assert.ok(may(man, { auraIgnoreNamed: false }));
+  w.close();
+});

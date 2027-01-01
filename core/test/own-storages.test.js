@@ -190,3 +190,38 @@ test("a room whose plan says what each chest does: names, a trash chest with its
   assert.equal(db.prepare("SELECT value FROM settings WHERE key='storage_trash'").get(), undefined, "the main storage's rules stay as they are");
   await s.check(); assert.equal(st.db.prepare("SELECT COUNT(*) AS n FROM chests").get().n, 40);
 });
+
+test("the crew goes to a new base: its storage bot too, at once, and nobody uses the old base's chests any more", async () => {
+  const b = builder(), s = setup(), old = storages.list().find(x => x.build === 7) || (b.list[0].done = true, await s.check(), storages.list()[0]), keeper = old.storageBotId, st = storages.get(old.id); assert.notEqual(keeper, null); assert.ok(storages.api.of(5));
+  b.crewIds = []; const crew = shared.building.crew; shared.building.crew = Object.assign(id => id === 8 ? { name: "Base 2", bots: [keeper, 5], alone: true, dimension: "the_end" } : crew(id), { keepAlone() {} }); b.list = [room({ build: 8 })];
+  // Asked by Base building before the bot starts: refused in plain words while a task runs, else done.
+  const busy = st.queue.anyBusy; st.queue.anyBusy = () => true; try { assert.match(s.free(keeper, 8).why, /looks after the storage of .* busy/); } finally { st.queue.anyBusy = busy; } assert.deepEqual(s.free(keeper, 7), { ok: true, was: null }, "its own base's");
+  st.queue.cancelAll(); await until(() => !st.queue.anyBusy()); await s.check(); const next = storages.list().find(x => x.build === 8); assert.deepEqual([...next.members].sort(), [keeper, 5].sort()); assert.equal(storages.list().find(x => x.build === 7).storageBotId, null); assert.equal(storages.api.of(5), null, "the new one has no chests yet");
+  assert.deepEqual(s.free(5, 9), { ok: true, was: next.name, kept: false }); assert.equal(storages.api.idOf(5), null); assert.deepEqual(s.free(5, 9), { ok: true, was: null });
+});
+
+test("a storage room that is shut is used with the chests that stand, and gets the rest later", async () => {
+  const b = builder(), s = setup(); for (const x of storages.list()) { const st = storages.get(x.id); st.queue.cancelAll(); await until(() => !st.queue.anyBusy()); storages.remove(x.id); } b.crewIds = [4, 5]; at(4, 12, 70, 3); at(5, 40, 70, 3); sessions.get(4).getBot().inventory.emptySlotCount = () => 2;
+  const jobs = ["dropoff", "dropoff", "trash", "dropoff", "bringto", "food"], all = []; let n = 0; for (let z = 0; z < 6; z++) for (let y = 70; y < 72; y++) for (let x = 0; x < 4; x += 2) { const role = z < 4 ? "storage" : jobs[n++] || "storage"; all.push({ x, y, z, name: "chest", facing: "north", half: "left", role }, { x: x + 1, y, z, name: "chest", facing: "north", half: "right", role }); }
+  b.list[0] = room({ chests: all, standing: [] }); await s.check(); const id = storages.list()[0].id, st = storages.get(id), count = () => Object.fromEntries(st.db.prepare("SELECT role,COUNT(*) AS n FROM chests GROUP BY role").all().map(r => [r.role, r.n]));
+  assert.deepEqual(count(), {}, "not shut yet"); b.list[0] = { ...b.list[0], ready: true, standing: all.slice(0, 16) }; await s.check();
+  assert.deepEqual(count(), { dropoff: 2, storage: 6 }); assert.equal(storages.list()[0].storageBotId, 5, "not the one with a full bag"); assert.ok(storages.api.of(4).dropoffChest(sessions.get(4).getBot()));
+  b.list[0] = { ...b.list[0], standing: all.slice(0, 20) }; await s.check(); assert.deepEqual(count(), { dropoff: 2, storage: 6 }, "not one by one");
+  const clock = Date.now; Date.now = () => clock() + 11 * 60000; try { await s.check(); } finally { Date.now = clock; } assert.deepEqual(count(), { dropoff: 2, storage: 8 });
+  st.db.prepare("DELETE FROM chests WHERE id=(SELECT id FROM chests WHERE role='storage' LIMIT 1)").run(); b.list[0] = { ...b.list[0], ready: undefined, done: true }; await s.check(); assert.equal(Object.values(count()).reduce((a, c) => a + c, 0), 23, "one taken off by hand stays off"); assert.equal(count().food, 1); assert.equal(count().dropoff, 5);
+  await s.check(); assert.equal(Object.values(count()).reduce((a, c) => a + c, 0), 23); delete sessions.get(4).getBot().inventory.emptySlotCount;
+});
+
+// Farming and Base kit ask which storage belongs to a base. Their tests had a stand-in that answered, the real one didn't: no crew
+// ever harvested its fields.
+test("plugins find the storage of a base by its build, and Farming the crew that harvests there", async () => {
+  const { Vec3 } = require("vec3"), sid = storages.make({ name: "Fields", dimension: "the_end", build: 77 }), started = [], cells = {};
+  storages.join(sid, [6]); assert.equal(storages.api.forBuild(77), sid); assert.equal(storages.api.forBuild(78), null); chest(storages.get(sid).db, 20, "dropoff"); storages.setReady(sid);
+  for (let x = 0; x <= 10; x++) for (let z = 0; z <= 10; z++) { const soil = x % 10 && z % 10; cells[`${x},65,${z}`] = soil ? "farmland" : "stone"; if (soil) cells[`${x},66,${z}`] = "potatoes"; }
+  const names = ["air", "stone", "farmland", "potatoes"], bot = sessions.get(6).getBot(), was = { blockAt: bot.blockAt, registry: bot.registry, at: bot.entity.position }; Object.assign(bot, { registry: { blocksByName: Object.fromEntries(names.map((name, id) => [name, { id }])) }, blockAt: p => ({ name: cells[`${p.x},${p.y},${p.z}`] || "air", getProperties: () => ({ age: 7 }) }) }); bot.entity.position = new Vec3(5, 66, 12); bot.inventory.emptySlotCount = () => 20;
+  const all = Object.keys(cells).filter(k => cells[k] === "potatoes" || cells[k] === "farmland").map(k => new Vec3(...k.split(",").map(Number)));
+  const farms = require("../../plugins/farming/src/base-farms").create({ live: id => sessions.get(id)?.getBot(), finder: () => () => all, runner: o => ({ start: () => started.push(o.id), stop() {} }),
+    shared: () => ({ storages: storages.api, jobs: {}, building: { crew: () => ({ alone: true, bots: [6] }), rooms: () => [{ build: 77, type: "crops", name: "Crop farm", done: true, dimension: "the_end", box: { x1: 0, y1: 64, z1: 0, x2: 10, y2: 68, z2: 10 } }] } }) });
+  farms.check(); await new Promise(r => setTimeout(r, 10)); assert.equal(farms.view()[0]?.plants, 81); assert.deepEqual(started, [6]); farms.stop();
+  Object.assign(bot, { blockAt: was.blockAt, registry: was.registry }); bot.entity.position = was.at; storages.leave(6); storages.remove(sid);
+});

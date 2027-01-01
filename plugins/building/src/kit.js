@@ -22,9 +22,14 @@ function surplus(bot, items) {
   const out = []; for (const k of Object.keys(COST)) {
     const worn = ARMOR[k] && bot.inventory.slots[ARMOR[k][1]], l = items.filter(i => kindOf(i.name) === k).sort((a, b) => spent(a) - spent(b) || rank(b.name) - rank(a.name) || left(b) - left(a));
     let stay = 1, digs = 0; if (k === "pickaxe") { stay = 0; for (const i of l) { if (stay >= 2 && (digs >= 500 || spent(i) || stay >= 5 || i.name.startsWith("wooden_"))) break; stay++; digs += left(i); } }
-    out.push(...l.slice(stay), ...(worn && l[0] && (worn.name === "elytra" ? false : rank(worn.name) >= rank(l[0].name)) ? [l[0]] : []));
+    out.push(...l.slice(stay), ...(worn && l[0] && (worn.name === "elytra" || spent(worn) && !spent(l[0]) ? false : rank(worn.name) >= rank(l[0].name)) ? [l[0]] : []));
   } return out;
 }
+// Of those, what is worth keeping: diamond gear that still does its work. It goes into the crew's storage, for the next bot
+// that loses its own, and isn't thrown away (two leggings and a pickaxe went for a few blocks more room).
+// Only what is more than MANY pieces goes after all, should there be no storage for so long.
+const MANY = 9, good = i => GOOD.test(i.name) && !!kindOf(i.name) && !spent(i);
+const spares = (bot, items) => surplus(bot, items).filter(good).slice(0, MANY);
 const cost = names => names.reduce((n, x) => n + (COST[kindOf(x)] || 0), 0);
 // The pieces it has the diamonds for already.
 const ready = bot => { const n = bot.inventory.items().reduce((t, i) => t + (i.name === "diamond" ? i.count : 0), 0); return missing(bot).filter(x => cost([x]) <= n); };
@@ -36,14 +41,14 @@ function todo(bot) {
 const isGear = n => n === "diamond" || !!kindOf(n);
 
 const nap = ms => new Promise(r => setTimeout(r, ms));
-// Puts the best piece of every kind on. What comes off is thrown away with drop, else it stays in the bag.
-async function wear(bot, { drop = false } = {}) {
+// Puts the best piece of every kind on. What comes off is thrown away with drop, else it stays in the bag. Pieces with a name of their own always stay.
+async function wear(bot, { drop = false, plain = i => !i.customName } = {}) {
   for (const [kind, [where, slot]] of Object.entries(ARMOR)) {
     const on = bot.inventory.slots[slot]; if (on && (on.name === "elytra" || rank(on.name) < 0)) continue;   // its own choice, or a server's special piece
     const best = bot.inventory.items().filter(i => kindOf(i.name) === kind && rank(i.name) >= 0 && !spent(i)).sort((a, b) => rank(b.name) - rank(a.name))[0];
     if (best && (!on || spent(on) || rank(best.name) > rank(on.name))) { await bot.equip(best, where); await nap(300); }   // one thing after the other: the server's answer to the last click is still on its way
-    const worse = () => bot.inventory.items().find(i => kindOf(i.name) === kind && rank(i.name) >= 0 && rank(i.name) < rank(bot.inventory.slots[slot]?.name || ""));
-    if (drop) for (let n = 0, i; n < 4 && (i = worse()); n++) { await bot.tossStack(i); await nap(300); }
+    const worse = () => bot.inventory.items().find(i => plain(i) && kindOf(i.name) === kind && !good(i) && rank(i.name) >= 0 && rank(i.name) < rank(bot.inventory.slots[slot]?.name || ""));
+    if (drop) for (let n = 0, i; n < 4 && (i = worse()); n++) { await require("./bag").toss(bot, i, plain); await nap(300); }
   }
 }
-module.exports = { missing, bare, cost, ready, todo, wear, isGear, surplus, COST };
+module.exports = { missing, bare, cost, ready, todo, wear, isGear, surplus, spares, COST };

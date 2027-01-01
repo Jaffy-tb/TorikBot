@@ -79,7 +79,7 @@
   const take = (r, input) => r.type === "check" ? input.checked : r.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value.trim();
 
   // ---- the line under the bot's name ----
-  const OWNERS = { rescue: "Defending itself", flee: "Running away", mobfarm: "Mob farm", xpfarm: "XP farm", anvil: "Auto anvil", kits: "Kits", brewing: "Auto brewing" };
+  const OWNERS = { rescue: "Defending itself", flee: "Running away", mobfarm: "Mob farm", bodyguard: "Bodyguard", xpfarm: "XP farm", anvil: "Auto anvil", kits: "Kits", brewing: "Auto brewing" };
   function status(b) {
     if (!b.live) return b.status === "offline" ? "Offline" : "Starting…";
     const c = b.config, l = b.live, bits = [], hp = n => Math.round((n ?? 0) * 10) / 10;

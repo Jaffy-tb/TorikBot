@@ -121,6 +121,20 @@ test("a deadly fall is broken, a harmless one is let be, and jumping down a litt
   await sleep(200); server.teleport({ x: 20.5, y: 72, z: 20.5 }); await sleep(200);
   await until(() => bot.entity.onGround, 8000, "lands"); await sleep(200); assert.equal(f.pilot.saved, 1, "seven blocks don't kill"); assert.equal(server.log.hurt.length, 1);
 }));
+for (const choice of ["off", "try"]) test(`a deadly fall with Combat's NoFall is let be, without a warning (flying: ${choice})`, { timeout: 60000 }, async () => {
+  const shared = globalThis.TorikBotShared ||= {}, had = shared.combat; shared.combat = { noFall: () => "packet" };
+  try {
+    await on({ choice, known: choice === "try" ? "yes" : undefined, spawn: { x: 8.5, y: 105, z: 8.5 }, blocks: (x, z) => Math.abs(x - 8) <= 3 && Math.abs(z - 8) <= 3 ? [[60, 64, "stone"], [104, 104, "stone"]] : [[60, 64, "stone"]], rules: { allowFlight: true } }, async ({ bot, f }) => {
+      await stands(bot); await sleep(200); push(bot, 4.5, 0);
+      await until(() => bot.entity.onGround && bot.entity.position.y < 70, 15000, "lands"); await sleep(200);
+      assert.equal(f.pilot.saved, 0); assert.ok(!lines.some(l => /A deadly fall|Broke/.test(l)), lines.join("\n"));
+      const told = lines.filter(l => /^Falls about 40 blocks; NoFall takes care of it/.test(l)); assert.equal(told.length, 1, lines.join("\n"));
+    });
+  } finally { shared.combat = had; }
+});
+test("without NoFall and with flying switched off, a deadly fall is still warned of", { timeout: 60000 }, () => on({ choice: "off", spawn: { x: 8.5, y: 105, z: 8.5 }, blocks: (x, z) => Math.abs(x - 8) <= 3 && Math.abs(z - 8) <= 3 ? [[60, 64, "stone"], [104, 104, "stone"]] : [[60, 64, "stone"]], rules: { allowFlight: true } }, async ({ bot }) => {
+  await stands(bot); await sleep(200); push(bot, 4.5, 0); await until(() => lines.some(l => /A deadly fall: can't fly out of it/.test(l)), 15000, "the warning");
+}));
 test("lava: it flies out and stands beside it", { timeout: 60000 }, () => on({ known: "yes", blocks: (x, z) => x >= 12 && x < 18 ? [[60, 61, "stone"], [62, 64, "lava"]] : [[60, 64, "stone"]], rules: { allowFlight: true } }, async ({ server, bot, f }) => {
   await stands(bot); await sleep(200); for (let i = 0; i < 4; i++) { push(bot, 1, 0); await sleep(60); }
   push(bot, 1, 0); await until(() => f.pilot.saved >= 1, 15000, "out of the lava"); await sleep(300);

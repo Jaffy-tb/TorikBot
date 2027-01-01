@@ -55,6 +55,7 @@ async function sortDropoff({dropoffChestId},task,report=()=>{}){
  // refilling from starving the other dumps forever.
  for(let i=0,max=require('../config/click-mode').classic()?4:50;i<max;i++){
   assertOnline(bot);
+  if(i)await require('./food-chest').between(require('../host/tasks'),p=>update({stage:p.stage||'filling the Food chest'}));
   // Optional (off by default): empty filled shulker boxes first, then store what came out.
   // Checked before the first trip and again when a trip picks nothing (new boxes may have come).
   if(unpackOn&&i===0){const u=await unpackStep(bot,drop,update);moved+=u.moved;unpacked+=u.boxes;if(!u.ok)unpackOn=false;}
@@ -76,23 +77,28 @@ async function sortDropoff({dropoffChestId},task,report=()=>{}){
  const message=`${label(drop)}: ${moved} items sorted in ${batches} batch(es)${unpacked?`, ${unpacked} shulker box(es) unpacked`:''}${waiting.length?`; no Storage chest has room for ${waiting.slice(0,8).join(', ')}${waiting.length>8?` and ${waiting.length-8} more`:''}, so they stay in the Drop-Off chest (add a chest or free some space, then press Sort storage chests)`:''}${ignored?'; the server kept ignoring the bot\'s clicks in this chest (nothing was lost). Is it locked, protected or claimed for another player?':partial?'; items remain or no inventory space':''}`;
  log(partial?'warn':'info',message);return {chestId:drop.id,name:label(drop),moved,remaining,status:partial?'partial':'completed',message};
 }
+// Takes the chests that didn't open a moment ago off the list, unless there are no others. -> what it took off
+function restless(drops){const shut=require('../storage/shut-chests'),left=drops.filter(c=>shut.resting(c));if(!left.length||left.length===drops.length)return [];drops.splice(0,drops.length,...drops.filter(c=>!left.includes(c)));return left;}
 async function sortAllDropoffs(payload,task,report=()=>{}){
- const bot=require('../host/connection').getBot();assertOnline(bot);const selected=Array.isArray(payload?.chestIds)?new Set(payload.chestIds.map(Number)):null;const drops=active('dropoff').filter(c=>!selected||selected.has(c.id));if(!drops.length)throw Error('No enabled Drop-Off chests above minimum Y');if(!active('storage').length)throw Error('No enabled Storage chests above minimum Y');
+ const bot=require('../host/connection').getBot();assertOnline(bot);const selected=Array.isArray(payload?.chestIds)?new Set(payload.chestIds.map(Number)):null;const drops=active('dropoff').filter(c=>!selected||selected.has(c.id));if(!drops.length)throw Error('No enabled Drop-Off chests above minimum Y');
+ // 1.29.16: one that didn't open a moment ago is left alone for a few minutes, as long as there are others.
+ const left=selected?[]:restless(drops);if(!active('storage').length)throw Error('No enabled Storage chests above minimum Y');
  const results=[];let moved=0;const total=drops.length;
  while(drops.length){
   // Several storage bots (1.24.0): a Drop-Off chest no other bot is in comes first, then the nearest.
   const inUse=c=>{try{return require('../storage/leases').heldByOther(bot,require('../bot/chest-access').leaseKey(bot,c))?1:0;}catch{return 0;}};
   assertOnline(bot);drops.sort((a,b)=>inUse(a)-inUse(b)||nearest(bot.entity.position,a,b));const drop=drops.shift();
   const update=p=>report({phase:'sort_all',done:results.length,total,moved:moved+(p.moved||0),current:label(drop),currentMoved:p.moved,stage:p.stage,carried:p.carried,picked:p.picked,item:p.item,target:p.target,sourceRemaining:p.sourceRemaining});
+  if(results.length)await require('./food-chest').between(require('../host/tasks'),p=>update({stage:p.stage||'filling the Food chest'}));
   update({});try{const r=await sortDropoff({dropoffChestId:drop.id},task,update);results.push(r);moved+=r.moved;}catch(e){if(e instanceof cancel.CancelledError)throw e;if(hold()||bot.currentWindow||bot.inventory?.selectedItem||require('../host/connection').getBot()!==bot)throw Error(`Sorting stopped after ${results.length}/${total} Drop-Off chests; ${e.message}`);results.push({chestId:drop.id,name:label(drop),status:'failed',error:e.message});log('warn',`Could not sort ${label(drop)}`,{error:e.message});}
   report({phase:'sort_all',done:results.length,total,moved,failed:results.filter(r=>r.status==='failed').length});
  }
  const failed=results.filter(r=>r.status==='failed').length,partial=results.filter(r=>r.status==='partial').length;
- const message=`Drop-Off pass: ${results.length} chests attempted; ${moved} items moved; ${partial} partial, ${failed} failed${partial?`. ${results.filter(r=>r.status==='partial').map(r=>r.message).join(' | ')}`:''}`;
+ const message=`Drop-Off pass: ${results.length} chests attempted; ${moved} items moved; ${partial} partial, ${failed} failed${left.length?`; left alone for now, as it didn't open: ${left.map(label).join(', ')}`:''}${partial?`. ${results.filter(r=>r.status==='partial').map(r=>r.message).join(' | ')}`:''}`;
  log(failed||partial?'warn':'info',message);if(failed===results.length)throw Error(message+': '+results.map(r=>r.name+': '+r.error).join('; '));return {results,moved,failed,partial,message};
 }
 async function monitorDropoffs(payload,task,report=()=>{}){
- const bot=require('../host/connection').getBot();const drops=active('dropoff');let done=0,failed=0;const nonempty=[];
+ const bot=require('../host/connection').getBot();const drops=active('dropoff');restless(drops);let done=0,failed=0;const nonempty=[];
  while(drops.length){cancel.check();await require('./food').checkpoint(bot);drops.sort((a,b)=>nearest(bot.entity.position,a,b));const c=drops.shift();try{const r=await scanOne(c);if(r.role==='dropoff'&&r.items>0)nonempty.push(c.id);}catch(e){if(e instanceof cancel.CancelledError)throw e;failed++;log('warn',`Drop-Off monitor failed: ${label(c)}`,{error:e.message});}done++;report({phase:'inventory',done,total:done+drops.length,scanned:done-failed,failed,current:label(c)});}
  return {nonempty,message:`Refreshed ${done-failed} Drop-Off chest(s); ${failed} failed`};
 }

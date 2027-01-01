@@ -38,6 +38,15 @@ function guardCursor(bot,w){
  try{Object.defineProperty(w,'selectedItem',{configurable:true,enumerable:true,get(){return isGhost(bot,raw)?null:raw;},set(v){raw=v;}});}catch{}
 }
 const guarded=new WeakSet();
+// How many players have each chest open (block event 1 of a chest or shulker box): 1.27.0.
+// Only chests the bot is opening are followed (markLid). In classic mode too since 1.29.21: it only
+// listens, and without it a builder at the same chest looked like lost items to most storage bots.
+const lidWatched=new WeakSet();
+function watchLids(c){
+ if(lidWatched.has(c))return;lidWatched.add(c);
+ c.on('block_action',p=>{const l=p?.location;if(!l||Number(p.byte1)!==1)return;const r=lidCounts.get(c)?.get(`${l.x},${l.y},${l.z}`);if(!r)return;
+  const n=Math.max(0,Number(p.byte2)||0);r.n=n;r.peak=Math.max(r.peak,n);});
+}
 function trackCursor(bot){
  // Classic mode installs nothing: Mineflayer handles every packet exactly as it ships.
  if(require('../config/click-mode').classic())return;
@@ -45,10 +54,6 @@ function trackCursor(bot){
  const c=bot?._client;if(!c?.on||trackedBots.has(bot))return;trackedBots.add(bot);
  if(typeof c.write==='function'){answers().install(bot);const write=c.write.bind(c);c.write=(name,params,...rest)=>{if(name==='window_click'&&params){if(!require('../config/click-mode').classic())params=fixClickPacket(bot,params);for(const h of sentHooks)try{h({name,params,client:c});}catch{}}
   return write(name,params,...rest);};}
- // How many players have each chest open (block event 1 of a chest or shulker box): 1.27.0.
- // Only chests the bot is opening are followed (markLid).
- c.on('block_action',p=>{const l=p?.location;if(!l||Number(p.byte1)!==1)return;const r=lidCounts.get(c)?.get(`${l.x},${l.y},${l.z}`);if(!r)return;
-  const n=Math.max(0,Number(p.byte2)||0);r.n=n;r.peak=Math.max(r.peak,n);});
  let Item=null;try{Item=require('prismarine-item')(bot.registry||bot.version);}catch{}
  c.on('set_cursor_item',p=>{if(require('../config/click-mode').classic())return;
   const win=bot.currentWindow||bot.inventory;if(!win)return;const d=p?.contents;
@@ -131,11 +136,16 @@ const lidOf=new WeakMap();
 const lidKey=chest=>chest&&Number.isFinite(Number(chest.x))?`${Math.floor(chest.x)},${Math.floor(chest.y)},${Math.floor(chest.z)}`:null;
 // Opening it makes the server send the count again, the bot included, so it starts from nothing.
 function markLid(bot,chest){
- const c=bot?._client,k=lidKey(chest);if(!c?.on||!k)return null;trackCursor(bot);const m=lids(c),now=Date.now();
+ const c=bot?._client,k=lidKey(chest);if(!c?.on||!k)return null;watchLids(c);trackCursor(bot);const m=lids(c),now=Date.now();
  if(m.size>256)for(const [key,v] of m)if(now-v.at>600000)m.delete(key);
  m.set(k,{n:0,peak:0,at:now});return k;
 }
-function othersUsing(w){const o=lidOf.get(w);if(!o)return 0;const r=lidCounts.get(o.client)?.get(o.key);return r?Math.max(0,r.peak-1):0;}
+// Barrels have no such count, so another bot that reported taking or bringing something since then
+// (shared.reportContents) counts too.
+function othersUsing(w){
+ const o=lidOf.get(w);if(!o)return 0;const r=lidCounts.get(o.client)?.get(o.key),seen=r?Math.max(0,r.peak-1):0;
+ return seen||(require('./others').since(o.at,[o.id]).length?1:0);
+}
 function sharedNote(w,name,put,gained){
  const id=windowOrigins.get(w);let chest=null;try{if(Number.isInteger(id))chest=registry.list().find(c=>c.id===id);}catch{}
  const what=gained<put?`${put-gained} of the ${put} ${name} the bot put in were taken out at the same time`:`${gained-put} more ${name} than the bot put in were added at the same time`;
@@ -147,6 +157,18 @@ function describeName(w,f){const i=w.slots.find(x=>x&&fp(x)===f);return i?.displ
 // items around inside this set, so a total that went down means items really left.
 function totals(w){const t=new Map();for(const i of [...w.slots,w.selectedItem])if(i)t.set(i.name,(t.get(i.name)||0)+i.count);return t;}
 function lostItems(before,after,names){const out=[];for(const n of new Set(names))if(n){const d=(before.get(n)||0)-(after.get(n)||0);if(d>0)out.push(`${d} ${n}`);}return out;}
+// What is missing after a click. With someone else in the chest at the same time the window's total
+// also falls by what they take ("90 cobbled_deepslate missing": a builder took them while the storage
+// bot was putting some in), so then only the bot's own side counts, its slots and the cursor: the
+// click may have moved the cursor's stack into the chest, and nothing else may be gone.
+function tally(w){return {all:totals(w),own:totals({slots:w.slots.slice(w.inventoryStart),selectedItem:w.selectedItem}),cursor:w.selectedItem?{name:w.selectedItem.name,count:w.selectedItem.count}:null};}
+function missing(w,was,names,slot){
+ if(!othersUsing(w))return lostItems(was.all,totals(w),names);
+ const own=new Map(was.own);
+ const c=was.cursor,put=slot<w.inventoryStart&&c?c.count-(w.selectedItem?.name===c.name?w.selectedItem.count:0):0;
+ if(put>0)own.set(c.name,(own.get(c.name)||0)-put);
+ return lostItems(own,tally(w).own,names);
+}
 const fp=i=>i && describeItem(i).fingerprint;
 const count=(w,f)=>w.containerItems().filter(i=>fp(i)===f).reduce((n,i)=>n+i.count,0);
 function snapshot(chest,w,{allowRoleChange=false}={}){
@@ -167,8 +189,8 @@ async function closeWindow(bot,w){return cancel.network(()=>w.close(),5000,'Cont
 // which no click translation can get wrong), opened again and fn runs again.
 async function withWindow(bot,chest,fn){
  for(let round=0;;round++){
-  const lk=markLid(bot,chest);
-  const w=await openChest(bot,chest);windowOrigins.set(w,chest.id);if(lk)lidOf.set(w,{client:bot._client,key:lk});recentByBot.set(bot,[chest.id,...recentChests(bot).filter(id=>id!==chest.id)].slice(0,2));
+  const lk=markLid(bot,chest),at=Date.now();
+  const w=await openChest(bot,chest);windowOrigins.set(w,chest.id);if(lk)lidOf.set(w,{client:bot._client,key:lk,at,id:chest.id});recentByBot.set(bot,[chest.id,...recentChests(bot).filter(id=>id!==chest.id)].slice(0,2));
   try{await wait(require('../config/speed').profile().openSettleMs);assertWindow(bot,w);
    // A leftover cursor item from an earlier click (and no transfer waiting for recovery): put it away first.
    if(!require('../config/click-mode').classic()&&w.selectedItem&&!holds.get()){await syncWindow(bot,w);assertWindow(bot,w);if(w.selectedItem)await putAwayCursor(bot,w,'left on the cursor from an earlier click');}
@@ -228,13 +250,16 @@ function traceClick(bot){
  return {stop(){client.removeListener?.('packet',fn);sentHooks.delete(sent);},text:()=>out.join(' | ')||'no packets'};
 }
 const byName=(w,name)=>playerSlots(w).reduce((n,s)=>n+(w.slots[s]?.name===name?w.slots[s].count:0),0);
+// Windows in which the server left a click undone at first (1.29.23). It may still carry that click
+// out after the second try, which undoes it: later results then differ although nothing is lost.
+const lateClicks=new WeakSet();
 async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,options={}){
  const delay=require('../config/speed').profile().clickDelayMs, timeout=settings.transferSyncTimeoutMs??10000;
  const retries=settings.transferClickRetries??3;
  assertWindow(bot,w);
  if(!bot.supportFeature?.('stateIdUsed')||typeof bot._syncWindow!=='function')throw Error('Server inventory verification unavailable; the pinned Mineflayer revision and a modern protocol are required');
  const beforeSlot=itemState(w.slots[slot]),beforeCursor=itemState(w.selectedItem),beforeObjs=[w.slots[slot],w.selectedItem].filter(Boolean);
- const totalsStart=totals(w),namesStart=[w.slots[slot]?.name,w.selectedItem?.name];
+ const totalsStart=tally(w),namesStart=[w.slots[slot]?.name,w.selectedItem?.name];
  for(let attempt=0;attempt<=retries;attempt++){
   // A Dump pickup is planned right before its click (a hopper or player may change the
   // Dump any moment), so it is paced by the caller, not here.
@@ -252,13 +277,17 @@ async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,opti
    // changed (an item picked up from the ground landed there, or the server resent it).
    // Nothing was clicked, so the caller can put the cursor somewhere else instead.
    else if(beforeCursor.count&&sameState(itemState(w.selectedItem),beforeCursor)){e.message=`Slot ${slot} changed before click; trying another slot`;e.code='TARGET_CHANGED';}
-   else if(beforeCursor.count){
+   else{
+    // An earlier try of this very click, which the server hadn't dealt with when it was checked, may
+    // have come through after all, also when it picked something up (1.29.23: "Slot 60 changed before
+    // click", with the stack in hand).
     // The held stack itself moved before we clicked (the owner 1.20.1: "Slot 54 changed", the
     // first empty bot slot: the server put the cursor stack there on its own). Read the
     // server's real state; if every item is still in the window or on the cursor, nothing
     // was lost and the caller plans again from what is really there.
     unsafeWindows.add(w);await serverSync(bot,w,timeout,`Server inventory synchronization timed out at slot ${slot}; no further clicks sent`);assertWindow(bot,w);unsafeWindows.delete(w);
-    const lost=lostItems(totalsStart,totals(w),[...namesStart,w.slots[slot]?.name,w.selectedItem?.name]);
+    if(attempt&&sameState(itemState(w.slots[slot]),expectedSlot)&&sameState(itemState(w.selectedItem),expectedCursor))return;
+    const lost=missing(w,totalsStart,[...namesStart,w.slots[slot]?.name,w.selectedItem?.name],w.inventoryStart);
     if(!lost.length){e.message=`Slot ${slot} and the held stack changed before click (the server moved it); nothing was lost, planning again from the server's state`;e.code='DESYNC';}
     else e.message+=`; ${lost.join(', ')} missing`;
    }
@@ -267,7 +296,7 @@ async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,opti
   // Until a server snapshot arrives, even an apparently empty cursor is unsafe.
   unsafeWindows.add(w);
   const watchName=options.livePickup?w.slots[slot]?.name:null,playerBefore=watchName?byName(w,watchName):0;
-  const totalsBefore=totals(w),names=[w.slots[slot]?.name,w.selectedItem?.name];
+  const totalsBefore=tally(w),names=[w.slots[slot]?.name,w.selectedItem?.name];
   const trace=traceClick(bot);
   try{
    await cancel.network(()=>bot.clickWindow(slot,button,0),timeout,`Click timed out at slot ${slot}`,bot);
@@ -282,9 +311,10 @@ async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,opti
   // A player may refill the clicked Dump slot immediately after our pickup.
   // The freshly synchronized cursor, not the mutable source slot, confirms what we picked up.
   if(options.livePickup&&sameState(actualCursor,expectedCursor))return;
-  // ...or the stack shrank just before our click landed (a hopper took some): the cursor
-  // holds fewer of the same item. The caller carries what the cursor holds.
-  if(options.livePickup&&!expectedSlot.count&&actualCursor.fingerprint===expectedCursor.fingerprint&&actualCursor.count>0&&actualCursor.count<expectedCursor.count)return;
+  // ...or the stack changed just before our click landed: a hopper took some, or somebody topped it
+  // up (1.29.22, a farmer unloading: "expected 0/56, received 0/64"). The cursor holds fewer or more
+  // of the same item. The caller carries what the cursor holds, and puts what it didn't plan for back.
+  if(options.livePickup&&!expectedSlot.count&&actualCursor.fingerprint===expectedCursor.fingerprint&&actualCursor.count>0)return;
   // A player-inventory slot may fill up from the ground at the same moment: the cursor
   // proves the click worked, and the slot holds our items plus possibly a pickup.
   if(slot>=w.inventoryStart&&sameState(actualCursor,expectedCursor)&&(expectedSlot.count===0||(actualSlot.fingerprint===expectedSlot.fingerprint&&actualSlot.count>=expectedSlot.count)))return;
@@ -292,7 +322,7 @@ async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,opti
   const unchanged=sameState(actualSlot,beforeSlot)&&sameState(actualCursor,beforeCursor);
   if(unchanged&&attempt<retries){
    // Some servers drop a click that arrives too soon (anti-cheat, lag). Back off a little more each time.
-   log('warn',`Server did not apply click at slot ${slot}; retrying after confirmed unchanged inventory`,{attempt:attempt+1});require('../config/speed').report('click-ignored',`slot ${slot}`);await wait(delay*(attempt+1));continue;
+   log('warn',`Server did not apply click at slot ${slot}; retrying after confirmed unchanged inventory`,{attempt:attempt+1});require('../config/speed').report('click-ignored',`slot ${slot}`);lateClicks.add(w);await wait(delay*(attempt+1));continue;
   }
   // The server's own snapshot shows nothing moved and the cursor is empty: safe to plan again.
   if(unchanged&&!beforeCursor.count){
@@ -309,13 +339,14 @@ async function confirmedClick(bot,w,slot,button,expectedSlot,expectedCursor,opti
    const e=Error(`Items left Dump slot ${slot} (${watchName||'?'}) but did not reach the cursor or the bot's inventory. Stopped so nothing else is lost. Server packets: ${trace.text()} (bot version ${bot.version})`);
    e.code='PICKUP_VANISHED';throw e;
   }
-  const lost=lostItems(totalsBefore,totals(w),[...names,w.slots[slot]?.name,w.selectedItem?.name]);
+  const lost=missing(w,totalsBefore,[...names,w.slots[slot]?.name,w.selectedItem?.name],slot);
   const msg=`Server inventory verification failed at slot ${slot}: expected slot/cursor counts ${expectedSlot.count}/${expectedCursor.count}, received ${actualSlot.count}/${actualCursor.count}${driftNote(beforeObjs,[w.slots[slot],w.selectedItem])}`;
   // The server did something other than planned, but every item is still in the window or
   // on the cursor: nothing was lost. The caller puts the cursor away and plans again from
   // the server's real state instead of stopping.
-  if(!lost.length&&!require('../config/click-mode').classic()){const e=Error(`${msg}; nothing was lost, planning again from the server's state`);e.code='DESYNC';e.trace=trace.text();throw e;}
-  throw Error(`${msg}; ${lost.join(', ')} missing; reconcile before retrying`);
+  // Classic mode plans again only when someone else at the chest or a late click explains the difference.
+ if(!lost.length&&(!require('../config/click-mode').classic()||othersUsing(w)||lateClicks.has(w))){const e=Error(`${msg}; nothing was lost, planning again from the server's state`);e.code='DESYNC';e.trace=trace.text();throw e;}
+  throw Error(`${msg}; ${lost.length?`${lost.join(', ')} missing`:'nothing was lost'}; reconcile before retrying`);
  }
 }
 // Put whatever the server says is on the cursor into a free slot of the bot (or of the
@@ -332,7 +363,7 @@ async function putAwayCursor(bot,w,why='left on the cursor'){
  const syncMsg='Server inventory synchronization timed out while putting the cursor away';
  unsafeWindows.add(w);await serverSync(bot,w,timeout,syncMsg);assertWindow(bot,w);unsafeWindows.delete(w);
  if(!w.selectedItem)return 0;
- const first=w.selectedItem,start=totals(w),names=new Set([first.name]);let ignored=0;
+ const first=w.selectedItem,names=new Set([first.name]);let ignored=0;
  for(let attempt=0;attempt<4&&w.selectedItem&&ignored<2;attempt++){
   const c=w.selectedItem,f=fp(c),n=c.count;names.add(c.name);
   const held=require('../bot/safe-hand').pickupSlots(bot,w);
@@ -340,13 +371,13 @@ async function putAwayCursor(bot,w,why='left on the cursor'){
   const target=held.find(s=>w.slots[s]&&fits(s))??held.find(s=>!w.slots[s])??playerSlots(w).find(fits)??Array.from({length:w.inventoryStart},(_,i)=>i).find(s=>!w.slots[s]);
   if(target===undefined){const e=Error(`${n} ${c.name} is on the cursor and there is no free slot to put it in; reconnect the bot to clear it`);e.code='CURSOR_STUCK';throw e;}
   await wait(delay*(attempt+1));assertWindow(bot,w);
-  const before={slot:itemState(w.slots[target]),cursor:itemState(w.selectedItem)};
+  const before={slot:itemState(w.slots[target]),cursor:itemState(w.selectedItem)},start=tally(w);
   unsafeWindows.add(w);
   try{await cancel.network(()=>bot.clickWindow(target,0,0),timeout,`Click timed out at slot ${target}`,bot);await wait(delay);assertWindow(bot,w);await serverSync(bot,w,timeout,syncMsg);assertWindow(bot,w);}
   catch(e){if(e instanceof cancel.CancelledError)throw e;throw Error(`Unconfirmed inventory click at slot ${target}: ${e.message}`);}
   unsafeWindows.delete(w);
   if(w.selectedItem)names.add(w.selectedItem.name);
-  const lost=lostItems(start,totals(w),[...names]);
+  const lost=missing(w,start,[...names],target);
   if(lost.length){const e=Error(`${lost.join(', ')} disappeared while putting the cursor away; reconcile before retrying`);e.code='CURSOR_LOST';throw e;}
   if(sameState(itemState(w.slots[target]),before.slot)&&sameState(itemState(w.selectedItem),before.cursor)){ignored++;require('../config/speed').report('click-ignored','cursor put-away');}else ignored=0;
  }
@@ -514,9 +545,12 @@ async function depositCargo(bot,w,f,amount,baseline,concurrent=false,interruptib
     // the missing cargo is in this chest now.
     if(e.code!=='REPLAN')throw Error('Carried quantity dropped after an inventory change; reconcile before retrying');
     const credit=Math.min(expected-have,amount-done);
-    // Only if the chest really holds them (players may add to a Dump, so it may hold more).
-    if(count(w,f)-chestStart<done+credit)throw Error(`Carried quantity dropped by ${expected-have} and this chest did not gain them; reconcile before retrying`);
+    // Only if the chest really holds them (players may add to a Dump, so it may hold more), or
+    // someone else in the chest can have taken them since.
+    if(!othersUsing(w)&&count(w,f)-chestStart<done+credit)throw Error(`Carried quantity dropped by ${expected-have} and this chest did not gain them; reconcile before retrying`);
     done+=credit;
+    // 1.29.22: the last stack also held some of the bot's own (its food), and those went in with it.
+    acct.extra+=expected-have-credit;
    }else baseline+=have-expected;
    log('warn','Inventory changed during a deposit (a picked-up item or a click the server handled differently); planning again from the server state',{slotError:e.message});
    if(done>=amount)return settle(done);
@@ -580,7 +614,7 @@ async function depositOnce(bot,w,f,amount,baseline,concurrent=false,interruptibl
   try{await moveSlots(bot,w,s,compatibleTargets(w,slots,f,i),n,f);}catch(e){e.deposited=amount-remaining;throw e;}
   // The chest gaining exactly n is the proof; the bot may have picked up more of the same meanwhile.
   const left=playerBefore-playerCount(w,f),gained=count(w,f)-before,others=othersUsing(w)>0;
-  if(left>n||(!others&&((!concurrent&&gained!==n)||(concurrent&&left!==n&&gained<n))))throw Error('Deposit verification failed');
+  if(left>n||(!others&&((!concurrent&&gained!==n)||(concurrent&&left!==n&&gained<n))))throw Error(`Deposit verification failed: the bot lost ${left} of ${n} ${nm} and the chest gained ${gained}`);
   if(others&&gained!==n)sharedNote(w,nm,n,gained);
   const cargo=Math.min(n,remaining);acct.extra+=n-cargo;remaining-=cargo;
  }
@@ -626,7 +660,7 @@ async function transfer(bot,source,dest,f,limit,report=()=>{},{per=1}={}){
      // or nothing was clicked: count what really moved and carry on from the server state.
      if(!['REPLAN','NO_CLICK'].includes(e.code)||++replans>5)throw e;
      await syncWindow(bot,w);if(w.selectedItem)await putAwayCursor(bot,w,'after a delivery pickup click');if(w.selectedItem)throw e;
-     const took=before-count(w,f),gainedP=playerCount(w,f)-playerBefore;
+     const gainedP=playerCount(w,f)-playerBefore,took=othersUsing(w)?gainedP:before-count(w,f);
      if(took<0||gainedP<took)throw Error(`Delivery pickup did not add up: the chest lost ${took} and the bot gained ${gainedP}; reconcile before retrying`);
      const cargo=Math.min(took,planned-amount);amount+=cargo;baseline+=gainedP-cargo;
      journal.confirmedPicked=amount;journal.baseline=baseline;
@@ -638,7 +672,7 @@ async function transfer(bot,source,dest,f,limit,report=()=>{},{per=1}={}){
     // The chest losing exactly n is the proof. More of the same item may have arrived in the
     // bot from the ground meanwhile: that stays with the bot (baseline), it is not cargo.
     const gainedP=playerCount(w,f)-playerBefore;
-    if(before-count(w,f)!==n||gainedP<n||w.selectedItem)throw Error('Delivery pickup verification failed');
+    if((!othersUsing(w)&&before-count(w,f)!==n)||gainedP<n||w.selectedItem)throw Error('Delivery pickup verification failed');
     if(gainedP>n){baseline+=gainedP-n;journal.baseline=baseline;}
     amount+=n;journal.confirmedPicked=amount;
     db.transaction(()=>{snapshot(source,w);persist({phase:'verified',operation:'pickup'});})();

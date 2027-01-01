@@ -27,7 +27,7 @@ function create({ root, home, name, edition = {}, web = null, holdJoin = false, 
     TORIKBOT_DATA_DIR: at.data, DB_PATH: path.join(at.data, "storage.db"), MC_AUTH_FOLDER: path.join(at.data, "minecraft-auth"), STOP_STAGGER_MAX_SECONDS: "4" };
   for (const k of ["TORIKBOT_PLUGIN_STORE", "TORIKBOT_PLUGIN_STORE_KEYS", "TORIKBOT_HOLD_JOIN"]) delete env[k];
   if (edition.pluginStore) Object.assign(env, { TORIKBOT_PLUGIN_STORE: edition.pluginStore, TORIKBOT_PLUGIN_STORE_KEYS: (edition.updateKeys || []).join(",") });
-  if (!WIN) env.TORIKBOT_EDITION = "linux";
+  if (!WIN) env.TORIKBOT_EDITION = process.platform === "darwin" ? "mac" : "linux";
   if (web) { delete env.TORIKBOT_PIPE; Object.assign(env, web); }
   for (const k of Object.keys(env)) if (/^(NODE_OPTIONS|ELECTRON_.*|CHROME_.*)$/i.test(k)) delete env[k];
 

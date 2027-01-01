@@ -18,6 +18,7 @@ const cancel = require('../host/cancellation');
 const { log } = require('../host/logger');
 const settings = require('../config/settings');
 const registry = require('../storage/chest-registry');
+const shut = require('../storage/shut-chests');
 const { describeItem, plainDesc } = require('../storage/item-identity');
 
 const label = c => c.detected_name || c.name;
@@ -92,14 +93,20 @@ function bringToChests() {
 }
 // The Drop-Off chest to put things in: the one named `name` (default "dumpchest") if
 // there is one, else the nearest Drop-Off chest.
-function dropoffChest(bot, name = 'dumpchest') {
+function dropoffChest(bot, name = 'dumpchest', { skip = null } = {}) {
   const drops = registry.list().filter(c => c.enabled && c.role === 'dropoff');
   const p = bot?.entity?.position;
   const dist = c => p ? Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) : 0;
   const want = String(name || '').trim().toLowerCase();
   const named = want ? drops.filter(c => String(c.detected_name || '').trim().toLowerCase() === want || String(c.name || '').trim().toLowerCase() === want) : [];
-  return (named.length ? named : drops).sort((a, b) => dist(a) - dist(b))[0] || null;
+  // 1.29.16: one that didn't open a moment ago comes last, also when it is the named one. `skip`: ids
+  // the caller has been to; then there may be none left.
+  const left = l => l.filter(c => !skip?.has(c.id)), open = l => left(l).filter(c => !shut.resting(c)), near = l => l.sort((a, b) => dist(a) - dist(b))[0];
+  return near(open(named)) || near(open(drops)) || near(left(named)) || near(left(drops)) || null;
 }
+// Another plugin's bot couldn't open this chest (or could): the others go to another one for a few minutes.
+function didntOpen(chest, why) { const c = registry.list().find(c => c.id === chest?.id) || chest; if (!shut.resting(c)) log('warn', `${label(c)} didn't open, so other chests go first for ${shut.REST_MS / 60000} minutes`, { chestId: c.id, error: String(why || '') }); shut.note(c, why); }
+const opened = chest => shut.fine(chest);
 
 function ensureStorageBot(bot) {
   if (!bot?.entity) throw Error('The storage bot is not in the world');
@@ -358,7 +365,13 @@ function recordChest(chestId, by, write) {
   // Any storage bot's unresolved transfer (1.24.0: each bot has its own journal).
   for (const h of holds.all()) {
     let j = {}; try { j = JSON.parse(h.value); } catch {}
-    if ([j.source, j.destination, ...(j.affected || [])].includes(chest.id)) { T().invalidate(chest); log('warn', `${by}: ${label(chest)} is part of an unresolved transfer; marked for a rescan instead`); return { chest: chest.id, removed: {}, added: {}, rescan: true }; }
+    if (![j.source, j.destination, ...(j.affected || [])].includes(chest.id)) continue;
+    // 1.29.12: a transfer that simply goes on right now. What the other bot saw in the chest is right then, unless
+    // items are on their way in or out of this very chest. A chest marked for a rescan counts as empty for everybody
+    // until a storage bot has looked: a base's builders bought what was in there (2026-12-30).
+    const clicking = [j.destination, ...(j.operation === 'pickup' ? [j.source] : [])];
+    if (j.phase === 'verified' || (j.phase === 'pending' && j.operation && !clicking.includes(chest.id))) continue;
+    T().invalidate(chest); log(j.phase === 'pending' ? 'info' : 'warn', j.phase === 'pending' ? `${by}: ${label(chest)} was in use by a storage bot at the same moment; it is looked at again` : `${by}: ${label(chest)} is part of an unresolved transfer; marked for a rescan instead`); return { chest: chest.id, removed: {}, added: {}, rescan: true };
   }
   const counts = () => { const m = new Map(); for (const r of db.prepare('SELECT item_name,count FROM chest_contents WHERE chest_id=?').all(chest.id)) m.set(r.item_name, (m.get(r.item_name) || 0) + r.count); return m; };
   const before = counts();
@@ -385,7 +398,7 @@ async function prepare(bot) { ensureStorageBot(bot); await require('../automatio
 async function selectSafeHand(bot) { return require('../bot/safe-hand').select(bot); }
 function hasCargo(bot) { try { return require('../automation/self-sort').hasCargo(bot); } catch { return false; } }
 
-const api = { version: 3, customKeys: !!customItems(), reportContents, reportRows, writeRows: (...a) => require('../storage/inventory-index').writeRows(...a), indexChanged: () => require('../storage/inventory-index').changed(), plainItem, stock, totals, sources, boxedSources, take, unpack, unpackTask, bringToChests, dropoffChest, withdraw, depositToDropoff, returnInventory, deliver,
+const api = { version: 3, customKeys: !!customItems(), reportContents, reportRows, writeRows: (...a) => require('../storage/inventory-index').writeRows(...a), indexChanged: () => require('../storage/inventory-index').changed(), plainItem, stock, totals, sources, boxedSources, take, unpack, unpackTask, bringToChests, dropoffChest, didntOpen, opened, withdraw, depositToDropoff, returnInventory, deliver,
   clicks, prepare, selectSafeHand, hasCargo, hasHold: () => !!hold(), storageBot: () => conn.getBot() };
 
 function install() {

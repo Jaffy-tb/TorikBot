@@ -7,7 +7,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const MAX_BYTES = 100 * 1024 * 1024;
-const inFlight = new Set();
+const inFlight = new Map();   // file -> the download that is running
+// 1.29.17: a proxy can refuse such downloads, and every bot said so at every connection. Each bot now tries a pack
+// once (another one's VPN or proxy may allow it), one after the other, and only the first failure is written down.
+// Never from this computer's own address instead: that would tell the server which one it is.
+const RETRY_MS = 6 * 3600000;
+const tried = new Map(), said = new Set();
 
 function packDir() { return path.join(path.dirname(process.env.DB_PATH || '/app/data/storage.db'), 'resource-packs'); }
 function fileFor(url, hash) {
@@ -19,8 +24,13 @@ async function download(url, hash, { log = () => {}, fetchImpl = globalThis.fetc
   let u; try { u = new URL(url); } catch { return null; }
   if (!/^https?:$/.test(u.protocol)) return null;
   const file = fileFor(url, hash);
-  if (fs.existsSync(file) || inFlight.has(file)) return file;
-  inFlight.add(file);
+  while (inFlight.has(file)) { const got = await inFlight.get(file); if (got) return got; }
+  if (fs.existsSync(file)) return file;
+  const run = fetchPack(u, file, hash, { log, fetchImpl, onSaved });
+  inFlight.set(file, run);
+  try { return await run; } finally { inFlight.delete(file); }
+}
+async function fetchPack(u, file, hash, { log, fetchImpl, onSaved }) {
   try {
     const res = await fetchImpl(u.href, { signal: AbortSignal.timeout(60_000), redirect: 'follow' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -37,9 +47,9 @@ async function download(url, hash, { log = () => {}, fetchImpl = globalThis.fetc
     onSaved(file);
     return file;
   } catch (e) {
-    log('warn', `Could not save the server's resource pack from ${u.host}: ${e.message}`);
+    if (!said.has(file)) { said.add(file); log('warn', `Could not save the server's resource pack from ${u.host}: ${e.message}. Custom items may show Minecraft's own pictures; the other bots try it too, once each`); }
     return null;
-  } finally { inFlight.delete(file); }
+  }
 }
 
 // Hooks one connection. Packets arrive in the configuration and play states (1.20.3+:
@@ -51,7 +61,13 @@ function watch(bot, opts = {}) {
   // a bot's download is left out there. null: this bot's connection must not carry downloads.
   const fetchImpl = bot?.torikFetch !== undefined ? bot.torikFetch : opts.hidden ? null : globalThis.fetch;
   if (!client?.on || !fetchImpl) return;
-  const seen = data => { if (data?.url) download(String(data.url), data.hash, { ...opts, fetchImpl }).catch(() => {}); };
+  const seen = data => {
+    if (!data?.url) return;
+    const key = `${opts.id ?? ''} ${fileFor(String(data.url), data.hash)}`, now = Date.now();
+    if (now - (tried.get(key) ?? -Infinity) < RETRY_MS) return;
+    tried.set(key, now);
+    download(String(data.url), data.hash, { ...opts, fetchImpl }).catch(() => {});
+  };
   client.on('add_resource_pack', seen);
   client.on('resource_pack_send', seen);
 }

@@ -40,7 +40,9 @@ function init(ctx) {
     trusted(name) {
       if (Date.now() - trustedAt >= TRUSTED_MS) { trustedAt = Date.now(); trusted = new Set(saved.rows("SELECT name FROM trusted_players").map(r => String(r.name).toLowerCase())); }
       return trusted.has(String(name).toLowerCase());
-    }
+    },
+    // A server plugin can show villagers as players. Nobody means those.
+    villager(bot, e) { try { return !!lib("trade").villagers.isRealisticVillager(bot, e); } catch { return false; } }
   };
   const world = { ctx, saved, gathers, homes, overrides, who, shared, watch: createWatch(), claims: new Map() };
 
@@ -79,8 +81,23 @@ function init(ctx) {
     isHiding: id => !!saved.hiding.get(id),
     isFleeing: id => !!saved.fleeing.get(id),
     isRegearing: id => ask(id, g => g.gear.active(), false),
+    // For Auto eat, with a bot that starves in the middle of a job: the job waits while fn runs, and goes on
+    // where it was. null when the bot is held already (it runs, hides, gets its gear): that goes first, also
+    // when it starts meanwhile, and then what fn does fails.
+    holdFor: async (id, fn) => {
+      const g = of(id); if (!g || g.closed || !g.bot.entity || g.bot.torikHold) return null;
+      g.hold.gate(); g.hold.take("food"); if (g.hold.top() !== "food") { g.hold.drop("food"); return null; }
+      const token = { over: false };
+      try { return await g.hold.asHolder("food", fn, token); } finally { token.over = true; g.hold.drop("food"); }
+    },
+    // Is NoFall looking after this bot's falls right now, and how: "packet", "bucket", "both" or null (core's catch.js keeps out then).
+    noFall: id => ask(id, g => g.options.noFall && !g.options.flight ? g.options.noFallMode : null, null),
+    knowsWings: true,   // NoFall and Kill Aura leave a bot alone that glides with an elytra (core/src/bot/elytra)
     regearOn: id => saved.options(id).regear,
     takeFinishedSword: async (id, options) => { const g = of(id); return g ? g.gear.finishedSword(options) : false; },
+    guards: true,       // knows auraWard, auraFriends and auraPlayers: "attackers" (Bodyguard)
+    // It hurt the one a bot guards: fair game for a while, as if it had hurt the bot.
+    markAttacker: entity => { creatures.attacked(entity); },
     setOverride(id, owner, patch) { overrides.set(Number(id), owner, patch); again(id); return true; },
     clearOverride(id, owner) { overrides.clear(Number(id), owner); again(id); return true; },
     // For the Gathering page: what this bot has while it gathers, in plain sentences.
@@ -154,7 +171,7 @@ function init(ctx) {
   }));
   ctx.http.get("/combat/:id/armor", handle(req => {
     const id = known(req), g = inGame(id), slots = g.hands.slots(), reg = g.bot.registry;
-    const plan = armorPlan(slots, reg).map(s => ({ slot: s.slot, worn: s.worn?.name || null, wornScore: s.wornScore, best: s.best?.name || null, why: s.why, options: s.options.map(x => ({ name: x.item.name, slot: x.item.slot, score: Math.round(x.score * 10) / 10, usable: x.usable })) }));
+    const plan = armorPlan(slots, reg, /nether/.test(String(g.bot.game?.dimension || ""))).map(s => ({ slot: s.slot, worn: s.worn?.name || null, wornScore: s.wornScore, best: s.best?.name || null, why: s.why, options: s.options.map(x => ({ name: x.item.name, slot: x.item.slot, score: Math.round(x.score * 10) / 10, usable: x.usable })) }));
     const weapons = g.hands.carried().filter(i => ["sword", "axe"].includes(items.kindOf(i.name))).map(i => {
       const { xp, ...rest } = items.enchOf(i, reg); let customName = null; try { customName = i.customName ? require("./src/text").clean(i.customName) : null; } catch {}
       return { slot: i.slot, name: i.name, customName, xpBoost: xp, enchants: Object.entries(rest).map(([k, l]) => `${k} ${l}`) };

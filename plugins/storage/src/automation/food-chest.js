@@ -4,7 +4,8 @@
 // or between tasks) the index is checked: a Food chest with less than `min` allowed food, or one
 // the bot hasn't looked in yet, gets a refill task. The task opens the Food chest first (the
 // window is the truth), then carries allowed plain food from Storage until it holds `fill`.
-// It takes whichever allowed food Storage has the most of, so no single pile runs out.
+// It takes whichever allowed food Storage has the most of, so no single pile runs out. Food that is ready to
+// eat goes first (1.29.26): bots only eat raw potatoes when nothing else is left.
 // Moving the food uses the same verified transfer as deliveries (recovery hold, journal).
 const db = require('../host/database');
 const registry = require('../storage/chest-registry');
@@ -44,6 +45,12 @@ function foodNames(bot) {
   try { excl = require('./food').getSettings().exclusions || []; } catch {}
   return Object.keys(foods).filter(n => foods[n]?.foodPoints > 0 && !excl.includes(n) && !/golden_apple$/.test(n));
 }
+const rawNames = () => { try { return new Set(require('./food').getSettings().raw || []); } catch { return new Set(); } };
+// What counts as food in a Food chest: raw food only while Storage has nothing ready to eat.
+function counted(bot) {
+  const names = foodNames(bot), raw = rawNames(); if (!raw.size) return names;
+  const best = storageFood(bot)[0]; return best && !raw.has(best.name) ? names.filter(n => !raw.has(n)) : names;
+}
 const parse = j => { try { return JSON.parse(j); } catch { return null; } };
 const placeholders = a => a.map(() => '?').join(',');
 const chests = () => registry.list().filter(c => c.enabled && c.role === 'food');
@@ -55,16 +62,16 @@ function countIn(chestId, names) {
 }
 // Food chests that need food (or a first look): [{ chest, count|null }].
 function low(bot, cfg = config()) {
-  const names = foodNames(bot);
+  const names = counted(bot);
   return chests().map(c => ({ chest: c, count: c.last_scanned_at ? countIn(c.id, names) : null })).filter(x => x.count == null || x.count < cfg.min);
 }
-// Loose allowed plain food in Storage, most first: [{ fingerprint, name, total }].
+// Loose allowed plain food in Storage, ready to eat first, then most first: [{ fingerprint, name, total }].
 function storageFood(bot, skip = new Set()) {
-  const names = foodNames(bot); if (!names.length) return [];
+  const names = foodNames(bot), raw = rawNames(); if (!names.length) return [];
   const rows = db.prepare(`SELECT cc.fingerprint,cc.item_name,MIN(cc.item_json) AS item_json,SUM(cc.count) AS n FROM chest_contents cc JOIN chests c ON c.id=cc.chest_id
     WHERE c.role='storage' AND c.enabled=1 AND c.y >= ${storageMinY} AND c.last_scanned_at IS NOT NULL AND cc.item_name IN (${placeholders(names)})
     GROUP BY cc.fingerprint HAVING n>0 ORDER BY n DESC`).all(...names);
-  return rows.filter(r => !skip.has(r.fingerprint) && plainDesc(parse(r.item_json))).map(r => ({ fingerprint: r.fingerprint, name: r.item_name, total: r.n }));
+  return rows.filter(r => !skip.has(r.fingerprint) && plainDesc(parse(r.item_json))).map(r => ({ fingerprint: r.fingerprint, name: r.item_name, total: r.n })).sort((a, b) => Number(raw.has(a.name)) - Number(raw.has(b.name)));
 }
 
 const state = { nextCheck: 0, lastResult: null };
@@ -83,7 +90,7 @@ function check(bot, tasks) {
 
 async function run(payload, task, report = () => {}) {
   const conn = require('../host/connection'), T = require('../storage/transfer');
-  const bot = conn.getBot(), cfg = config(), names = foodNames(bot);
+  const bot = conn.getBot(), cfg = config(), names = counted(bot);
   if (!names.length) throw Error('No allowed food (check the Auto eat food list)');
   const p = bot.entity.position;
   const list = chests().sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y, a.z - p.z) - Math.hypot(b.x - p.x, b.y - p.y, b.z - p.z));
@@ -131,5 +138,19 @@ async function run(payload, task, report = () => {}) {
   log('info', message);
   return { moved: total, message };
 }
+// 1.29.27: a refill that waits behind a long Drop-Off sort is done between two of its trips, by the bot that sorts.
+// Live (2027-01-01) a base's one storage bot sorted for over half an hour while the Food chest stood empty.
+// Called with an empty bag and no open window. A refill that fails doesn't end the sort; the next check queues another.
+async function between(tasks, report = () => {}) {
+  const t = tasks.active?.('stock_food_chest').find(t => t.status === 'queued' && t.pin == null && !t.bot_id);
+  if (!t || tasks.active('stock_food_chest').some(t => t.status === 'running')) return false;
+  const bot = require('../host/connection').getBot();
+  if (bot?.currentWindow || bot?.inventory?.selectedItem || require('./self-sort').hasCargo(bot)) return false;
+  const claim = db.prepare("UPDATE tasks SET status='cancelled',error=?,completed_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").run('Done in between the Drop-Off sort that was running', t.id);
+  if (!claim.changes) return false;
+  log('info', `Food chest refill #${t.id}: goes in between the running Drop-Off sort`);
+  try { let payload = {}; try { payload = JSON.parse(t.payload || '{}') || {}; } catch {} await run(payload, t, report); return true; }
+  catch (e) { if (e instanceof cancel.CancelledError || require('../storage/holds').get() || bot.currentWindow || bot.inventory?.selectedItem) throw e; log('warn', 'Food chest refill between sorting trips failed', { error: e.message }); return false; }
+}
 function status() { return { ...config(), last: state.lastResult, nextCheck: state.nextCheck ? new Date(state.nextCheck).toISOString() : null }; }
-module.exports = { DEFAULTS, validate, config, setConfig, foodNames, countIn, low, storageFood, check, run, status, state };
+module.exports = { DEFAULTS, validate, config, setConfig, foodNames, countIn, low, storageFood, check, run, between, status, state };

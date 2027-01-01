@@ -1,4 +1,4 @@
-// The hold: while the bot hides, runs away or gets its gear, its jobs wait. bot.torikHold is a
+// The hold: while the bot hides, runs away, gets its gear or, starving, some food, its jobs wait. bot.torikHold is a
 // promise that core and the other plugins look at; the gates here make a job's own calls wait,
 // run again or fail with a reason. The holder's calls pass.
 //
@@ -7,7 +7,7 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const whose = new AsyncLocalStorage();
 
-const ORDER = ["hide", "rescue", "flee", "regear"];   // the first one that holds decides
+const ORDER = ["hide", "rescue", "flee", "regear", "food"];   // the first one that holds decides
 const WAITS = ["openBlock", "openContainer", "openChest", "openDispenser", "openFurnace", "openEnchantmentTable", "openAnvil", "openVillager", "openEntity",
   "activateBlock", "activateEntity", "activateEntityAt", "placeBlock", "placeEntity", "toss", "tossStack", "craft", "fish"];
 const TELEPORT = /^\/(rtp|wild|homes?|spawn|back|warp|tp|tpa\w*)(\s|$)/i;
@@ -84,7 +84,7 @@ function createHold({ bot, log, tell, stopMoving, hiding = () => false, steers =
     const click = bot.clickWindow;
     if (click) bot.clickWindow = async function (...args) {
       if (!passes() && bot.currentWindow) throw new Error("the window closed: Combat & safety is using the bot");
-      if (!bot.currentWindow && closedAt && !caller() && Date.now() - closedAt < CLOSED_MS) throw new Error("the chest was closed: the bot is hiding at spawn, running away or getting its gear back (Combat & safety)");
+      if (!bot.currentWindow && closedAt && !caller() && Date.now() - closedAt < CLOSED_MS) throw new Error("the chest was closed: the bot is hiding at spawn, running away, or getting its gear back or food (Combat & safety)");
       return click.apply(this, args);
     };
     bot.on("windowOpen", () => { closedAt = 0; });

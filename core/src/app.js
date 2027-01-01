@@ -51,6 +51,7 @@ const speed = require("./bot/speed");
 globalThis.TorikBotLib = require("./shared");
 (globalThis.TorikBotShared = globalThis.TorikBotShared || {}).speed = speed;
 globalThis.TorikBotShared.flight = require("./bot/flight").api;
+globalThis.TorikBotShared.elytra = require("./bot/elytra").api;
 const registry = pluginHost.createRegistry();
 // rc.98: plain chat that starts like a plugin console command is refused (bot/chat-guard.js).
 require("./bot/chat-guard").setConsoleWords(() => registry.commands.keys());

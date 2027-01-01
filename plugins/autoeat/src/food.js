@@ -9,6 +9,7 @@
 // Foods whose bite can hurt or move the eater, by the game's own rules: hunger (rotten flesh,
 // raw chicken), poison, a random teleport, or an effect nobody can know beforehand.
 const RISKY = new Set(["chicken", "chorus_fruit", "poisonous_potato", "pufferfish", "rotten_flesh", "spider_eye", "suspicious_stew"]);
+const LAST_RESORT = 2;   // hunger at which it eats what it otherwise never would
 const GOLDEN = new Set(["golden_apple", "enchanted_golden_apple"]);
 // Foods the bot never counts as food, whatever the list says (they don't feed or are harmful).
 const NEVER = new Set(["ominous_bottle"]);
@@ -85,6 +86,8 @@ function pick(bot, cfg, { lowHealth = false, raw = false } = {}) {
     normal.push(...items.filter(i => isRaw(i.name, cfg)));
     if (!normal.length && bot.food <= 2) normal.push(...rawItems(bot, cfg));   // raw chicken, before it starves
   }
+  // Nothing else on it at all: rotten flesh fills more than the hunger it brings takes away, and starving is worse.
+  if (!normal.length && bot.food <= LAST_RESORT) normal.push(...(bot.inventory?.items?.() || []).filter(i => i.name === "rotten_flesh" && isFood(bot, i) && plain(i)));
   normal.sort((a, b) => Number(RISKY.has(a.name)) - Number(RISKY.has(b.name)) || value(bot, b) - value(bot, a));
   return normal[0] || null;
 }
@@ -106,6 +109,8 @@ function wants(bot, cfg) {
 }
 // Hungry or hurt enough to eat where a bot would rather wait.
 const urgent = (bot, cfg) => bot.food <= Math.max(cfg.starveAt, 1) || (cfg.eatHealthAt > 0 && bot.health <= cfg.eatHealthAt);
+// Close to dying of hunger: getting food comes before any job.
+const dying = bot => Number.isFinite(bot.food) && bot.food < 18 && (bot.food <= 2 || (bot.health ?? 20) <= 6);
 const lowHealth = (bot, cfg) => cfg.goldenAt > 0 && bot.health <= cfg.goldenAt;
 
 // Inventory slots of food the bot keeps when a job empties its inventory: the allowed food,
@@ -126,4 +131,4 @@ function keepSlots(bot, cfg) {
   return keep;
 }
 
-module.exports = { RISKY, GOLDEN, COOKED, isRaw, cookable, rawItems, rawCount, desperate, mayEatRaw, supply, FALLBACK_FOODS, isFood, plain, allFoods, defaultSet, allowedSet, allowed, fetchable, pick, count, wants, urgent, lowHealth, keepSlots, value };
+module.exports = { RISKY, GOLDEN, COOKED, isRaw, cookable, rawItems, rawCount, desperate, mayEatRaw, supply, FALLBACK_FOODS, isFood, plain, allFoods, defaultSet, allowedSet, allowed, fetchable, pick, count, wants, urgent, dying, lowHealth, keepSlots, value };

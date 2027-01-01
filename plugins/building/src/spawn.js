@@ -151,7 +151,7 @@ function place(bp, facts, want, kind) {
           const low = y > 0 ? grid.d(x, y - 1, z) : null; return { name: wall, props: { facing: face }, bonus: low && low.empty ? 0.5 : 0.2 }; }
       }
       const f = y > 0 ? grid.d(x, y - 1, z) : null;
-      return f && f.sturdy.up && !f.interactive && !/piston|observer|farmland|sand/.test(f.name) ? { name: kind, props: {}, bonus: 0 } : null;
+      return f && f.sturdy.up && (!(bp.late.get(at(x, y - 1, z)) >= 8) || roofless(bp, x, y, z)) && !f.interactive && !/piston|observer|farmland|sand/.test(f.name) ? { name: kind, props: {}, bonus: 0 } : null;
     }
     // Set into the ceiling: a solid block with air under it and nothing of the build above.
     if (y < 2 || bp.isAir(x, y, z) || bp.isAny(x, y, z) || !bp.isAir(x, y - 1, z) || !(bp.isAny(x, y + 1, z) || bp.isAir(x, y + 1, z))) return null;

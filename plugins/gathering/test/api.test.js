@@ -6,7 +6,7 @@ const Vec3 = require("vec3").Vec3;
 test("routes answer with the view and refuse what can't be done", async () => {
   const p = loadPlugin({ bots: [{ id: 1, name: "Tester" }, { id: 2, name: "Keeper", storageBot: true }] });
   const v = await p.call("GET", "/gathering");
-  assert.deepEqual(Object.keys(v.body), ["defaults", "aliases", "bots"]);
+  assert.deepEqual(Object.keys(v.body), ["defaults", "aliases", "boxes", "bots"]);
   assert.deepEqual(Object.keys(v.body.bots[0]), ["id", "name", "storageBot", "status", "running", "config", "resolved", "job", "request", "safety", "paused", "homeLanding", "pickaxes", "xpLevel", "fortuneCombine"]);
   assert.equal((await p.call("POST", "/gathering/9/start")).status, 404);
   assert.equal((await p.call("POST", "/gathering/2/start")).status, 409);

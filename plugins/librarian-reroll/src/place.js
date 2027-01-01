@@ -15,6 +15,22 @@ function looker(bot) {
     seen.set(k, v); return v;
   };
 }
+// The same place as plain numbers: (x, y, z) -> block state id, or null (not loaded). Makes no block
+// objects, so a whole hall can be compared with how it was in about a millisecond.
+function states(bot) {
+  const col = bot.world?.getColumnAt ? new Map() : null;
+  return (x, y, z) => {
+    if (!col) { const b = bot.blockAt(new Vec3(x, y, z), false); return b ? b.stateId : null; }
+    const k = (x >> 4) * 4194304 + (z >> 4); let c = col.get(k); if (c === undefined) col.set(k, c = bot.world.getColumnAt(new Vec3(x, y, z)) || null);
+    return c ? c.getBlockStateId(new Vec3(x & 15, y, z & 15)) : null;
+  };
+}
+// Everything beside a cell that decides whether it is closed and where its lectern goes. null: not loaded.
+function around(state, c) {
+  let out = ""; if (state(c.x, c.y, c.z) === null) return null;
+  for (const [dx, dz] of [[0, 0], ...SIDES]) for (let dy = -1; dy <= 1; dy++) out += `${state(c.x + dx, c.y + dy, c.z + dz)},`;
+  return out;
+}
 const without = (at, p) => (x, y, z) => x === p.x && y === p.y && z === p.z ? { name: "air", boxes: [], props: {} } : at(x, y, z);
 
 // Could a grown villager (0.6 wide, 1.95 high) stand in the middle of this cell?
@@ -75,4 +91,4 @@ function spotOf(at, cell) {
   for (const p of walkable.length ? walkable : free) { const s = build(p); if (s) return { spot: s }; }
   return { why: free.length ? "the bot can't stand where it reaches both the villager and its lectern" : "no room for a lectern beside it" };
 }
-module.exports = { looker, passable, clear, standsFor, spotOf, key, SIDES };
+module.exports = { looker, states, around, passable, clear, standsFor, spotOf, key, SIDES };

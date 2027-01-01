@@ -20,12 +20,18 @@ function createBase(o) {
     knownChests = { at: Date.now(), from: bot.entity.position.clone(), list };
     return list;
   }
+  // The places are only numbers, and another world has the same ones. For a bot that went over to the Nether they
+  // mean the overworld, unless its home was seen there, or one of the known chests really stands where it should.
+  const inNether = () => String(bot.game?.dimension || "").replace("minecraft:", "") === "the_nether";
+  const elsewhere = () => inNether() && store.isOver(id) && store.landing(id)?.world !== "the_nether" && !chestsAround().some(p => /chest|barrel|shulker/.test(bot.blockAt(vec(p))?.name || ""));
   const anythingKnown = () => !!cfg.homePosition || !!store.landing(id) || cfg.dumpChests.length > 0 || dropoffs().length > 0;
 
   // true, false, or null when there is nothing to compare with
   function isHome() {
-    if (!bot.entity) return false;
+    if (!bot.entity || elsewhere()) return false;
     const me = bot.entity.position, landing = store.landing(id);
+    // Down in a box that is being dug at the base, the chests are close and still out of reach.
+    if (o.away?.() && ![landing, cfg.homePosition].some(p => p && between(me, p) <= 4)) return anythingKnown() ? false : null;
     if (cfg.homePosition && between(me, cfg.homePosition) <= Math.max(16, cfg.chestRadius)) return true;
     if (landing && between(me, landing) <= NEAR_LANDING) return true;
     if (chestsAround().length) return true;
@@ -35,7 +41,8 @@ function createBase(o) {
   function nearHome(p = bot.entity?.position) {
     if (!p) return false;
     // Route planning asks this for every block it might break, so the places are kept for a moment.
-    if (Date.now() - homes.at > 2000) homes = { at: Date.now(), list: [cfg.homePosition, store.landing(id), base.landed, ...cfg.dumpChests, ...dropoffs(), ...(bot.entity ? chestsAround() : [])].filter(Boolean) };
+    if (Date.now() - homes.at > 2000) homes = { at: Date.now(), list: [cfg.homePosition, store.landing(id), base.landed, ...cfg.dumpChests, ...dropoffs(), ...(bot.entity ? chestsAround() : [])].filter(Boolean), away: elsewhere() };
+    if (homes.away) return false;
     for (const h of homes.list) if (between(p, h) <= NEAR_HOME) return true;
     return false;
   }
@@ -124,8 +131,8 @@ function createBase(o) {
     }
     const left = carried(), stored = Math.max(0, start - left);
     if (stored > 0) {
-      const spot = base.landed || bot.entity.position, old = store.landing(id);
-      if (!old || between(old, spot) > 8) store.setLanding(id, spot);
+      const spot = base.landed || bot.entity.position, old = store.landing(id), world = inNether() ? "the_nether" : null;
+      if (!old || between(old, spot) > 8 || (old.world || null) !== world) store.setLanding(id, spot, world);
     }
     return { stored, left, failed: stored === 0, unusable: !loaded || problems.some(p => /open|reach|load|get to|walk|place to stand/i.test(p)), problem: problems.join("; ") };
   }
@@ -213,6 +220,16 @@ function createBase(o) {
     return Math.max(0, countOf(bot, pick) - before);
   }
 
+  // So many of an item, from storage or else the chests at hand. True when the bot has that many more, or as many as there were.
+  async function take(item, count) {
+    if (freeSlots(bot) < 2 && !stacks(bot).some(i => i.name === item)) return false;
+    let got = 0;
+    if (storage() && lib.trade?.chests?.takeFromNetwork) {
+      if (rows(item).length && !claimed(item)) { got = (await lib.trade.chests.takeFromNetwork(bot, { api: storage(), item, need: count, keepFree: 0, exact: true, ...chestTools("gathering") })).got; run.check(); }
+    } else for (const p of ownChests().slice(0, 4)) { if (got >= count) break; got += await takeWhere(p, i => i.name === item, count - got); }
+    if (got) say(`took ${got} ${pretty(item)} from storage`, "info");
+    return got > 0;
+  }
   async function restockTools(target) {
     const lacking = [];
     if (storage()?.refresh) { await askAsync(() => storage().refresh(bot, chestTools("gathering"))); run.check(); }   // no storage plugin: look into the picked chests
@@ -316,8 +333,8 @@ function createBase(o) {
   }
 
   const base = {
-    landed: null, isHome, nearHome, unload, armour, restockTools, food, eatOne, recover, combineState, combineBooks, carried,
-    hasStorage: () => !!storage()
+    landed: null, isHome, nearHome, unload, armour, take, restockTools, food, eatOne, recover, combineState, combineBooks, carried,
+    hasStorage: () => !!storage(), usual: () => store.landing(id)
   };
   return base;
 }

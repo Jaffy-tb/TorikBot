@@ -86,6 +86,7 @@ function facts(registry) {
     if (/_leaves$/.test(name)) for (const k in d.sturdy) d.sturdy[k] = false;
     if (name === "mud" || name === "soul_sand") for (const k in d.sturdy) d.sturdy[k] = true;
     // Something in the middle of the top or bottom face, enough for a torch or a lantern.
+    d.rim = d.sturdy.up || name === "hopper";   // the edge is enough for rails, repeaters and comparators
     d.post = d.sturdy.up || (!/_leaves$/.test(name) && boxes.some(b => b[4] > 0.999 && b[0] <= 0.44 && b[3] >= 0.56 && b[2] <= 0.44 && b[5] >= 0.56));
     d.interactive = INTERACTIVE.test(name) || (props.waterlogged === undefined && /_bed$/.test(name));
     d.replaceable = REPLACEABLE.test(name) && !(name === "snow" && props.layers !== "1");

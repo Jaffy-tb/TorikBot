@@ -75,6 +75,8 @@ module.exports = {
     shared.jobs.brewing = {
       label: "Auto brewing", kind: "on-demand",
       has: id => s.running() && id === botId(),
+      // For the Progress page: how its orders get on.
+      progress: () => ({ orders: s.orders().map(o => ({ id: o.id, what: store.idOf(o), made: o.made, count: o.count, status: o.status, why: o.message })) }),
       requestTrip: id => s.running() && id === botId(),
       dumpTrip: id => s.running() && id === botId() ? Promise.resolve({ ok: true, message: "running auto brewing; it puts its leftovers away itself" }) : null,
       keep: item => BREWING_ITEMS.has(item.name) || P.isBottle(item)

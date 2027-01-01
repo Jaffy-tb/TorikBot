@@ -68,6 +68,7 @@ The bots of a base with a storage of its own can run in a worker thread (`core/s
 - Settings are shared: a write in one thread is read in the other at once, and two writes of one JSON list are put together by key or `id`. A plugin that keeps its settings in memory for good drops them in `ctx.db.onOtherWrite?.("its_key", () => { ... })`, or keeps them only while `ctx.db.settingsVersion` stays the same.
 - Requests such as `/api/<plugin>/<botId>` and `/api/<plugin>/bots/<botId>` are answered by the thread that has the bot. In the answer to `GET /api/<plugin>`, the entries of `bots` and `builds` come from the thread that runs them.
 - Plugins that only work with the main storage aren't loaded in such a thread. A plugin that looks after all bots at once can ask for the same with `"torikbot": { "mainThreadOnly": true }` in its `package.json`.
+- One of those that has something to do for the bots of such a base as well leaves a part there: `tend(ctx)` next to `init(ctx)`, called in the thread instead of `init`. Farming does, for the fields of a crew: `TorikBotShared.farming` and `jobs.farming` are there too.
 
 A second switch (`core_threads_jobs`, off by default) moves bots of the main base into a thread called "Gathering": those whose only job says `ownThread: true` in `TorikBotShared.jobs`, unless they are Auto bots, storage bots or part of another storage. The main storage, the Controller, the anvil and the kits stay in the main program. A bot that gets another job moves back by itself.
 
@@ -80,7 +81,7 @@ A second switch (`core_threads_jobs`, off by default) moves bots of the main bas
 
 Core fixes the pathfinder for every bot (`core/src/bot/walking.js`): blocks the server refuses, steps it takes back, building straight up, edges, long ways. A plugin calls `bot.pathfinder.goto(goal)` or `setGoal(goal)` with its own `Movements` as always, and needs no fixes of its own. `goto` ends with "No path to the goal!" when there is no way with those rules. The setting `core_walking` = `off` gives the old walking back.
 
-It also adds steps the pathfinder doesn't know (`core/src/bot/ways.js`): one step straight down, ladders and vines both ways, open doors, gates and hatches, water. Only when `goto` finds no way at all, it looks once more with shut doors, gates and hatches (opened, and shut again behind the bot; never iron ones, and no gate with an animal close by), drops of two or three blocks that it can get back from, and jumps over a gap of one block. Your `Movements` count for these steps too: `exclusionAreasStep` keeps a bot off a door as it does off any other place. Nothing is dug or placed for them. The setting `core_walking_ways` = `off` takes them out.
+It also adds steps the pathfinder doesn't know (`core/src/bot/ways.js`): one step straight down, ladders and vines both ways, open doors, gates and hatches, water. Only when `goto` finds no way at all, it looks once more with shut doors, gates and hatches (opened, and shut again behind the bot; never iron ones, and no gate with an animal close by), drops of two or three blocks that it can get back from, and jumps over a gap of one block. Your `Movements` count for these steps too: `exclusionAreasStep` keeps a bot off a door as it does off any other place. Nothing is dug or placed for them. The setting `core_walking_ways` = `off` takes them out. When that finds nothing either, it looks a last time with longer jumps (`core/src/bot/leaps.js`): with a run-up over gaps of up to four blocks, round a corner, onto a ladder or vine. Each one is tried out with the bot's own physics before the walk takes it, and over a deadly drop it has to work a moment earlier or later as well. Your code sees them as steps of the kind `leap` in `bot.torikWalking.ahead()`. The setting `core_walking_leaps` = `off` takes them out.
 
 ## Flying
 
@@ -91,6 +92,15 @@ Where the server allows it and Settings → General says so (off from the start)
 | `can(bot)` | May this bot fly right now? |
 | `hover(bot, { x, y, z })` | Flies there and holds still. `{ ok, why, holding, release() }`. `release()` brings it down safely; a new walk does that too. When `ok` is false, go on foot. `holding` turns false when flying is switched off or refused: the bot then comes down by itself. |
 
+Long trips with an elytra are something else: real gliding with rockets, as a player does it, on any server, off until somebody switches it on under Settings → General → Flying (`core/src/bot/elytra`). `hike` (`core/src/shared/hike.js`) asks before each leg of a long walk, so a plugin that walks far with it needs nothing more. The bot lands at least 32 blocks from the goal and walks the rest, and every trip has to work on foot too. A walk asked for in the air waits until the bot has landed. `bot.torikFlying` is true meanwhile. For other long ways there is `globalThis.TorikBotShared.elytra` (it may be missing in an older core):
+
+| Call | What it does |
+|---|---|
+| `can(bot)` | Is it switched on for this bot, and has the bot an elytra and enough rockets? |
+| `trip(bot, { x, y, z }, { interrupted })` | Glides near there, when it is 200 blocks or further (`y` may be null). True: it stands again, nearer than before. False: nothing happened, go on foot. It lands early when `interrupted()` says true. What the bot lacks it first takes out of the storage chests within 64 blocks: an elytra, 16 rockets, or paper and gunpowder to make them. Nothing is bought. |
+| `supply(bot, { interrupted })` | Takes those along now, beside the chests, for a way back that starts far from them. True: it can glide. (core rc.192) |
+| `keeps(id, item)` | True for the elytra and rockets of a bot that may glide: leave them in its bag. (core rc.192) |
+
 ## Performance
 
 All bots and plugins share one processor core, so one slow plugin makes every bot late. System → Performance shows how much of that core each bot and each plugin uses, and what was running whenever everything stood still for a quarter of a second or longer. Look there after changing a plugin.
@@ -100,6 +110,34 @@ All bots and plugins share one processor core, so one slow plugin makes every bo
 - A job's loop needs a real pause (`ctx.speed.wait` or a timer) in every round. Awaiting something that is already there lets nobody else run.
 
 The numbers come from `core/src/system/load`. Setting `core_load_watch` = off stops the measuring.
+
+## Getting something done
+
+The plugin "Progress and alerts" (`plugins/alerts`) warns when a bot gets nothing done. It judges a job by what the job says about itself, so a plugin with a job adds one function to its entry in `TorikBotShared.jobs`:
+
+```js
+shared.jobs.myjob = { label, kind, has, /* ... */
+  progress: id => runner ? { n: runner.found, on: !runner.isNight, doing: runner.detail } : null };
+```
+
+| Field | What it says |
+|---|---|
+| `null` instead of an object | Nothing of this job runs on that bot right now |
+| `n` | Results so far, any number that only grows while the job runs |
+| `signs` | What counts as a result besides `n`: `"mined"`, `"collected"`, `"xp"`. With neither, a job is judged by its runs and orders only |
+| `on: false` | It waits for a good reason (night, crops that grow): that time doesn't count |
+| `fine: true` | All is well whatever the numbers say |
+| `doing` | What it does, in words. Only for the page |
+| `away: true` | It is out for what it needs: three times the minutes |
+| `group: { key, name, what }` | Bots that work on one thing together; `what` is `"build"` or `"box"` |
+| `runs: { at, ok, why }` | How its last run ended; `ok: null` when somebody stopped it |
+| `orders: [{ id, what, made, count, status, retries, fails, why, same }]` | Its orders in turn. `what` is an item id and may go to Discord; `same` tells orders with one `what` apart and is never shown |
+
+It is asked four times a minute: answer from memory, without looking around in the world. A job without it is never judged. A new job needs its minutes in `LIMITS` (`plugins/alerts/src/store.js`).
+
+What a bot mines, breaks in a field and how often it dies is counted by itself. For the rest call `globalThis.TorikBotShared?.tally?.(botId, kind, itemId, n)` with `"placed"`, `"caught"`, `"made"`, `"traded"` or `"killed"`.
+
+A job that ends because its work is done calls `globalThis.TorikBotShared?.jobDone?.(botId, name)` with its name in `jobs`. Otherwise it counts as one that stopped by itself.
 
 ## Running
 

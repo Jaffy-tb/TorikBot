@@ -15,18 +15,25 @@ let status={phase:'idle',message:'Waiting for hunger check'};
 let retries=new WeakMap();
 const retryAt=bot=>(bot&&retries.get(bot))||0;
 const setRetry=(bot,t)=>{if(bot)retries.set(bot,t);};
+// 1.29.26: no food anywhere: the chests aren't looked through again for a while. Food that turns up in the
+// bot's own bag is eaten right away.
+const NO_FOOD='No allowed food available. Stock a Food chest or give the bot food.',NO_FOOD_MS=120000;
+let handRetries=new WeakMap();
+const without=new WeakSet();   // storage bots that found no food anywhere the last time they looked
+const inBag=bot=>eligible(bot,bot.inventory?.items?.()||[]).length>0;
+const due=bot=>Date.now()>=retryAt(bot)||(without.has(bot)&&inBag(bot));
 // With the Auto eat plugin (Utility -> Auto eat) its rules and per-bot switch apply to the
 // storage bot too; this plugin's own food settings are only used without it.
 function ownSettings(){const row=db.prepare('SELECT value FROM settings WHERE key=?').get(key);return row?policy.validate(JSON.parse(row.value)):{...policy.defaults,exclusions:[...policy.defaults.exclusions]};}
 function getSettings(){const ae=require('../host/bridge').shared().autoeat;if(typeof ae?.storageSettings==='function'){try{const id=require('../host/connection').id?.();const s=id==null?ae.storageSettings():ae.storageSettings(id);if(s&&typeof s.enabled==='boolean')return {...s,autoeat:true};}catch(e){log('warn','Auto eat settings unavailable; using the storage food settings',{error:e.message});}}return ownSettings();}
-function setSettings(input){const next=policy.validate(input);db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(next));retries=new WeakMap();phase(next.enabled?'idle':'disabled',next.enabled?'Food settings updated':'Auto-eat disabled');return next;}
+function setSettings(input){const next=policy.validate(input);db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(next));retries=new WeakMap();handRetries=new WeakMap();phase(next.enabled?'idle':'disabled',next.enabled?'Food settings updated':'Auto-eat disabled');return next;}
 function getStatus(){return {...status};}
 function phase(name,message){status={phase:name,message,at:new Date().toISOString()};if(['restocking','eating','waiting'].includes(name))cancellation.activity('Food: '+message);}
 function connected(bot){return require('../host/connection').getBot()===bot && !!bot?.entity && bot.health!==0;}
 function hold(){return holds.get();}
 function needs(bot,config=getSettings()){return config.enabled && connected(bot) && Number.isFinite(bot.food) && bot.food<=config.threshold && bot.game?.gameMode!=='creative' && bot.game?.gameMode!=='spectator';}
 function eligible(bot,items){const cfg=getSettings();return policy.choices(items,bot.registry?.foodsByName||{},cfg).filter(i=>require('../bot/safe-hand').plainFood(bot,i,cfg));}
-function canRun(bot){return needs(bot) && !hold() && Date.now()>=retryAt(bot);}
+function canRun(bot){return needs(bot) && !hold() && due(bot);}
 function snapshot(chest,w){return db.transaction(()=>{const row=registry.recordDetectedName(chest.id,readChestName(w.title));index.replaceChestContents(chest.id,w.containerItems());registry.updateScan(chest.id);return row;})();}
 // hand: getting the food the bot holds while opening chests. That works even with auto-eat
 // off, and from any Storage chest the bot knows has food (the owner's rule).
@@ -75,8 +82,26 @@ async function eatOne(bot,item){
  if(!connected(bot)||bot.food<=before)throw Error('Server did not confirm increased hunger level');
  log('info',`Ate ${item.name}`,{before,after:bot.food});return true;
 }
+// 1.29.19: an unfinished transfer that nothing has cleaned up yet doesn't have to starve the bot. It may eat from
+// its bag what isn't part of that transfer; the clean-up only counts the things that are.
+async function snack(bot){
+ let j;try{j=JSON.parse(hold().value);}catch{return;}
+ if(!j||bot.currentWindow||bot.inventory?.selectedItem||Date.now()<retryAt(bot))return;
+ const part=new Set([j.fingerprint,...(Array.isArray(j.cargo)?j.cargo:[]).map(e=>e?.fingerprint)]);
+ try{
+  for(let i=0;i<20&&connected(bot)&&getSettings().enabled&&bot.food<20;i++){
+   cancellation.check();
+   const item=eligible(bot,bot.inventory.items()).find(x=>!part.has(fp(x)));if(!item)break;
+   if(!i){bot.pathfinder?.setGoal(null);bot.clearControlStates();log('info','Auto-eat: eating from the bag; an earlier transfer is still open',{food:bot.food});}
+   if(!await eatOne(bot,item))break;
+  }
+  if(needs(bot)){setRetry(bot,Date.now()+30000);phase('waiting','No food in the bag that isn\'t part of an unfinished transfer');}
+  else phase('idle','Hunger satisfied; resuming storage work');
+ }catch(e){if(e instanceof cancellation.CancelledError)throw e;setRetry(bot,Date.now()+30000);phase('waiting',e.message);log('warn','Auto-eat paused',{error:e.message});}
+}
 async function feed(bot){
  if(!needs(bot)||hold())return;
+ without.delete(bot);
  try{
   if(bot.currentWindow||bot.inventory?.selectedItem)throw Error('Inventory is not safe for auto-eat');
   bot.pathfinder?.setGoal(null);bot.clearControlStates();
@@ -85,28 +110,30 @@ async function feed(bot){
    cancellation.check();
    if(hold())throw Error('Transfer recovery required before eating');
    let item=eligible(bot,bot.inventory.items())[0];
-   if(!item){if(!await restock(bot))throw Error('No allowed food available. Stock a Food chest or give the bot food.');item=eligible(bot,bot.inventory.items())[0];}
+   if(!item){if(!await restock(bot))throw Error(NO_FOOD);item=eligible(bot,bot.inventory.items())[0];}
    if(!item)throw Error('Food restock did not produce an allowed item');
    if(!await eatOne(bot,item))break;
   }
   if(needs(bot))throw Error('Hunger still below configured threshold');
   setRetry(bot,0);phase('idle','Hunger satisfied; resuming storage work');log('info','Auto-eat complete; resuming storage work',{food:bot.food});
- }catch(e){if(e instanceof cancellation.CancelledError)throw e;setRetry(bot,Date.now()+30000);phase('waiting',e.message);log('warn','Auto-eat paused',{error:e.message});}
+ }catch(e){if(e instanceof cancellation.CancelledError)throw e;const none=e.message===NO_FOOD;if(none)without.add(bot);setRetry(bot,Date.now()+(none?NO_FOOD_MS:30000));phase('waiting',e.message);log('warn','Auto-eat paused',{error:e.message});}
 }
 // Called only at boundaries where no open window or carried delivery stack exists.
 // The queue retains ownership while this awaits; no parallel movement/food task.
+// 1.29.26: without food the work goes on, hungry. It used to wait a minute and then fail, also the refill of
+// the Food chest and the sorting that would have brought food: one empty Food chest stopped a base's storage for
+// hours, with food in its other chests. Standing still doesn't feed the bot either.
 async function checkpoint(bot,{allowUnavailable=false}={}){
  const cancellation=require('../host/cancellation');cancellation.check();
- const deadline=Date.now()+60000;
- while(needs(bot)){
-  cancellation.check();
-  if(hold()){if(allowUnavailable)break;throw Error('Transfer recovery required before auto-eat');}
-  if(Date.now()>=retryAt(bot))await feed(bot);
-  if(!needs(bot))break;
-  if(allowUnavailable){cancellation.activity('Food unavailable; continuing read-only scan',{warning:status.message});break;}
-  cancellation.activity('Waiting for food',{warning:status.message,retryAt:new Date(retryAt(bot)).toISOString()});
-  if(Date.now()>=deadline)throw Error('Food unavailable after 60 seconds: '+status.message);
-  await cancellation.sleep(1000);
+ if(needs(bot)){
+  if(hold()){if(!allowUnavailable)throw Error('Transfer recovery required before auto-eat');await snack(bot);}
+  else{
+   if(due(bot))await feed(bot);
+   // The food to hold at chests may come from any Storage chest, also when meals come from the Food chest only.
+   if(needs(bot)&&!allowUnavailable&&without.has(bot)&&await ensureHandFood(bot))await feed(bot);
+   cancellation.check();
+   if(needs(bot))cancellation.activity(allowUnavailable?'Food unavailable; continuing read-only scan':'Food unavailable; working on hungry',{warning:status.message});
+  }
  }
  if(!connected(bot))throw Error('Bot disconnected while checking hunger');
  if(!allowUnavailable)await ensureHandFood(bot);
@@ -126,8 +153,9 @@ async function ensureHandFood(bot){
   for(let q=0;q<9;q++)if(plain(slots[36+q]))return true;
   let item=(bot.inventory.items?.()||[]).find(plain);
   if(!item){
+   if(Date.now()<(handRetries.get(bot)||0))return false;
    log('info','No food to hold while opening chests; getting some');
-   if(!(await restock(bot,{hand:true}))){log('warn','Could not find food for the bot to hold. Put plain food in a Food chest (or any Storage chest).');return false;}
+   if(!(await restock(bot,{hand:true}))){handRetries.set(bot,Date.now()+NO_FOOD_MS);log('warn','Could not find food for the bot to hold. Put plain food in a Food chest (or any Storage chest).');return false;}
    item=(bot.inventory.items?.()||[]).find(plain);if(!item)return false;
   }
   await cancellation.network(()=>bot.equip(item,'hand'),10000,'Food equip timed out',bot);

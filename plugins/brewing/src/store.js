@@ -49,6 +49,8 @@ function missing(c) {
   return null;
 }
 
+// long_healing_splash_potion: what the Progress page calls it.
+const idOf = o => `${!o.variant || o.variant === "base" ? "" : `${o.variant}_`}${o.potion}_${!o.form || o.form === "drink" ? "" : `${o.form}_`}potion`.toLowerCase();
 function create(db) {
   const get = key => { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value || "null"); } catch { return null; } };
   const put = (key, v) => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run(key, JSON.stringify(v));
@@ -79,7 +81,7 @@ function create(db) {
     return list.at(-1);
   }
 
-  // Keep rules (the owner, 2026-12-14): keep a chest stocked with a potion, "keep N" or "keep the
+  // Keep rules: keep a chest stocked with a potion, "keep N" or "keep the
   // chest full", looked at every everyMinutes (10). [{ id, potion, variant, form, chest, keep,
   // full, everyMinutes, enabled, lastCheck, lastSeen, note }]
   const rules = () => get("brewing_rules") || [];
@@ -99,7 +101,7 @@ function create(db) {
   function removeRule(id) { const list = rules(); const next = list.filter(r => r.id !== id); if (next.length === list.length) return false; saveRules(next); return true; }
   const dueRules = (t = Date.now()) => rules().filter(r => r.enabled && t - (r.lastCheck || 0) >= r.everyMinutes * 60000);
   const nextRuleAt = () => rules().filter(r => r.enabled).reduce((m, r) => Math.min(m, (r.lastCheck || 0) + r.everyMinutes * 60000), Infinity);
-  function updateOrder(id, patch) { const list = orders(), o = list.find(x => x.id === id); if (!o) return null; Object.assign(o, patch); saveOrders(list); return o; }
+  function updateOrder(id, patch) { const list = orders(), o = list.find(x => x.id === id); if (!o) return null; globalThis.TorikBotShared?.tally?.(config().botId, "made", idOf(o), patch.made - o.made); Object.assign(o, patch); saveOrders(list); return o; }
   function removeOrder(id) { const list = orders(); const next = list.filter(o => o.id !== id); if (next.length === list.length) return false; saveOrders(next); return true; }
   // The first order that can run now; one waiting for ingredients steps aside until retryAt.
   const due = (o, t) => ["queued", "running"].includes(o.status) || (o.status === "waiting" && !(o.retryAt > t));
@@ -135,4 +137,4 @@ function create(db) {
   const setLast = v => put("brewing_last", v);
   return { config, setConfig, addStands, dropStand, storagePotions, rules, addRule, updateRule, removeRule, dueRules, nextRuleAt, running, setRunning, orders, addOrder, updateOrder, removeOrder, nextOrder, nextDue, potionIds, learnId, lastRun, setLast, db };
 }
-module.exports = { create, validate, missing, DEFAULTS, VARIANTS };
+module.exports = { create, idOf, validate, missing, DEFAULTS, VARIANTS };

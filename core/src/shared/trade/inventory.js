@@ -91,6 +91,24 @@ async function putIntoChest(bot, w, pick, { check = () => {}, gapMs = 100 } = {}
   return start - total();
 }
 
+// Puts stacks of the same item in the bot's own bag together (no window may be open): 24 slots with an emerald
+// each become one. Only where that frees a slot. Returns how many slots it freed.
+async function mergeStacks(bot, { check = () => {}, gapMs = 120, most = 60 } = {}) {
+  const w = bot.inventory, { extraComponents } = require("../clicks"), done = new Set(), begun = new Set(), empty = emptyInventorySlots(bot); if (bot.currentWindow || !w?.slots) return 0;
+  const size = it => it.stackSize || 64, click = async s => { await withTimeout(bot.clickWindow(s, 0, 0), 3000, "click").catch(() => {}); await speed.wait(bot, "click", gapMs); };
+  for (let n = 0; n < most && !w.selectedItem; n++) {
+    check(); const groups = new Map();
+    for (let s = 9; s <= 44; s++) { const it = w.slots[s]; if (!it || it.count >= size(it)) continue; const k = `${it.name} ${JSON.stringify(extraComponents(it))}`; if (!done.has(k)) groups.set(k, [...(groups.get(k) || []), s]); }
+    const g = [...groups].find(([, l]) => l.length > Math.ceil(l.reduce((a, s) => a + w.slots[s].count, 0) / size(w.slots[l[0]]))); if (!g) break;
+    const [k, l] = g; l.sort((a, b) => w.slots[b].count - w.slots[a].count); const from = l.at(-1), before = w.slots[from].count;
+    await click(from); await click(l[0]); if (w.selectedItem) await click(from);
+    // The server has the last word: it may tell them apart by something the bot can't see.
+    if (!begun.has(k)) { begun.add(k); await sync(bot, w); }
+    if ((w.slots[from]?.count || 0) >= before) done.add(k);
+  }
+  if (begun.size) await sync(bot, w); return emptyInventorySlots(bot) - empty;
+}
+
 // An item that does nothing when used on a chest or a villager: plain food without custom data.
 function plainFood(bot, i) {
   if (!i || !bot.registry?.foodsByName?.[i.name] || i.customName || i.customLore?.length) return false;
@@ -123,4 +141,4 @@ async function holdSafeItem(bot, { alsoOk = () => false } = {}) {
 }
 function closeWin(bot, w) { try { if (w) { if (bot.closeWindow) bot.closeWindow(w); else w.close?.(); } } catch {} }
 module.exports = { plain, playerSlots, countInWindow, emptyInWindow, countInInventory, emptyInventorySlots, roomFor, sync, withTimeout,
-  takeFromChest, putIntoChest, holdSafeItem, plainFood, closeWin, wait };
+  takeFromChest, putIntoChest, mergeStacks, holdSafeItem, plainFood, closeWin, wait };

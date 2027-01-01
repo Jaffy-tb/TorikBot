@@ -3,6 +3,8 @@
 const test = require("node:test"), assert = require("node:assert");
 const { createWorld, everydayRules, Vec3, goals } = require("./support/walk-world");
 const walking = require("../src/bot/walking"), ways = require("../src/bot/ways"), resets = require("../src/bot/route-resets"), switches = require("../src/utils/core-switches");
+switches.on.leaps = true;   // off by default
+switches.stop(); switches.start = () => {};   // these tests turn switches themselves; the database, once loaded, would turn them back every 2 s
 const S = "stone";
 async function course({ build, start, size = 3, rules }, run) {
   const w = await createWorld({ build, size });
@@ -18,6 +20,8 @@ async function course({ build, start, size = 3, rules }, run) {
     await run({ w, bot, p, go });
   } finally { w.close(); }
 }
+// These are about this one step: without the longer jumps (leaps.js) that would lead around or across.
+const short = run => async world => { switches.on.leaps = false; try { await run(world); } finally { switches.on.leaps = true; } };
 const door = (w, x, y, z, facing, open = false, name = "oak_door") => { for (const [half, h] of [["lower", y], ["upper", y + 1]]) w.set(x, h, z, name, { facing, half, hinge: "left", open, powered: false }); };
 const ladder = (w, x, y1, y2, z) => { for (let y = y1; y <= y2; y++) w.set(x, y, z, "ladder", { facing: "west", waterlogged: false }); };
 
@@ -28,6 +32,24 @@ test("stairs that go straight down, one block wide", async () => course({
 test("down a ladder from its top, and up again", async () => course({
   build: w => { w.fill([0, 64, 0], [8, 64, 4], S); w.fill([5, 65, 0], [10, 71, 4], S); ladder(w, 4, 65, 71, 2); }, start: [8.5, 72, 2.5]
 }, async ({ go }) => { await go(1, 65, 2); await go(8, 72, 2); }));
+
+for (const [what, x, z] of [["from the side", 5.5, 8.5], ["along the wall", 5.8, 8.5], ["at an angle", 2.5, 6.5]]) test(`up a ladder on a wall, coming ${what}`, async () => course({
+  build: w => { w.fill([0, 64, 0], [12, 64, 12], S); w.fill([6, 65, 0], [9, 70, 6], S); ladder(w, 5, 65, 70, 3); }, start: [x, 65, z]
+}, async ({ go }) => { await go(7, 71, 3, 12000); await go(5, 65, 9, 12000); }));
+
+test("round a corner onto a ladder with nothing beside it: a jump, or no way, but no fall", async () => course({
+  build: w => { w.fill([6, 66, 7], [8, 66, 9], S); w.fill([6, 67, 7], [6, 69, 7], S); w.fill([3, 62, 5], [5, 62, 7], S); ladder(w, 5, 64, 69, 7); }, start: [7.5, 67, 8.5]
+}, async ({ bot, p, go }) => {
+  try { await go(3, 63, 5, 15000); } catch (e) { assert.equal(e.name, "NoPath", e.message); assert.ok(bot.entity.position.y > 66.9); }
+  assert.deepEqual(p.falls, []); assert.equal(p.void, 0);
+}));
+
+test("its walk ends on a ladder over nothing: it holds on, and goes on later", async () => course({
+  build: w => { w.fill([5, 64, 0], [12, 70, 4], S); ladder(w, 4, 66, 70, 2); }, start: [8.5, 71, 2.5]
+}, async ({ bot, p, go }) => {
+  await go(4, 67, 2); await new Promise(r => setTimeout(r, 4000)); assert.ok(bot.entity.position.y > 65.9, `slid down to ${bot.entity.position}`); assert.equal(p.void, 0);
+  await go(8, 71, 2); assert.equal(bot.controlState.sneak, false);
+}));
 
 test("through a shut hatch over a ladder, both ways", async () => course({
   build: w => { w.fill([0, 64, 0], [8, 64, 4], S); w.fill([0, 69, 0], [8, 69, 4], S); w.fill([5, 65, 2], [5, 69, 2], S); ladder(w, 4, 65, 69, 2); w.set(4, 70, 2, "oak_trapdoor", { facing: "west", half: "bottom", open: false, powered: false, waterlogged: false }); }, start: [1.5, 65, 2.5]
@@ -63,14 +85,14 @@ test("leaves a shut door alone when there is a way around", async () => course({
 }, async ({ go, p }) => { await go(12, 65, 1); assert.equal(p.opened, 0); }));
 test("an iron door is a wall", async () => course({
   build: w => { HOUSE(w); door(w, 7, 65, 2, "east", false, "iron_door"); }, start: [1.5, 65, 2.5]
-}, async ({ go, p }) => { await assert.rejects(go(12, 65, 2), /No path to the goal/); assert.equal(p.opened, 0); }));
+}, short(async ({ go, p }) => { await assert.rejects(go(12, 65, 2), /No path to the goal/); assert.equal(p.opened, 0); })));
 test("a gate with an animal beside it stays shut; without one it opens and shuts again", async () => course({
   build: w => { w.fill([0, 64, 0], [14, 64, 4], S); w.fill([7, 65, 0], [7, 65, 4], "oak_fence"); w.set(7, 65, 2, "oak_fence_gate", { facing: "east", in_wall: false, open: false, powered: false }); }, start: [1.5, 65, 2.5]
-}, async ({ w, bot, go, p }) => {
+}, short(async ({ w, bot, go, p }) => {
   bot.entities[99] = { id: 99, type: "animal", name: "cow", position: new Vec3(9.5, 65, 2.5), width: 0.9, height: 1.4 };
   await assert.rejects(go(12, 65, 2), /No path to the goal/); assert.equal(p.opened, 0);
   delete bot.entities[99]; bot.entity.position.x += 0; await go(12, 65, 3 - 0); assert.equal(p.opened, 2); assert.equal(w.at(7, 65, 2).props.open, false);
-}));
+})));
 
 test("swims across, and up from the bottom", async () => course({
   build: w => { w.fill([0, 58, 0], [18, 64, 4], S); w.fill([4, 59, 0], [12, 64, 4], "water"); }, start: [1.5, 65, 2.5]
@@ -150,7 +172,7 @@ test("drops three blocks when nothing else leads there, but not into a pit it ca
 }, async ({ go }) => { await go(12, 65, 2); await assert.rejects(go(5, 62, 17), /No path to the goal/); }));
 test("jumps a gap of one block, also over nothing, but not one of three", async () => course({
   build: w => { w.fill([0, 64, 0], [5, 64, 2], S); w.fill([7, 64, 0], [12, 64, 2], S); w.fill([16, 64, 0], [20, 64, 2], S); }, start: [1.5, 65, 1.5]
-}, async ({ go }) => { await go(11, 65, 1); await go(1, 65, 1); await assert.rejects(go(18, 65, 1), /No path to the goal/); }));
+}, short(async ({ go }) => { await go(11, 65, 1); await go(1, 65, 1); await assert.rejects(go(18, 65, 1), /No path to the goal/); })));
 
 test("goes around magma, and over it when there is no other way", async () => course({
   build: w => { w.fill([0, 64, 0], [14, 64, 6], S); w.fill([6, 64, 0], [7, 64, 5], "magma_block"); }, start: [1.5, 65, 1.5]

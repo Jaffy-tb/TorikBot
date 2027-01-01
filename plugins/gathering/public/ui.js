@@ -14,6 +14,8 @@
     { name: "where", kind: "choice", label: "Work place", options: { here: "Where the bot stands when it starts", location: "A set location", rtp: "Random teleport" } },
     { name: "location", kind: "point", label: "Location (x y z, or x z)", when: f => f.elements.where.value === "location", here: true },
     { name: "rtpCommand", kind: "text", label: "Random teleport command", when: f => f.elements.where.value === "rtp" },
+    { name: "nether", kind: "tick", label: "Go to the Nether for what is only found there, such as quartz (through a portal it finds, or one it builds away from the base)" },
+    { name: "netherCommand", kind: "text", label: "Command that brings a bot to the Nether (leave empty if there is none)", when: f => f.elements.nether.checked },
     { name: "teleportWaitSeconds", kind: "number", label: "Teleport warm-up (seconds)" },
     { name: "quantity", kind: "number", label: "Stop after this many items (0 = never)" },
     { name: "searchRadius", kind: "number", label: "Search distance (blocks)" },
@@ -73,6 +75,7 @@
     if (b.storageBot) return "This is the storage bot. It can't gather.";
     const parts = [], j = b.job;
     if (b.request) parts.push(`Request: ${b.request.goals.map(g => `${nice(g.item)} ${g.got} of ${g.count}${g.done ? " (delivered)" : ""}`).join(", ")}${b.running ? "; its own job goes on afterwards" : ""}`);
+    if (j?.box) return `${j.detail ? `${j.status}: ${j.detail}` : j.status} · ${j.mined} blocks broken · ${j.homeTrips} trips home`;
     if (!b.running && !b.request) return "Not gathering";
     if (b.paused && !b.request) return "Paused for a request or another job; it goes on by itself";
     if (b.status !== "online") return "Switched on; it begins once the bot is online";
@@ -150,6 +153,85 @@
     return { show(data) { const b = data.bots.find(x => String(x.id) === String(which(data))); root.hidden = !b; if (b) draw(b); }, forget() { edited = false; shown = null; } };
   }
 
+  // ---- Boxes to dig out ----
+  const WORLDS = { overworld: "Overworld", the_nether: "Nether", the_end: "End" };
+  const AT_BASE = "Dig here even though it's at my base";
+  const count = (n, one, more = `${one}s`) => `${Number(n).toLocaleString("en-US")} ${n === 1 ? one : more}`;
+  const WHY = {
+    stairs: () => "the stairs the bots used", zone: name => `in the keep-out zone ${name}`, kept: name => `${nice(name)}: bots never break those`, tool: name => `needs a ${name}`,
+    water: () => "they hold back water outside the box, or water that couldn't be filled", lava: () => "they hold back lava outside the box, or lava that couldn't be filled", reach: () => "the bots couldn't get at them"
+  };
+  const stayLines = stays => Object.entries(stays || {}).map(([key, n]) => { const at = key.indexOf(":"), why = at < 0 ? key : key.slice(0, at); return `${count(n, "block")} left: ${(WHY[why] || nice)(at < 0 ? why : key.slice(at + 1))}`; });
+  function boxState(b, bots) {
+    if (b.on) return b.progress?.phase === "stairs" ? "Taking the stairs away" : `Digging, ${b.progress?.percent || 0}% done${bots.some(x => x.status === "online") ? "" : "; it goes on once a bot is online"}`;
+    return b.doneAt ? "Dug out" : b.progress?.percent ? `Stopped at ${b.progress.percent}%` : "Not started";
+  }
+  function boxCard(b, all) {
+    const bots = b.bots.map(id => all.find(x => x.id === id)).filter(Boolean), side = a => b.max[a] - b.min[a] + 1;
+    const notes = [...stayLines(b.on || b.doneAt || b.progress?.percent ? b.progress?.stays : null), ...(b.zones || []).map(z => `The keep-out zone ${z} is partly in this box. Nothing in it is dug.`),
+      ...(b.nearBase ? [b.atBase ? "This box is at your base, and you allowed digging there." : `This box is at your base. To dig here, press Change and tick "${AT_BASE}".`] : [])];
+    return `<div class="bot-card" data-box="${esc(b.id)}"><div class="bot-main">
+        <div class="bot-title"><b>${esc(b.name)}</b> <span class="muted">${esc(boxState(b, bots))}</span></div>
+        <div>${side("x")} x ${side("z")}, ${count(side("y"), "block")} high (${count(side("x") * side("y") * side("z"), "block")}), ${esc(WORLDS[b.dimension] || nice(b.dimension))}, from ${esc(coords(b.min))} to ${esc(coords(b.max))}</div>
+        <small class="muted">${bots.length ? `Bots: ${esc(bots.map(x => x.name).join(", "))}` : "No bots picked yet"}</small>${notes.map(n => `<div class="muted">${esc(n)}</div>`).join("")}
+      </div><div class="bot-actions">${b.on ? '<button class="action" type="button" data-box-do="stop">Stop digging</button>' : '<button class="button" type="button" data-box-do="start">Start digging</button>'}
+        <button class="action" type="button" data-box-do="change">Change</button><button class="action danger" type="button" data-box-do="remove">Remove</button></div></div>`;
+  }
+  function createBoxPanel(root, which) {
+    root.innerHTML = `
+      <div class="section-head" style="margin-top:28px"><div><h2>Dig out a box</h2><p class="muted" style="margin:4px 0 0">Everything between two corners goes, and the blocks land in the chests the bots use at home. Any number of bots can share a box.</p></div>
+        <button class="button" type="button" data-box-do="new">New box</button></div>
+      <div data-list></div>
+      <form class="bot-form" hidden>
+        <h3 style="${WIDE};margin:10px 0 0" data-title></h3>
+        <label>Name<input name="name" maxlength="40" placeholder="Pit"></label>
+        <label>World<select name="dimension">${Object.entries(WORLDS).map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+        <label>First corner (x y z)<input name="corner1" maxlength="100"><button class="action" type="button" data-corner="corner1">Bot's position</button></label>
+        <label>Second corner (x y z)<input name="corner2" maxlength="100"><button class="action" type="button" data-corner="corner2">Bot's position</button></label>
+        <p class="muted" style="${WIDE};margin:0">Both corners belong to the box. A bot's position is the block its feet are in, so the floor under it is one lower.</p>
+        <fieldset style="${WIDE};border:0;padding:0;margin:0"><legend>Bots that dig</legend><div data-bots style="display:flex;flex-wrap:wrap;gap:6px 18px"></div></fieldset>
+        <label style="${WIDE}">Command that brings bots there, if it is far away (empty = they walk)<input name="command" maxlength="100" placeholder="/home pit"></label>
+        <label class="inline" style="${WIDE}"><input type="checkbox" name="takeStairs"> Take the stairs away at the end (only when every bot has a home command: nobody can walk out after that)</label>
+        <label class="inline" style="${WIDE}"><input type="checkbox" name="atBase"> ${AT_BASE}</label>
+        <div style="${WIDE};display:flex;gap:8px"><button class="button" type="submit">Save box</button><button class="action" type="button" data-box-do="cancel">Cancel</button></div>
+      </form>`;
+    const form = root.querySelector("form"), list = root.querySelector("[data-list]"), f = form.elements;
+    let data = { boxes: [], bots: [] }, editing = null;
+    const ticked = () => [...form.querySelectorAll("[data-bots] input:checked")].map(i => Number(i.value));
+    const attempt = async (fn, done) => { try { await fn(); if (done) UI().toast(done); } catch (e) { UI().toast(e.message); } };
+    const post = async (path, body) => draw(await UI().api(`/api/gathering/boxes${path}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) }));
+    function open(box) {
+      editing = box?.id ?? null; form.hidden = false;
+      form.querySelector("[data-title]").textContent = box ? `Change ${box.name}` : "New box";
+      const b = box || { name: "", dimension: "overworld", bots: [], command: "", takeStairs: true, atBase: false };
+      f.name.value = b.name; f.dimension.value = b.dimension; f.corner1.value = coords(b.min); f.corner2.value = coords(b.max); f.command.value = b.command; f.takeStairs.checked = b.takeStairs; f.atBase.checked = b.atBase;
+      form.querySelector("[data-bots]").innerHTML = data.bots.filter(x => !x.storageBot).map(x => `<label class="inline"><input type="checkbox" value="${esc(x.id)}" ${b.bots.includes(x.id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("") || "No bots yet";
+      f.name.focus(); form.scrollIntoView?.({ block: "nearest" });
+    }
+    function draw(d) {
+      if (!d?.boxes) return; data = d;
+      const html = d.boxes.map(b => boxCard(b, d.bots)).join("") || '<p class="muted">No boxes yet.</p>';
+      if (list.dataset.was !== html) { list.dataset.was = html; list.innerHTML = html; }
+    }
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      attempt(async () => { await post("", { ...(editing === null ? {} : { id: editing }), name: f.name.value, dimension: f.dimension.value, corner1: f.corner1.value, corner2: f.corner2.value, bots: ticked(), command: f.command.value, takeStairs: f.takeStairs.checked, atBase: f.atBase.checked }); form.hidden = true; }, "Saved");
+    });
+    root.addEventListener("click", e => {
+      const act = e.target.dataset?.boxDo, corner = e.target.dataset?.corner, id = e.target.closest?.("[data-box]")?.dataset.box, box = data.boxes.find(b => String(b.id) === id);
+      if (act === "new") open(null); if (act === "cancel") form.hidden = true; if (act === "change" && box) open(box);
+      if (act === "start") attempt(() => post(`/${id}/start`), "Digging");
+      if (act === "stop") attempt(() => post(`/${id}/stop`), "Stopped");
+      if (act === "remove" && box && confirm(`Remove ${box.name}? What is dug stays dug.`)) attempt(async () => { if (editing === box.id) form.hidden = true; await post(`/${id}/remove`); }, "Removed");
+      if (corner) attempt(async () => {
+        const online = data.bots.filter(b => b.status === "online"), bot = online.find(b => ticked().includes(b.id)) || online.find(b => String(b.id) === String(which())) || online[0];
+        if (!bot) throw new Error("No bot is online to take the position from");
+        const p = await UI().api(`/api/gathering/${bot.id}/position`); f[corner].value = coords(p); if (WORLDS[p.dimension]) f.dimension.value = p.dimension; UI().toast(`Where ${bot.name} stands`);
+      });
+    });
+    return { draw };
+  }
+
   // Load now and every 3 s for as long as the page is visible.
   function keepFresh(section, show) {
     let timer = null;
@@ -168,7 +250,8 @@
     UI().registerPage({
       id: "gathering", plugin: "gathering", title: "Gathering", label: "Gathering", scope: "global",
       mount(section) {
-        section.innerHTML = `${head}<label>Bot <select data-pick></select></label><div data-panel></div>`;
+        section.innerHTML = `${head}<label>Bot <select data-pick></select></label><div data-panel></div><div data-boxes></div>`;
+        const boxes = createBoxPanel(section.querySelector("[data-boxes]"), () => picked);
         const select = section.querySelector("[data-pick]");
         panelAll = createPanel(section.querySelector("[data-panel]"), () => picked);
         select.addEventListener("change", () => { picked = select.value; panelAll.forget(); refreshAll(); });
@@ -179,7 +262,7 @@
             select.value = picked;
           }
           section.querySelector("[data-load-error]").textContent = "";
-          panelAll.show(data);
+          panelAll.show(data); boxes.draw(data);
         });
       },
       onShow() { refreshAll(); }

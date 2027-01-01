@@ -110,7 +110,8 @@ function createRunner({ bot, id = null, mode, config, online, notify, log, goals
         await equipRod(bot);
         await aimAt(bot, target, random);
         if (state.status !== "fishing") set("fishing", `fishing at ${fmt(target)}`, "info");
-        if (await catchOne(bot, config().biteTimeoutSeconds * 1000)) { state.catches++; await nap(speedDelay(bot, "wait", 400)); await clearJunk(target); }
+        const had = bag();
+        if (await catchOne(bot, config().biteTimeoutSeconds * 1000)) { state.catches++; landed(had); await nap(speedDelay(bot, "wait", 400)); await clearJunk(target); }
         else target = null;   // no bite: the line may have missed the water, aim somewhere else
         await nap(speedDelay(bot, "wait", 700));
       } catch (e) {
@@ -120,6 +121,13 @@ function createRunner({ bot, id = null, mode, config, online, notify, log, goals
         else { spot = null; set("retrying", e.message, "alert"); await nap(5000); }
       }
     }
+  }
+
+  // What it caught, for the Progress page: whatever there is more of a moment later.
+  const bag = () => { const m = new Map(); for (const i of bot.inventory?.items?.() || []) m.set(i.name, (m.get(i.name) || 0) + i.count); return m; };
+  function landed(had) {
+    const tally = globalThis.TorikBotShared?.tally; if (!tally) return;
+    const t = setTimeout(() => { const more = [...bag()].filter(([name, n]) => n > (had.get(name) || 0)); if (more.length) for (const [name, n] of more) tally(id, "caught", name, n - (had.get(name) || 0)); else tally(id, "caught", ""); }, 1200); t.unref?.();
   }
 
   async function cast(warp, reason) {

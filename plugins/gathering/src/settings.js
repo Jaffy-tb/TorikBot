@@ -74,6 +74,8 @@ const FIELDS = {
   where: oneOf("here", "here", "location", "rtp"),
   location: point({ anyHeight: true }),
   rtpCommand: command("/rtp", "/rtp"),
+  nether: flag(true),           // go to the Nether for what is only found there
+  netherCommand: command("", ""),
   teleportWaitSeconds: whole(10, 0, 120, { blank: 0 }),
   quantity: whole(0, 0, 1000000, { blank: 0 }),
   searchRadius: whole(64, 8, 128),
@@ -150,7 +152,7 @@ function apply(current, input) {
 
 // The three JSON rows in core's settings table. Values are kept parsed; they are read again
 // when core says settings changed, or after a second on a core that can't say.
-const KEYS = { jobs: "gathering_jobs", running: "gathering_running", landings: "gathering_home_landing", fullBags: "gathering_full_bags" };
+const KEYS = { jobs: "gathering_jobs", running: "gathering_running", landings: "gathering_home_landing", fullBags: "gathering_full_bags", portals: "gathering_portals", over: "gathering_nether" };
 function createStore(db, now = Date.now) {
   const cache = new Map();
   const version = () => { const v = db.settingsVersion; return typeof v === "function" ? v.call(db) : v; };
@@ -196,6 +198,7 @@ function createStore(db, now = Date.now) {
       const { protect, dumpBeforeSwitch, ...rest } = store.config(id);
       if (protect !== undefined || dumpBeforeSwitch !== undefined) store.save(id, rest);
     },
+    isSet: id => !!read(KEYS.jobs)[id],
     isOn: id => !!read(KEYS.running)[id],
     setOn(id, on) { change(KEYS.running, all => { if (on) all[id] = true; else delete all[id]; }); },
     // Storage's own trash rules: how many plain items of a kind it keeps, null without a rule.
@@ -207,13 +210,20 @@ function createStore(db, now = Date.now) {
     anvilSeen: name => read("anvil_chest_seen")[name] || null,
     enchantments() { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key='librarian_registry'").get()?.value || "null") || undefined; } catch { return undefined; } },
     landing(id) { const p = read(KEYS.landings)[id]; return p && [p.x, p.y, p.z].every(Number.isFinite) ? p : null; },
-    setLanding(id, p) {
-      const r = { x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) };
+    setLanding(id, p, world = null) {
+      const r = { x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), ...(world && world !== "overworld" ? { world } : {}) };
       // Bases can be far out; beyond the world's edge is garbage.
       if (![r.x, r.y, r.z].every(Number.isFinite) || Math.abs(r.x) > 3.2e7 || Math.abs(r.z) > 3.2e7 || Math.abs(r.y) > 2048) return false;
       change(KEYS.landings, all => { all[id] = r; });
       return true;
     },
+    // Portals the bots went through, both ends, newest first. For the way back, and for a next time.
+    portals: world => (read(KEYS.portals).list || []).filter(p => p.world === world),
+    addPortal(p) { change(KEYS.portals, all => { all.list = [p, ...(all.list || []).filter(o => o.world !== p.world || Math.hypot(o.x - p.x, o.y - p.y, o.z - p.z) > 6)].slice(0, 60); }); },
+    dropPortal(world, p) { change(KEYS.portals, all => { all.list = (all.list || []).filter(o => o.world !== world || Math.hypot(o.x - p.x, o.y - p.y, o.z - p.z) > 6); }); },
+    // This bot went to the Nether for something, so it doesn't belong there. Kept, as a restart may find it over there.
+    isOver: id => !!read(KEYS.over)[id],
+    setOver(id, on) { if (!!read(KEYS.over)[id] !== !!on) change(KEYS.over, all => { if (on) all[id] = true; else delete all[id]; }); },
     isFishing(id) { return !!read("fishing_bots")[id]; }
   };
   return store;
@@ -236,4 +246,4 @@ function createChestList(db, now = Date.now) {
   };
 }
 
-module.exports = { FIELDS, defaults, complete, apply, createStore, createChestList };
+module.exports = { FIELDS, readPoint, defaults, complete, apply, createStore, createChestList };

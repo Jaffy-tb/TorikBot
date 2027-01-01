@@ -5,7 +5,7 @@
 What each TorikBot plugin does and how to use it, and some handy things that are easy to miss. Words in "quotes" are what you see in TorikBot.
 
 - [Good to know](#good-to-know)
-- Storage: [Storage](#storage), [Drop inventory](#drop-inventory)
+- Storage: [Storage](#storage), [Drop inventory](#drop-inventory), [Stash holder](#stash-holder)
 - Making things: [Crafting](#crafting), [Smelting](#smelting), [Auto brewing](#auto-brewing), [Auto anvil](#auto-anvil), [Kits](#kits), [Base building](#base-building)
 - Collecting: [Gathering](#gathering), [Tree harvester](#tree-harvester), [Farming](#farming), [Animal farming](#animal-farming), [Fishing](#fishing), [Mob farm](#mob-farm), [XP farm](#xp-farm)
 - Trading: [Emerald trading](#emerald-trading), [Librarian trading](#librarian-trading), [Librarian reroll](#librarian-reroll), [Shop](#shop), [Payout](#payout)
@@ -24,7 +24,7 @@ What each TorikBot plugin does and how to use it, and some handy things that are
 - **One bot, several jobs.** Set a bot to "Auto" under "Utility → Controller". It can then stop fishing to craft an order, and go back to fishing afterwards.
 - **Hide when someone tracks your bot.** Does your server say in chat when somebody is tracking you? Enter that text under "Hide when traced (tracking protection)" in Combat & safety. The bot then waits at spawn and stays away from home until it's over. It does nothing until you enter the text.
 - **Bots that log in and out by themselves.** Set the times under "Log in / log out times" in "Settings → General".
-- **Let bots fly out of trouble.** Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick "Only to save themselves" under "Flying" in "Settings → General". They walk everywhere all the same. Some servers ban for flying, so use it only if yours allows it.
+- **Let bots glide and fly.** Under "Flying" in "Settings → General", tick "Glide on long trips": bots glide ways over 200 blocks, with an elytra and rockets they take out of storage. Where flying itself is allowed, "Only to save themselves" gets bots out of the void and lava. Some servers ban for that. Both start off.
 - **Something isn't working?** Open "Errors", pick the bot or plugin and press "Copy shown". That is just what is needed to help you. Check it for names and coordinates before you post it in public. TorikBot also reports errors to its website, with your server's address. Switch that off there.
 
 ## Storage
@@ -52,6 +52,20 @@ Bots go home and empty their bags into a chest, or next to a player you trust. O
 - Tip: Without Storage, choose the chests on "Your chests" instead. The name doesn't matter then.
 - Tip: Is there something a bot should always keep? Add it to "Never drop these items". A star stands for anything: `*_pickaxe` keeps every pickaxe.
 - Tip: "Dump all bots" sends them home one after the other. Each one unloads, keeps the tools for its job and goes back to work.
+
+## Stash holder
+
+A bot waits in each of your stashes, knows what is in the chests and gets it for you. It is only in the game for the trip you ask for, and can check whether somebody found the place.
+
+1. Open Stashes and press "New stash". Pick a bot, name the stash and press "Log the bot on".
+2. Stand in your stash and teleport the bot to you, or press "Ask to teleport to me". It reads every chest, shulker boxes too, and logs off right there.
+3. Search for an item, click it, say how many and press "Get it". The bot logs on and takes it out.
+4. Teleport to the bot and it hands everything over, or pick an output chest under "Edit" and nobody has to be there.
+5. Press "Check stashes" now and then: the bots log on one by one, update their lists and tell you what changed.
+
+- Tip: Tick "Connect it to the storage network" and the stash also shows on the "Storage" page.
+- Tip: Give the stash a command like /home to come back with. Then its bot can also bring things to you or to your storage.
+- Tip: The bot logs off when a player comes near who isn't on your list. Your friends go under Trusted players.
 
 ## Crafting
 
@@ -123,20 +137,27 @@ Bots build a base together from ready-made rooms or your own schematics. They li
 3. Stand a bot where the doorway should be and press "Use where that bot stands". Press "Save".
 4. Look at the plan, tick one or more bots and press "Start ticked bots".
 5. Read what the build will use, then press "Start now".
+6. For an Enderman grinder in the End, see "The enderman farm" on the build: bots throw ender pearls until an endermite appears, name it and set it over the hole, so endermen come running. They replace it when it is gone.
 
-- Tip: You can tick more bots at any time. They share the work.
+- Tip: You can tick more bots at any time, and they share the work. "What the bots are doing" on the same page shows each bot's task and why it stopped its last one, and "What they couldn't get themselves" what is still missing, why, and what they bought.
+- Tip: Bots on a build can buy what is missing in the server's /shop, or gather something to sell first. That is off until you tick "These bots may use the server's /shop.", and it needs Shop. With "But only what they can't get themselves" ticked too, they gather everything they can.
+- Tip: A new base is stacked on floors around its storage room, up from the spot you choose. "Floors", "Chunks around the storage room" and "Which way it grows" on the build change that. Set floors to 0 for one long base on a single level.
+- Tip: Keep designs under "Saved designs"; nothing there gets built until you press "Plan it". "Add every room there is" brings pumpkin, melon and cactus farms only when one of your bots trades what they grow; you can always add one yourself.
 
 ## Gathering
 
-Sends bots out to mine and collect what you list, and brings the haul home. Set the items and amounts you want. The bots look for them, dig, and come home when their bags are full.
+Sends bots out to mine and collect what you list, and brings the haul home. Set the items and amounts you want. The bots look for them, dig, and come home when their bags are full. Any number of bots can also dig out a whole box between two corners.
 
 1. Open Jobs → Gathering.
 2. Pick a bot and list what you want, like `diamond, iron, oak`.
 3. Choose the "Work place": where the bot stands, a set location, or a random teleport.
 4. Check how it gets home and set a "Mining style" your server allows.
 5. Press "Start gathering".
+6. To empty a whole area, press "New box" under "Dig out a box", give two corners, tick any number of bots and press "Start digging".
 
 - **Careful:** with Combat & safety installed, NoFall and Kill Aura are on for bots that gather. Switch them off there if your server has an anticheat.
+- Tip: Quartz, glowstone, soul sand and other things that only the Nether has work too. The bot teleports away from your base, uses a lit portal if there is one nearby, or else builds its own and comes home the usual way. To keep a bot out of there, untick "Go to the Nether for what is only found there".
+- Tip: Keep 10 obsidian and a flint and steel in storage and these trips go much faster. Without obsidian the bot needs a diamond pickaxe to get some first.
 - Tip: Bots only bring home what you listed. Untick "Bring home only what the job or a request asks for" if you want their other finds too.
 
 ## Tree harvester
@@ -235,7 +256,7 @@ Buys the enchanted books you choose from librarian villagers. It pays with emera
 
 ## Librarian reroll
 
-Rerolls librarians until every villager in the hall sells its own wanted book. It locks each trade and never touches villagers you have traded with. Works in a hall you built too.
+Rerolls librarians until every villager in the hall sells its own wanted book. It locks each trade and never touches villagers you have traded with. Works in a hall you built too. It can also turn villagers into farmers and sell them your crops for emeralds, and buy the finished books for your storage.
 
 1. Open Jobs → Librarian reroll.
 2. Give every villager its own closed cell with room for a lectern in front.
@@ -244,6 +265,9 @@ Rerolls librarians until every villager in the hall sells its own wanted book. I
 5. Press "Start".
 
 - Tip: The bot needs lecterns, and paper or emeralds to lock the trades. Put them in a chest near the hall.
+- Tip: Put a few stacks of cobblestone in that chest too. The bot closes the cells of waiting villagers with it, so that they don't take each other's lectern.
+- Tip: Want emeralds as well? Enter a number at "Farmers in a hall". The first villagers then become farmers, and the bot sells them your potatoes, carrots and pumpkins.
+- Tip: Want the books in storage too? Enter a number at "Keep of each book". The bot then buys the ones you have fewest of.
 
 ## Shop
 

@@ -29,6 +29,11 @@ module.exports = {
     ctx.http.post("/gathering/:id/start", answer(async req => { await mine.start(idOf(req)); }));
     ctx.http.post("/gathering/:id/stop", answer(async req => { await mine.stop(idOf(req)); }));
     ctx.http.post("/gathering/:id/home", answer(req => { mine.home(idOf(req)); }));
+    // Boxes to dig out: any number of bots on one.
+    ctx.http.post("/gathering/boxes", answer(async req => { await mine.saveBox(req.body); }));
+    ctx.http.post("/gathering/boxes/:box/start", answer(async req => { await mine.startBox(req.params.box); }));
+    ctx.http.post("/gathering/boxes/:box/stop", answer(async req => { await mine.stopBox(req.params.box); }));
+    ctx.http.post("/gathering/boxes/:box/remove", answer(async req => { await mine.removeBox(req.params.box); }));
     ctx.http.get("/gathering/:id/position", answer(req => mine.position(idOf(req))));
 
     ctx.ui?.addPage?.("/gathering");
@@ -44,13 +49,15 @@ module.exports = {
       collect: (id, request) => mine.collect(id, request),
       cancelCollect: id => mine.cancelCollect(id),
       canGather: (item, registry) => mine.canGather(item, registry),
+      netherTrips: id => mine.netherTrips(id),   // whether this bot goes to the Nether for what is only found there
       onRequest: id => mine.onRequest(id),
       canJoin: id => mine.canJoin(id)
     };
     shared.jobs = shared.jobs || {};
     shared.jobs.gathering = {
       label: "Gathering", kind: "ongoing", ownThread: true,   // core threads/: a bot with only this job can run in a thread
-      has: id => mine.has(id), pause: id => mine.pause(id), resume: id => mine.resume(id), foodTrip: (id, reason) => mine.foodTrip(id, reason)
+      has: id => mine.has(id), pause: id => mine.pause(id), resume: id => mine.resume(id), foodTrip: (id, reason) => mine.foodTrip(id, reason),
+      progress: id => mine.progress(id)   // how far it is, for the Progress page and its warnings
     };
   },
 

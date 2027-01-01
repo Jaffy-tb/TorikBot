@@ -386,3 +386,22 @@ test('Fast mode without food never fills all 36 slots, so the next chest can be 
  try{const r=await runBatch(bot,source);assert.equal(empties,1);assert.equal(r.picked,35*64);assert.equal(r.moved,35*64);assert.equal(r.remaining,19*64);assert.equal(rows.size,0);}
  finally{bot.clickWindow=inner;delete bot.quickBarSlot;speed.useMode(null);}
 });
+// 1.29.22, live 2026-12-31: "expected slot/cursor counts 0/56, received 0/64": farmers unload into the stack
+// the bot is just taking. That ended the whole sort.
+const classically=async(change,then)=>{
+ clickMode.useMode('classic');const cfg=require('../src/config/settings'),was=cfg.transferClickDelayMs,click=bot.clickWindow;cfg.transferClickDelayMs=15;let first=true;
+ bot.clickWindow=async function(...a){const now=first;first=false;if(now)change?.(this.currentWindow);const r=await click.apply(this,a);if(now)then?.(this.currentWindow);return r;};
+ try{return await runBatch(bot,source);}finally{bot.clickWindow=click;cfg.transferClickDelayMs=was;}
+};
+test('a Drop-Off stack that is topped up right at the click is taken, and nothing is lost or left',async()=>{
+ containers[1]=[item('stone',56),null,null];const r=await classically(w=>{w.slots[0]=item('stone',64);});
+ assert.equal(r.moved,64);assert.equal(counts(containers[2],'stone'),64);assert.equal(counts(player,'stone')+counts(containers[1],'stone'),0);assert.equal(rows.size,0);
+});
+test('another item than planned on the cursor is still not taken for a pickup',async()=>{
+ containers[1]=[item('stone',56),null,null];await assert.rejects(classically(w=>{w.slots[0]=item('dirt',64);}),/verification failed|missing/);assert.ok(rows.has('transfer_hold'));
+});
+test('a picked-up stack the server moves into the bot by itself is counted, and the sort goes on',async()=>{
+ containers[1]=[item('stone',56),item('bread',10),null];
+ const r=await classically(null,()=>{serverSync=async w=>{serverSync=null;setTimeout(()=>{w.slots[w.inventoryStart+1]=w.selectedItem;w.selectedItem=null;},5);};});
+ assert.equal(counts(containers[2],'stone'),56);assert.equal(counts(containers[2],'bread'),10);assert.equal(r.moved,66);assert.equal(rows.size,0);
+});

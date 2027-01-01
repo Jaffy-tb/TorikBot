@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, "../.."), OUT = path.join(ROOT, "QUICK-TIPS
 // Texts that can go without touching the rest: a tip under "general" by its title, a plugin's tip by how it starts, and
 // a plugin's steps with what they say instead.
 const PARTS = {
-  flying: { general: ["Let bots fly out of trouble"] },
+  flying: { general: ["Let bots glide and fly"] },
   "shop-buying": { tips: { crafting: "It can buy what no bot can get", building: "Bots on a build can buy what is missing" }, use: { shop: ["There is nothing to set up. Other plugins use it by themselves."] } }
 };
 const json = f => JSON.parse(fs.readFileSync(path.join(__dirname, f), "utf8"));

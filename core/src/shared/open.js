@@ -15,6 +15,15 @@ const CONTAINER = /^(chest|trapped_chest|barrel|crafting_table|anvil|chipped_anv
 const NOT_A_CHEST = /^(crafting_table|anvil|chipped_anvil|damaged_anvil|brewing_stand)$/;
 // Whether openChest opens this kind of block (plugins check before relying on a newer core).
 const canOpen = name => CONTAINER.test(String(name || ""));
+// The place to walk to before opening a chest: within 3 blocks, or right below one that hangs higher and is
+// still within reach from the floor. rc.186: with "within 3 blocks" alone there was no such place for a chest
+// 4 or 5 blocks up, so every visit searched the whole surroundings for seconds, gave up, and opened it then.
+function nearGoal(goals, p) {
+  const g = new goals.GoalNear(p.x, p.y, p.z, 3); if (typeof g.isEnd !== "function") return g;
+  const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z), near = g.isEnd.bind(g), out = d => Math.max(0, Math.abs(d) - .5);
+  g.isEnd = n => near(n) || y - n.y > 1 && Math.abs(n.x - x) <= 2 && Math.abs(n.z - z) <= 2 && Math.hypot(out(n.x - x), y - n.y - 1.62, out(n.z - z)) <= REACH;
+  return g;
+}
 const speed = require("../bot/speed");
 const answers = require("./answers");
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -328,7 +337,7 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
   let blocks = halves(bot, pos);
   if (!blocks.length) {
     // Not loaded or not a chest: walk close first, then look again.
-    if (walk && goals) { try { await walk(new goals.GoalNear(pos.x, pos.y, pos.z, 3), label, 60000); } catch (e) { throw new Error(`couldn't get to the ${label}: ${e.message}`); } }
+    if (walk && goals) { try { await walk(nearGoal(goals, pos), label, 60000); } catch (e) { throw new Error(`couldn't get to the ${label}: ${e.message}`); } }
     blocks = halves(bot, pos);
     if (!blocks.length) { const b = bot.blockAt(pos); throw new Error(`there's no ${label.replace(/ at .*/, "")} at ${key(pos)} (${b ? `found ${b.name}` : "that spot isn't loaded"})`); }
   }
@@ -417,6 +426,7 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
     if (!spots.length && !hit && walk && goals) hit = await walkTo(new goals.GoalGetToBlock(pos.x, pos.y, pos.z), label, null);
     if (!hit) {
       const me = bot.entity.position, why = blocker(bot, me, blocks);
+      require("./stuck-map").save(bot, { goal: pos, why: lastWalk }).then(f => { if (f) say(`kept the blocks around the ${label} in stuck-maps/${f}, to find out why`, "info"); }).catch(() => {});
       throw new Error(`couldn't find a place to stand where the ${label} is in sight and within reach (bot at ${key(me.floored())}, ${me.distanceTo(pos.offset(.5, .5, .5)).toFixed(1)} blocks away${why ? `; ${why} blocks the view` : ""}${lastWalk ? `; last walk to ${lastWalk}` : spots.length ? `; ${spots.length} spots looked usable` : "; no free spot near it"}${traps ? `; ${traps} spot${traps > 1 ? "s" : ""} that could see it had no way to walk back` : ""})`);
     }
   }
@@ -474,4 +484,4 @@ async function openChest(bot, pos, { goals, walk, say = () => {}, label = `chest
   } finally { c?.removeListener?.("open_window", onOpen); c?.removeListener?.("window_items", onItems); }
 }
 function faceName(d) { return d.y > 0 ? "top" : d.y < 0 ? "bottom" : d.x > 0 ? "east" : d.x < 0 ? "west" : d.z > 0 ? "south" : "north"; }
-module.exports = { LATE, reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead, avoided, usualSpot, _forget: () => { usualSpots.clear(); homeWays.clear(); } };
+module.exports = { nearGoal, LATE, reachableFirst, wayBack, openChest, canOpen, visibleHit, reachHit, halves, standingSpots, straightWalk, edgeAhead, avoided, usualSpot, _forget: () => { usualSpots.clear(); homeWays.clear(); } };

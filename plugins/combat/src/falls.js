@@ -24,7 +24,7 @@ module.exports = function createFalls(guard) {
   }
   function run(o) {
     const me = bot.entity, y = me.position.y;
-    const landed = me.onGround || me.isInWater || me.isInLava, flying = !!guard.options.flight;
+    const landed = me.onGround || me.isInWater || me.isInLava || me.elytraFlying, flying = !!guard.options.flight;   // open wings are no fall, and "on the ground" would shut them
     const fell = self.distance();
     if (landed || flying || peak === null) {
       if (landed && !flying && o.noFall && fell >= o.noFallMinDistance) self.saved++;

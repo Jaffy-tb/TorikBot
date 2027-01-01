@@ -83,32 +83,75 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   // fresh: storage was checked after the earlier requests finished and is still short, so the
   // controller must not count those earlier deliveries as "on their way" again.
   function askFor(orderId, missing, L, { countRound = true, fresh = false } = {}) {
-    const c = ctrl(); if (!c) return { ok: false, reason: "" };
-    const order = store.order(orderId); if (!order) return { ok: false, reason: "" };
+    const c = ctrl(), order = store.order(orderId); if (!order) return { ok: false, reason: "" };
+    // Dark matter is made here, in the condenser, by an order of its own. The rest is the controller's.
+    const own = [...missing].filter(([n]) => makesItself(n)), rest = [...missing].filter(([n]) => !makesItself(n));
+    if (rest.length && !c) return { ok: false, reason: "" };
     const w = store.waitOf(order) || { rounds: 0 };
     if (countRound && w.rounds >= MAX_ASKS) return { ok: false, reason: `still short after asking for them ${w.rounds} times` };
-    const res = c.supply({ from: `crafting order #${order.id}`, ref: `crafting:${order.id}`, items: [...missing], chain: [`craft:${order.item}`], fresh, purpose: purpose.of(order) });
+    const blocked = own.length && condenserMod.stoppedFor(condenserMod.DARK, store.condenserState());
+    if (blocked) return { ok: false, reason: `the condenser is stopped: ${blocked}` };
+    const res = !rest.length ? { requests: [], refused: [] } : c.supply({ from: `crafting order #${order.id}`, ref: `crafting:${order.id}`, items: rest, chain: [`craft:${order.item}`], fresh, purpose: purpose.of(order) });
     const hard = res.refused.filter(r => !r.cooldown), soft = res.refused.filter(r => r.cooldown);
     if (hard.length) return { ok: false, reason: hard.map(r => `${L(r.item)}: ${r.reason}`).join("; ") };
-    const what = [...res.requests.map(r => `${r.kind === "smelt" ? "smelting" : r.kind === "buy" ? "buying" : "gathering"} ${L(r.item)} (request #${r.id})`),
+    const subs = own.map(([n, count]) => [n, toMake(order, n, count)]).filter(([, count]) => count > 0).map(([n, count]) => ownOrder(order, n, count));
+    const what = [...own.filter(([n]) => !subs.some(o => o.item === n)).map(([n]) => `${L(n)} is in a Drop-Off chest, waiting for the storage bot to sort it in`), ...subs.map(o => `making ${L(o.item)} in the condenser (order #${o.id})`), ...res.requests.map(r => `${r.kind === "smelt" ? "smelting" : r.kind === "buy" ? "buying" : "gathering"} ${L(r.item)} (request #${r.id})`),
       ...soft.map(r => `${L(r.item)} later (${r.reason})`)].join(", ");
     const retryAt = soft.length ? now() + Math.max(...soft.map(r => r.retryInMs || 60000)) : null;
-    store.update(order.id, { status: "waiting", wait: { requests: res.requests.map(r => r.id), rounds: w.rounds + (countRound ? 1 : 0), doneAt: null, retryAt }, message: `Missing ${list(missing, L)}: ${what}` });
+    store.update(order.id, { status: "waiting", wait: { requests: res.requests.map(r => r.id), ...(own.length ? { own: subs.map(o => o.id) } : {}), rounds: w.rounds + (countRound ? 1 : 0), doneAt: null, retryAt }, message: `Missing ${list(missing, L)}: ${what}` });
     log("info", `[crafting] Order #${order.id} waits for ${list(missing, L)} (${what})`);
     return { ok: true };
   }
+  const makesItself = item => item === condenserMod.DARK && !!store.config().condenser;
+  // Made already, but not in storage yet.
+  const unsorted = item => { const api = storageApi(); try { return api && !api.basic && api.totals ? Math.max(0, api.totals(item) - api.stock(item, { plain: true })) : 0; } catch { return 0; } };
+  // Of a condenser item that is there already, what other orders count on that asked for only the rest of
+  // it: two tools that waited at the same time both counted the same one dark matter.
+  function spokenFor(order, item) {
+    const api = storageApi(), reg = regNow(); if (!api || !reg) return 0;
+    let there = 0, claimed = 0;
+    try { there = api.stock(item, { plain: true }) + unsorted(item); } catch {}
+    if (!there) return 0;
+    for (const o of store.active()) {
+      if (o.id === order.id || isBuy(o) || isCondenserItem(o.item) || !store.waitOf(o)?.own) continue;
+      try {
+        const all = recipes.plan(reg, [{ name: o.item, count: Math.max(1, o.count - (o.made || 0)) }], n => n === item ? 0 : api.stock(n, { plain: true }), optsFor(o)).missing.get(item) || 0;
+        const coming = ownOrders(o).filter(x => x.item === item).reduce((n, x) => n + Math.max(0, x.count - (x.made || 0)), 0);
+        claimed += Math.max(0, all - coming);
+      } catch {}
+    }
+    return Math.min(there, claimed);
+  }
+  // How much has to be made for an order that misses `short` of it in storage.
+  const toMake = (order, item, short) => short - unsorted(item) + spokenFor(order, item);
+  const ownFor = order => `crafting order #${order.id}`;
+  const ownOrders = order => store.active().filter(o => o.requester === ownFor(order) && isCondenserItem(o.item));
+  // The order that makes `count` of a condenser item for another order. One still open is used again.
+  function ownOrder(order, item, count) {
+    const open = ownOrders(order).find(o => o.item === item);
+    if (!open) return store.add(item, count, null, ownFor(order));
+    if (open.count - (open.made || 0) < count) store.update(open.id, { count: (open.made || 0) + count });
+    return store.order(open.id);
+  }
+  // Its order is gone: what hasn't begun for it isn't needed (a batch that has goes on).
+  function dropOwn(id) { for (const o of ownOrders({ id })) if (o.status === "queued") store.update(o.id, { status: "cancelled", message: `Order #${id}, which needed it, was cancelled` }); }
+
   // A waiting order: are its requests done, and are the items in storage yet?
   function checkWaiting(order, api, reg, L) {
     const c = ctrl(), w = store.waitOf(order);
     // A purchase waiting for tomorrow's limit, or for more to sell.
     if (isBuy(order)) { if (!w?.until || now() >= w.until) store.update(order.id, { status: "queued", wait: { ...w, until: null }, message: "Looking at the shop again" }); return; }
-    if (!c || !w) { store.update(order.id, { status: "queued", message: "Trying again" }); return; }
-    const st = c.status(w.requests || []);
+    if (!w || !c && (w.requests?.length || !w.own)) { store.update(order.id, { status: "queued", message: "Trying again" }); return; }
+    // Orders of its own for the condenser count like requests.
+    const st = [...(c ? c.status(w.requests || []) : []), ...(w.own || []).map(id => store.order(id)).filter(Boolean)
+      .map(o => ({ id: o.id, item: o.item, kind: "own", status: o.status, got: o.made || 0, count: o.count, message: o.message }))];
     const bad = st.filter(r => r.status === "failed" || r.status === "cancelled");
-    const open = st.filter(r => r.status === "queued" || r.status === "running");
-    if (bad.length) {
+    const open = st.filter(r => ["queued", "running"].includes(r.status) || r.kind === "own" && r.status === "waiting");
+    // The condenser couldn't, but the matter has turned up some other way: go on.
+    const turnedUp = bad.length && reg && bad.every(r => r.kind === "own") && !recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing.size;
+    if (bad.length && !turnedUp) {
       const why = bad.map(r => `${L(r.item)}: ${r.message || r.status}`).join("; ");
-      if (!reg || !bad.every(r => r.kind === "buy" && r.status === "failed")) { store.update(order.id, { status: "failed", message: `Couldn't get the ingredients: ${why}` }); return; }
+      if (!reg || !bad.every(r => r.kind === "buy" && r.status === "failed")) { dropOwn(order.id); store.update(order.id, { status: "failed", message: `Couldn't get the ingredients: ${why}` }); return; }
       if (!open.length) return boughtTooFew(order, w, st, why, api, reg, L);
     }
     // Requests for things the order no longer needs (recipes changed, as when core rc.52
@@ -123,7 +166,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     if (open.length && reg) {
       let need = null;
       try { need = recipes.plan(reg, [{ name: order.item, count: order.count - (order.made || 0) }], stockFor(order, api), optsFor(order)).missing; } catch {}
-      const stale = need ? open.filter(r => !need.has(r.item)) : [];
+      const stale = need ? open.filter(r => r.kind !== "own" && !need.has(r.item)) : [];   // its own may only look unneeded: other orders use the same stock
       if (stale.length) {
         for (const r of stale) { try { c.cancel(r.id); } catch {} }
         const msg = `No longer needs ${stale.map(r => L(r.item)).join(", ")}; planning again`;
@@ -131,6 +174,10 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
         log("info", `[crafting] Order #${order.id}: ${msg} (cancelled request${stale.length > 1 ? "s" : ""} ${stale.map(r => `#${r.id}`).join(", ")})`);
         return;
       }
+      // Something else took what it counted on (a tool that lacked nothing): make that much more in the
+      // same go, instead of coming up short and asking again. Not while the storage bot carries items: those
+      // are in no chest for a moment.
+      if (!api.hasHold?.()) for (const r of open) if (r.kind === "own" && r.status === "queued" && need?.has(r.item) && toMake(order, r.item, need.get(r.item)) > r.count - r.got) r.count = ownOrder(order, r.item, toMake(order, r.item, need.get(r.item))).count;
     }
     if (open.length) {
       const msg = `Waiting for ${open.map(r => `${L(r.item)} ${r.got}/${r.count}${r.bot ? ` (${r.bot})` : ""}`).join(", ")}`;
@@ -155,7 +202,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     // sure what it's waiting on"), so ask again right away for the rest.
     // What was bought just now may not be counted anywhere yet: always give that the same time,
     // so nothing is paid for twice.
-    const bought = st.some(r => r.kind === "buy" && r.status === "done");
+    const bought = !api.basic && st.some(r => r.kind === "own" && r.status === "done") || st.some(r => r.kind === "buy" && r.status === "done");
     const sorting = bought || !api.basic && typeof api.totals === "function" && [...missing.keys()].some(n => { try { return api.totals(n) > api.stock(n, { plain: true }); } catch { return false; } });
     if (sorting && !w.doneAt) { store.update(order.id, { wait: { ...w, doneAt: now() }, message: `Got them; waiting for the storage bot to sort them out of the dumpchest (still short of ${list(missing, L)})` }); return; }
     if (sorting && now() - w.doneAt < SORT_GRACE_MS) return;
@@ -164,7 +211,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   }
 
   // The shop had only part of it: make what that is enough for, then ask for the rest again (askFor counts
-  // how often). One piece too few used to fail a whole big order (live, 2026-12-30).
+  // how often). One piece too few used to fail a whole big order.
   function boughtTooFew(order, w, st, why, api, reg, L) {
     const left = order.count - (order.made || 0), stock = stockFor(order, api), opts = optsFor(order);
     const missing = recipes.plan(reg, [{ name: order.item, count: left }], stock, opts).missing;
@@ -445,8 +492,9 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     return took;
   }
 
-  // Red matter is made in the Matter Condenser instead of at a table (condenser.js).
-  const isCondenserItem = item => item === condenserMod.KEY;
+  // Red and dark matter are made in the Matter Condenser instead of at a table (condenser.js).
+  // An order for something else that lacks dark matter gets it from there too (askFor).
+  const isCondenserItem = condenserMod.isProduct;
   const condenser = condenserMod.create({ store, clicks, titleText: t => require("./core-lib")("chestTitle").titleText(t), customItems: () => recipes.custom(),
     open: async (bot, pos, io) => {
       await holdSafe(bot);
@@ -854,13 +902,13 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
   }
 
   // Blocks an interrupted order (cancelled, failed, a lost connection) left in the condenser: go
-  // back and take the red matter out, without putting anything new in. After a failure it rests 10 min.
+  // back and take the matter out, without putting anything new in. After a failure it rests 10 min.
   function collectLeftover(cfg) {
     const st = store.condenserState?.();
     if (!st?.pending || st.stopped || !cfg.condenser || cfg.botId == null || !botOf(cfg.botId)?.entity) return false;
     const last = store.orders(200).find(o => store.ruleOf(o)?.type === "collect");
     if (last && ["failed", "cancelled"].includes(last.status) && Date.now() - Date.parse(String(last.updated_at).replace(" ", "T") + "Z") < 600000) return false;
-    const o = store.add(condenserMod.KEY, Math.max(1, condenserMod.redFor(st.pending)), { type: "collect" });
+    const o = store.add(condenserMod.pendingKey(st), Math.max(1, condenserMod.madeFrom(condenserMod.pendingKey(st), st.pending)), { type: "collect" });
     log("info", `[crafting] Order #${o.id}: collecting what an interrupted order left in the condenser (${st.pending} diamond blocks went in)`);
     return true;
   }
@@ -978,7 +1026,7 @@ function createWorker({ goals = null, openWindow = null, store, log = () => {}, 
     checkRulesNow() { rulesCheckedAt = 0; },
     status: () => current ? { orderId: current.orderId, botId: current.botId, stage: current.stage } : null,
     cancel(id) { if (current && current.orderId === id) { current.cancel = true; return true; } return false; },
-    storageApi, planOpts, purpose, keepSet, dumpKeeper, buying, dropRuleBuys
+    storageApi, planOpts, purpose, keepSet, dumpKeeper, buying, dropRuleBuys, dropOwn
   };
 }
 

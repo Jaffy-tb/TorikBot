@@ -210,6 +210,7 @@ test("clock (1.1.3): a missing clock or one that disagrees with most other bots 
   a.time.timeOfDay = 2050; a.time.serverSynced = false; assert.match(clock.read(901).why, /tied to the server/);
   a.time.serverSynced = true; a.time.syncedAt = Date.now() - 9000; assert.match(clock.read(901).why, /no time packet for 9s/);
   a.time.syncedAt = Date.now(); assert.ok(clock.read(901).ok);
+  a.game.dimension = "the_end"; a.time = { timeOfDay: 0, serverSynced: false }; r = clock.read(901); assert.ok(r.ok, "no nights in the End"); assert.strictEqual(r.time, 6000); a.game.dimension = "overworld"; a.time = { timeOfDay: 2050 };
   assert.strictEqual(clock.apart(23800, 100), 300);
   for (const x of [a, b, c]) x.emit("end");
   assert.strictEqual(clock._bots.size, 0);
@@ -295,4 +296,37 @@ test("own-farm exemption (1.1.5): same bounds as before, farm settings read at m
   for (let i = 0; i < 5000; i++) cost(i % 20, 63, 2);
   assert.strictEqual(reads, 1, "one settings read for thousands of blocks");
   r._exempt(m); assert.strictEqual(m.exclusionAreasStep.length, 1, "wrapped once");
+});
+
+test("runner: a guard walks to the field, however far, and only stays there; pushed away it goes back", async () => {
+  const blocks = {}; for (let x = 0; x < 6; x++) { blocks[`${x},63,0`] = { name: "farmland" }; blocks[`${x},64,0`] = { name: "wheat", props: { age: 7 } }; }
+  const bot = fakeBot(blocks, { at: new Vec3(130.5, 64, 0.5) }), heard = new Map(), walks = []; let dug = 0; bot.time = { timeOfDay: 1000 }; bot.dig = async () => { dug++; };
+  bot.on = (e, f) => heard.set(e, f); bot.removeListener = (e, f) => { if (heard.get(e) === f) heard.delete(e); }; bot.world = { getColumn: x => Math.abs(x * 16 + 8 - bot.entity.position.x) < 112 ? {} : null }; bot.clearControlStates = () => {};
+  // Nothing is shown further than 112 blocks off, and there the pathfinder ends.
+  bot.pathfinder = { goto: async g => { walks.push(g.x); if (bot.entity.position.x - g.x > 112) { heard.get("path_update")({ status: "noPath", path: [{ x: 40.5, y: 64, z: 0.5 }] }); throw new Error("No path to the goal!"); } bot.entity.position = new Vec3(g.x + 0.5, 64, (g.z ?? 0) + 0.5); }, setGoal() {}, setMovements() {} };
+  const farm = store.validate({ corner1: "0 63 0", corner2: "5 63 0", crops: { wheat: { on: true } }, destination: "chests", chests: "20 64 20" }); globalThis.TorikBotShared = {};
+  const goals = { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { x, z }); } } };
+  const ends = [], r = createRunner({ bot, id: 1, farm: () => farm, online: () => true, notify: () => {}, goals, napScale: 0.001, guard: true, once: x => ends.push(x) }); r.start(); const until = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(res => setTimeout(res, 10)); return f(); };
+  try { assert.ok(await until(() => /stays at the field/.test(r.view().detail)), JSON.stringify([r.view().detail, walks])); assert.ok(bot.entity.position.x < 8); assert.ok(walks.includes(40)); assert.equal(dug, 0); assert.deepEqual(ends, []);
+    bot.entity.position = new Vec3(60.5, 64, 0.5); assert.ok(await until(() => bot.entity.position.x < 8)); assert.equal(dug, 0); } finally { r.stop(); }
+});
+test("runner: a shift that finds no way from where the bot stands starts afresh from its home, once", async () => {
+  const blocks = {}; for (let x = 0; x < 20; x++) { blocks[`${x},63,0`] = { name: "farmland" }; blocks[`${x},64,0`] = { name: "wheat", props: { age: 7 } }; }
+  for (const helps of [true, false]) {
+    const bot = fakeBot({ ...blocks }, { at: new Vec3(8.5, 68, 8.5) }), T = require("../../../core/src/shared/teleport"), was = T.teleportStill, sent = [], walks = []; bot.time = { timeOfDay: 1000 }; bot.clearControlStates = () => {}; bot.world = { getColumn: () => ({}) };
+    T.teleportStill = async (b, cmd) => { sent.push(cmd); b.entity.position = new Vec3(helps ? 8.5 : 9.5, helps ? 64 : 68, 6.5); return true; };
+    bot.pathfinder = { goto: async g => { walks.push(g.x); if (bot.entity.position.y > 66) throw new Error("No path to the goal!"); bot.entity.position = new Vec3(g.x + 0.5, 64, (g.z ?? 0) + 0.5); }, setGoal() {}, setMovements() {} };
+    const farm = { ...store.validate({ corner1: "0 63 0", corner2: "19 63 0", crops: { wheat: { on: true } }, destination: "chests", chests: "20 64 20" }), returnCommand: "/home", idleSeconds: 0, returnWaitSeconds: 0 }; globalThis.TorikBotShared = {}; const G = class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } };
+    const ends = [], r = createRunner({ bot, id: 1, farm: () => farm, online: () => true, notify: () => {}, goals: { GoalNear: G }, napScale: 0.001, once: x => ends.push(x) }); let dug = 0; bot.dig = async b => { dug++; if (b?.position) delete blocks[`${b.position.x},${b.position.y},${b.position.z}`]; };
+    try { r.start(); for (let i = 0; i < 300 && !(helps ? dug : ends.length); i++) await new Promise(res => setTimeout(res, 10)); assert.deepEqual(sent, ["/home"]); if (helps) assert.ok(dug > 0); else { assert.equal(dug, 0); assert.equal(ends[0].ok, false); assert.ok(walks.length <= 33, `${walks.length} walks`); } } finally { r.stop(); T.teleportStill = was; }
+  }
+});
+test("runner: where a building plan says what grows, no other crop is sown for want of it", async () => {
+  for (const [planned, has, want] of [[true, "carrot", "air"], [true, "potato", "potatoes"], [false, "carrot", "carrots"]]) {
+    const blocks = { "0,63,0": { name: "farmland" }, "0,64,0": { name: "carrots", props: { age: 7 } } }, bot = fakeBot(blocks, { at: new Vec3(1.5, 64, 0.5), inv: [{ name: has, count: 5 }] }), farm = { ...store.validate({ corner1: "0 63 0", corner2: "0 63 0", crops: { carrots: { on: true }, potatoes: { on: true } }, destination: "chests", chests: "9 64 9" }), plan: () => planned ? "potatoes" : null };
+    bot.time = { timeOfDay: 1000 }; bot.clearControlStates = () => {}; bot.setQuickBarSlot = () => {}; bot.quickBarSlot = 0; bot.pathfinder = { goto: async () => {}, setGoal() {}, setMovements() {} };
+    const setB = (p, name, props = {}) => { blocks[`${p.x},${p.y},${p.z}`] = { name, props }; }; bot.dig = async b => setB(b.position, "air"); bot.equip = async i => { bot.held = i; }; bot.placeBlock = async (ref, face) => setB(ref.position.plus(face), bot.held.name === "carrot" ? "carrots" : "potatoes", { age: 0 });
+    const goals = { GoalNear: class {} }, r = createRunner({ bot, id: 1, farm: () => farm, online: () => true, notify: () => {}, goals, napScale: 0.001 }); globalThis.TorikBotShared = {}; r.start(); for (let i = 0; i < 40 && !r.state.harvested; i++) await new Promise(res => setTimeout(res, 10)); await new Promise(res => setTimeout(res, 150)); r.stop();
+    assert.equal(r.state.harvested, 1); assert.equal(blocks["0,64,0"].name, want, `${planned} ${has}`);
+  }
 });

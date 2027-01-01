@@ -160,7 +160,7 @@ async function runCycle({ ctx, store, storage, ops = null, report = () => {}, re
 
     // Credit what came out: orders first (oldest first), then the first matching rule.
     for (const [name, n0] of Object.entries(collected)) {
-      let n = n0;
+      let n = n0; globalThis.TorikBotShared?.tally?.(o.botId, "made", name, n0);
       for (const r of rules.filter(x => x.type === "order" && x.output === name && x.status !== "done").sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
         const give = Math.min(n, Math.max(0, (r.loaded || 0) - (r.collected || 0)));
         if (give <= 0) continue;

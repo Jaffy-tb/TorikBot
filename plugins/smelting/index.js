@@ -159,6 +159,8 @@ module.exports = {
     shared.jobs.smelting = {
       label: "Smelting", kind: "on-demand",
       has: id => id != null && id === otherBot(),
+      // For the Progress page. When the storage bot smelts, that is a task of the storage.
+      progress: id => { const l = store.status(); return { doing: running?.botId === id ? running.stage : "", runs: l.botId === id && l.lastRunAt ? { at: l.lastRunAt, ok: !l.lastError, why: l.lastError } : null }; },
       requestTrip: id => running?.botId === id,
       dumpTrip: id => running?.botId === id ? Promise.resolve({ ok: true, message: "smelting: it puts everything into the dumpchest when this run ends" }) : null,
       keep: item => GEAR.test(item.name)

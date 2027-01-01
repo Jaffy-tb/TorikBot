@@ -17,3 +17,10 @@ test("a villager sent again with a new entity id (RealisticVillagers skin change
   setTimeout(() => { bot.entities[12] = { id: 12, name: "villager", position: new Vec3(40, 64, 3.5) }; }, 100);
   assert.equal((await live(bot, gone, 2000))?.id, 12);
 });
+
+test("while a villager is sent again, the one next door isn't taken for it", async () => {
+  const old = { id: 5, type: "player", username: "Bob", position: new Vec3(10, 64, 3), isValid: false }, next = { id: 6, name: "villager", position: new Vec3(12, 64, 3), isValid: true };
+  const bot = { entity: { position: new Vec3(8, 64, 0) }, username: "me", players: {}, entities: { 6: next } };
+  setTimeout(() => { bot.entities[5] = { id: 5, type: "player", username: "Bob", position: new Vec3(10, 64, 3) }; }, 400);
+  assert.equal((await live(bot, old, 2000))?.id, 5); assert.equal((await live(bot, { ...old, id: 7, position: new Vec3(13.5, 64, 3) }, 600))?.id, 6, "nobody came back: one that walked a few steps");
+});

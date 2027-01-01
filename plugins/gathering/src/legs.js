@@ -14,7 +14,7 @@ function shareThinking() {
   const each = Math.max(2, Math.floor(TICK_BUDGET_MS / Math.max(1, planning.size)));
   for (const pf of planning) pf.tickTimeout = each;
 }
-const NOT_HOSTILE = new Set(["enderman", "piglin", "zombified_piglin"]);
+const NOT_HOSTILE = new Set(["enderman", "piglin", "zombified_piglin"]);   // a piglin only while the bot wears gold, see createFoes
 const isHostile = e => !!e && !NOT_HOSTILE.has(e.name) && (e.type === "hostile" || e.kind === "Hostile mobs");
 const CROWDED = 30, FORBIDDEN = 1000;   // the library drops moves that cost more than 100
 
@@ -52,8 +52,8 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     m.digCost = 3; m.placeCost = 4; m.liquidCost = 3; m.entityCost = 1;
     m.scafoldingBlocks = kind === "work" ? [...BUILDING].map(n => reg.itemsByName[n]?.id).filter(x => x !== undefined) : [];
     for (const b of reg.blocksArray || Object.values(reg.blocksByName)) {
-      if (HARMFUL.test(b.name) && cfg.avoidDanger) m.blocksToAvoid.add(b.id);
-      if (LEAVE_ALONE.test(b.name)) m.blocksCantBreak.add(b.id);
+      if (b.name === "nether_portal" || (HARMFUL.test(b.name) && cfg.avoidDanger)) m.blocksToAvoid.add(b.id);
+      if (LEAVE_ALONE.test(b.name) || b.name === "obsidian") m.blocksCantBreak.add(b.id);   // obsidian takes longer than any way round, and may be a portal
       if (LOOSE.test(b.name)) m.gravityBlocks.add(b.id);
       if (kind === "tree" && !isTreeBlock(b.name)) m.blocksCantBreak.add(b.id);
     }
@@ -165,6 +165,8 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
     for (let i = 0; i < tries; i++) {
       const from = bot.entity.position.clone();
       try {
+        // A long way in the open: with an elytra, if Settings lets it glide (core rc.192), and the rest on foot.
+        if (kind !== "work" && await bot.torikElytra?.trip?.(p, { interrupted: run.interrupted })) i = 0;
         await walk(p.y === null || p.y === undefined ? new goals.GoalNearXZ(p.x, p.z, range) : new goals.GoalNear(p.x, p.y, p.z, range), { kind, ms: timeFor(p), think: 5000 });
         return;
       } catch (e) {
@@ -272,10 +274,11 @@ function createLegs({ bot, run, cfg, goals, Movements, terrain, foes, noEdits })
 // walk through every entity several times a second.
 function createFoes(bot, findSpawners = () => []) {
   const known = new Set();
-  const add = e => { if (isHostile(e)) known.add(e); }, drop = e => known.delete(e);
+  const calm = e => e.name === "piglin" && [5, 6, 7, 8].some(s => /^golden_/.test(bot.inventory?.slots?.[s]?.name || ""));
+  const add = e => { if (isHostile(e) || e?.name === "piglin") known.add(e); }, drop = e => known.delete(e);
   for (const e of Object.values(bot.entities || {})) add(e);
   bot.on("entitySpawn", add); bot.on("entityGone", drop);
-  const near = r => { const me = bot.entity?.position, out = []; if (me) for (const e of known) if (e.position && between(e.position, me) <= r) out.push(e); return out; };
+  const near = r => { const me = bot.entity?.position, out = []; if (me) for (const e of known) if (e.position && between(e.position, me) <= r && !calm(e)) out.push(e); return out; };
   let spawners = [], lookedAt = 0, followedAt = 0;
   const FOLLOW_MS = 250;
   const foes = {

@@ -203,3 +203,29 @@ test("craftStep in the bot's own inventory: planks -> sticks, armor slots untouc
   assert.equal(w.slots[6].name, "iron_chestplate");
   assert.ok(![1, 2, 3, 4].some(s => w.slots[s]), "grid emptied afterwards");
 });
+
+// Builders, 2026-12-31: "ran out of Paper after 0 Book", ten times in ten minutes, with enough paper in the bag. A server's own item
+// that is paper too was counted as paper for the book.
+test("craftStep: a book gets made with a server's own paper item in the bag too", async () => {
+  speed.useMode?.("exact");
+  for (const own of [0, 1, 13]) {
+    const w = { inventoryStart: 9, inventoryEnd: 45, slots: Array(46).fill(null), selectedItem: null }, inv = () => Array.from({ length: 36 }, (_, i) => 9 + i);
+    w.slots[20] = { name: "paper", count: 3, stackSize: 64 }; w.slots[21] = { name: "leather", count: 1, stackSize: 64 }; if (own) w.slots[36] = { name: "paper", count: own, stackSize: 64, components: [{ type: "item_model", data: "server:menu" }] };
+    const same = (a, b) => a && b && a.name === b.name && JSON.stringify(a.components) === JSON.stringify(b.components);
+    const result = () => { const g = [1, 2, 3, 4].map(s => w.slots[s]); w.slots[0] = g.filter(x => x?.name === "paper" && !x.components).length === 3 && g.some(x => x?.name === "leather") ? { name: "book", count: 1, stackSize: 64 } : null; };
+    const put = it => { const t = inv().find(s => same(w.slots[s], it)) ?? inv().find(s => !w.slots[s]); if (w.slots[t]) w.slots[t].count += it.count; else w.slots[t] = { ...it }; };
+    const bot = { quickBarSlot: 0, registry: { itemsByName: { paper: { stackSize: 64, displayName: "Paper" }, book: { stackSize: 64 }, leather: { stackSize: 64 } } }, supportFeature: () => false, currentWindow: null,
+      async clickWindow(slot, button, mode) {
+        const it = w.slots[slot], cur = w.selectedItem;
+        if (mode === 1) { if (!it) return; if (slot === 0) for (const s of [1, 2, 3, 4]) if (w.slots[s] && !--w.slots[s].count) w.slots[s] = null; w.slots[slot] = null; put(it); return result(); }
+        if (mode === 2) { const h = 36 + button, a = w.slots[slot]; w.slots[slot] = w.slots[h]; w.slots[h] = a; return result(); }
+        if (!cur) { if (!it) return; const n = button === 1 ? Math.ceil(it.count / 2) : it.count; w.selectedItem = { ...it, count: n }; it.count -= n; if (!it.count) w.slots[slot] = null; return result(); }
+        if (!it) { const n = button === 1 ? 1 : cur.count; w.slots[slot] = { ...cur, count: n }; cur.count -= n; if (!cur.count) w.selectedItem = null; return result(); }
+        if (same(it, cur)) { const n = button === 1 ? 1 : cur.count; it.count += n; cur.count -= n; if (!cur.count) w.selectedItem = null; return result(); }
+        w.slots[slot] = cur; w.selectedItem = it; result();
+      } };
+    bot.inventory = w; const cells = ["paper", "paper", "paper", "leather"].map((n, i) => ({ slot: i + 1, names: [n] }));
+    assert.strictEqual(await clicks.craftStep(bot, w, { cells, count: 1, result: "book" }, 1, { gridSlots: [1, 2, 3, 4], delayMs: 0 }), 1, `${own} of its own`);
+    assert.strictEqual(inv().reduce((n, s) => n + (w.slots[s]?.name === "paper" ? w.slots[s].count : 0), 0), own, "its own paper stays as it is");
+  }
+});

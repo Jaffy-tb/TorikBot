@@ -5,6 +5,7 @@
 // Vanilla-looking items never come from here: only a matched custom case counts.
 const fs = require('node:fs');
 const path = require('node:path');
+const render = require('./pack-render');
 
 const MAX_JSON = 1024 * 1024, MAX_PNG = 2 * 1024 * 1024, RELOAD_MS = 30_000;
 const TEXTURE_KEYS = ['layer0', 'all', 'front', 'side', 'top', 'up', 'north', 'texture', 'particle'];
@@ -120,25 +121,57 @@ function evalDef(node, cmd, depth = 0) {
   return null; // special, empty, bundle contents...
 }
 
-// Model (e.g. "item/custom/red_matter") → texture reference, following parents.
-function modelTexture(packs, ref) {
-  const textures = {};
+// Model (e.g. "item/custom/red_matter") with everything it inherits from its parents.
+function mergedModel(packs, ref) {
+  const out = { textures: {}, elements: null, gui: null, light: null };
   let cur = ref;
   for (let i = 0; i < 12 && cur; i++) {
     const s = split(cur); if (!s) break;
-    const m = readJson(packs, `assets/${s.ns}/models/${s.p}.json`);
+    const m = readJson(packs, `assets/${s.ns}/models/${s.p}.json`)?.json;
     if (!m) break;
-    for (const [k, v] of Object.entries(m.json.textures || {})) if (!(k in textures)) textures[k] = v;
-    cur = m.json.parent;
+    for (const [k, v] of Object.entries(m.textures || {})) if (!(k in out.textures)) out.textures[k] = v;
+    if (!out.elements && Array.isArray(m.elements)) out.elements = m.elements;
+    out.gui ||= m.display?.gui || null;
+    out.light ||= m.gui_light || null;
+    cur = m.parent;
   }
-  const keys = [...TEXTURE_KEYS, ...Object.keys(textures)];
-  for (const k of keys) {
-    let v = textures[k];
-    for (let n = 0; n < 8 && typeof v === 'string' && v.startsWith('#'); n++) v = textures[v.slice(1)];
-    if (typeof v === 'object' && v?.sprite) v = v.sprite;
-    if (typeof v === 'string' && !v.startsWith('#')) return v;
-  }
+  return out;
+}
+// "#side" and what it points at -> texture reference
+function textureOf(textures, v) {
+  for (let n = 0; n < 8 && typeof v === 'string' && v.startsWith('#'); n++) v = textures[v.slice(1)];
+  if (typeof v === 'object' && v?.sprite) v = v.sprite;
+  return typeof v === 'string' && !v.startsWith('#') ? v : null;
+}
+// The one texture that stands best for a model.
+function modelTexture(packs, ref, model = mergedModel(packs, ref)) {
+  for (const k of [...TEXTURE_KEYS, ...Object.keys(model.textures)]) { const v = textureOf(model.textures, model.textures[k]); if (v) return v; }
   return null;
+}
+// 3D models, layered and animated pictures as the game shows them. null: the plain texture is
+// already right, or this model can't be drawn.
+function drawn(packs, model, vanilla) {
+  const seen = new Map();
+  let animated = false;
+  const image = v => {
+    const ref = textureOf(model.textures, typeof v === 'string' && !v.startsWith('#') && v in model.textures ? '#' + v : v);
+    if (!ref) return null;
+    if (!seen.has(ref)) {
+      const s = split(ref), rel = s && `assets/${s.ns}/textures/${s.p}.png`, file = textureFile(packs, ref);
+      const meta = file && readJson(packs, rel + '.mcmeta')?.json;
+      const img = render.firstFrame(render.decode(file?.buffer || vanilla?.(ref)), meta);
+      if (meta?.animation) animated = true;
+      seen.set(ref, img);
+    }
+    return seen.get(ref);
+  };
+  let out = null;
+  if (model.elements?.length) out = render.model({ elements: model.elements, gui: model.gui, front: model.light === 'front', image });
+  else if ('layer0' in model.textures) {
+    const all = []; for (let i = 0; `layer${i}` in model.textures; i++) { const img = image(`#layer${i}`); if (img) all.push(img); }
+    if (all.length > 1) out = render.layers(all); else if (animated) out = all[0];
+  } else { const ref = modelTexture(packs, null, model), img = ref && image(ref); if (animated) out = img; }
+  return out ? render.encode(out) : null;
 }
 function textureFile(packs, ref) {
   const s = split(ref); if (!s) return null;
@@ -188,8 +221,8 @@ function createPackIcons({ dirs, warn = () => {}, now = Date.now }) {
   }
   function refresh(force) { if (force || now() - checked > RELOAD_MS) { checked = now(); load(); } }
   // Returns {buffer, pack} for a pack texture, {texture} for a vanilla texture a pack model
-  // points at, or null when no pack has custom art for this item.
-  function resolve(itemName, look) {
+  // points at, or null when no pack has custom art for this item. vanilla(ref) reads a vanilla texture.
+  function resolve(itemName, look, vanilla) {
     if (!look) return null;
     refresh(false);
     if (!packs.length) return null;
@@ -198,21 +231,21 @@ function createPackIcons({ dirs, warn = () => {}, now = Date.now }) {
     if (cache.has(key)) return cache.get(key);
     // Its own item_model (Oraxen items: "oraxen:dark_matter"): the server's pack has that exact
     // art, which beats any guess. Bundled packs don't hold Oraxen's namespace.
-    let result = look.model ? lookup(id, { model: look.model }) : null;
-    if (!result && look.cmd) result = lookup(id, { cmd: look.cmd });
+    let result = look.model ? lookup(id, { model: look.model }, vanilla) : null;
+    if (!result && look.cmd) result = lookup(id, { cmd: look.cmd }, vanilla);
     // A smithing-table upgrade turns a diamond tool or armor piece into netherite and keeps its
     // custom_model_data (ProjectE red matter gear on a test server). Packs usually only map the
     // diamond item, so fall back to it.
-    if (!result && !look.model && /^netherite_[a-z_]+$/.test(id)) result = lookup('diamond_' + id.slice(10), look);
+    if (!result && !look.model && /^netherite_[a-z_]+$/.test(id)) result = lookup('diamond_' + id.slice(10), look, vanilla);
     // A known custom item (core customItems, e.g. "projecte:red_matter") the server's packs don't
     // draw: the bundled pack has it under its own id (assets/projecte/items/red_matter.json),
     // whatever base item the server used (the owner's makes red matter from renamed paper).
-    if (!result && look.key && customItems()?.isKey?.(look.key)) result = lookup(id, { model: look.key });
+    if (!result && look.key && customItems()?.isKey?.(look.key)) result = lookup(id, { model: look.key }, vanilla);
     if (cache.size >= 4096) cache.clear();
     cache.set(key, result);
     return result;
   }
-  function lookup(id, look) {
+  function lookup(id, look, vanilla) {
     let result = null;
     for (let i = 0; i < packs.length && !result; i++) {
       const own = [packs[i]];
@@ -234,9 +267,11 @@ function createPackIcons({ dirs, warn = () => {}, now = Date.now }) {
       }
       if (!picked) continue;
       // The model may live in this pack and its textures in another (merged server packs).
-      const tex = modelTexture([packs[i], ...packs.filter((_, j) => j !== i)], picked);
+      const all = [packs[i], ...packs.filter((_, j) => j !== i)], model = mergedModel(all, picked);
+      const tex = modelTexture(all, picked, model);
       if (!tex) continue;
-      result = textureFile([packs[i], ...packs.filter((_, j) => j !== i)], tex) || { texture: tex };
+      let buffer = null; try { buffer = drawn(all, model, vanilla); } catch (e) { warn(`Could not draw ${picked}: ${e.message}`); }
+      result = buffer ? { buffer, pack: packs[i].name } : textureFile(all, tex) || { texture: tex };
     }
     return result;
   }

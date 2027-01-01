@@ -31,7 +31,7 @@ test('preferred catalogue and custom variant override win, without affecting oth
  assert.equal(f.resolver.resolve('diamond',a).file,vanilla);
  const custom=f.put(f.overrides,a+'.png');assert.deepEqual(f.resolver.resolve('diamond',a),{file:custom,source:'custom'});
  assert.equal(f.resolver.resolve('diamond',b).file,vanilla);assert.equal(f.resolver.resolve('plugin:unknown',a).file,custom);
- assert.match(iconUrl('minecraft:diamond',a),/minecraft%3Adiamond\?v=19&variant=/);
+ assert.match(iconUrl('minecraft:diamond',a),/minecraft%3Adiamond\?v=20&variant=/);
 });
 test('reject traversal and symlinks outside root; handle unavailable catalogues',t=>{
  const f=fixture(t);const external=f.put(f.root,'outside.png');fs.symlinkSync(external,path.join(f.overrides,'diamond.png'));
@@ -45,4 +45,12 @@ test('representative texture is marked approximate',t=>{
 let actual;try{actual=require('minecraft-assets')}catch{}
 test('installed package resolves common item and block textures',{skip:!actual},()=>{
  const r=createResolver({load:actual,version:'26.1'});for(const id of ['diamond','iron_ingot','diamond_sword','enchanted_book','stone','oak_log','glass','cobblestone','bread'])assert.ok(r.resolve(id),id+' should resolve');
+});
+test('a further picture set fills in what the first ones lack, and only that',t=>{
+ const f=fixture(t),newer=path.join(f.root,'26.4');fs.mkdirSync(newer);f.put(f.modern,'item/diamond.png');f.put(newer,'item/diamond.png');const sulfur=f.put(newer,'block/sulfur.png'),sand=f.put(f.modern,'block/sandstone.png');
+ const missing=[],look={cmd:{floats:[834],strings:['minecraft:sulfur'],flags:[]}},load=v=>v==='26.1'?{version:v,directory:f.modern,items:{sandstone:{texture:'block/sandstone'}}}:null;
+ const before=createResolver({load,version:'26.1',onMissing:n=>missing.push(n)});
+ assert.equal(before.resolve('sandstone',null,look).file,sand);assert.deepEqual(missing,['sulfur']);
+ const r=createResolver({load,version:'26.1',onMissing:n=>missing.push(n),extra:[null,{version:'26.4',directory:newer,items:{sulfur:{texture:'block/sulfur'}}}]});
+ assert.equal(r.resolve('sandstone',null,look).file,sulfur);assert.equal(r.resolve('sandstone').file,sand);assert.match(r.resolve('diamond').file,/26\.1/);assert.equal(missing.length,1);
 });

@@ -18,6 +18,11 @@ test("Kill Aura takes the best sword and hits only what it may, once per cooldow
   assert.strictEqual(bot.heldItem.name, "wooden_sword", "the hand is as it was before the fight");
   w.close();
 });
+test("gliding with an elytra: no hits, which would turn its head, and NoFall doesn't say it stands on the ground", async () => {
+  const { w, bot } = start({ killAura: true, noFall: true, noFallMode: "packet" }, { items: [item("diamond_sword")] }); bot.spawnMob("zombie", 5000.5, 64, 5003); bot.entity.elytraFlying = true;
+  await wait(3000); assert.strictEqual(bot.attacks.length, 0); assert.strictEqual((await w.overview(7)).live.aura, "waiting: gliding"); assert.strictEqual(w.combat.knowsWings, true);
+  bot.entity.elytraFlying = false; await wait(3000); assert.ok(bot.attacks.length >= 2); w.close();
+});
 test("a full-charge hit when nobody protected is near, a gentle one beside a villager", async () => {
   for (const [beside, least, most] of [[false, 625, 800], [true, 400, 590]]) {
     const { w, bot } = start({ killAura: true, auraDefend: false }, { items: [item("diamond_sword")] });
@@ -164,4 +169,38 @@ test("the count of hits without a kill starts again with another target", async 
   for (let i = 0; i < 6; i++) { a.position.z = i % 2 ? 5003.8 : 5002.8; b.position.z = i % 2 ? 4998.2 : 4997.5; await wait(7000); }
   assert.ok(bot.attacks.filter(x => x.e === a).length > 25); assert.strictEqual(w.logged(/didn't die/).length, 0);
   await wait(25000); assert.ok(w.logged(/didn't die/).length, "one it keeps hitting is still left alone"); w.close();
+});
+
+// ---- with something to guard (the Bodyguard plugin) ----
+const guarding = (w, bot, more = {}) => { const ward = { position: new (bot.entity.position.constructor)(5000.5, 64, 5010.5) }; w.combat.setOverride(7, "bodyguard", { killAura: true, auraDefend: true, defendRadius: 10, auraHostile: true, auraHitBack: true, auraWard: () => ward.position && { position: ward.position, radius: 10 }, ...more }); return ward; };
+test("a guard goes for what is near its ward, nearest to the ward first, creepers too, and leaves the rest", async () => {
+  const { w, bot } = start({}, { items: [item("diamond_sword")] }), ward = guarding(w, bot);
+  const far = bot.spawnMob("zombie", 5000.5, 64, 4994.5); await wait(1500);
+  assert.strictEqual(w.combat.stats(7).chasing, null, "16 blocks from its ward, though near the bot"); bot.remove(far);
+  bot.spawnMob("zombie", 5000.5, 64, 5005.5); const c = bot.spawnMob("creeper", 5001.5, 64, 5012.5); await wait(1000);
+  assert.strictEqual(w.combat.stats(7).chasing, "creeper"); bot.remove(c); await wait(1000);
+  assert.strictEqual(w.combat.stats(7).chasing, "zombie");
+  ward.position = null; await wait(1500); assert.strictEqual(w.combat.stats(7).chasing, "zombie", "nothing to guard: it looks after itself");
+  w.close();
+});
+test("what hurt the ward is fair game: an archer out of reach, a calm piglin and an enderman, for 30 seconds", async () => {
+  for (const [name, z] of [["skeleton", 5026.5], ["zombified_piglin", 5012.5], ["enderman", 5012.5]]) {
+    const { w, bot } = start({}, { items: [item("diamond_sword")] }); guarding(w, bot);
+    const e = bot.spawnMob(name, 5000.5, 64, z); await wait(1500); assert.strictEqual(w.combat.stats(7).chasing, null, name);
+    w.combat.markAttacker(e); await wait(1000); assert.strictEqual(w.combat.stats(7).chasing, name.replace("_", " "));
+    await wait(31000); assert.strictEqual(w.combat.stats(7).chasing, null, `${name}: forgotten`); w.close();
+  }
+});
+test("something that gets to the ward goes before the archer it is after", async () => {
+  const { w, bot } = start({}, { items: [item("diamond_sword")] }); guarding(w, bot); const s = bot.spawnMob("skeleton", 5000.5, 64, 5026.5); w.combat.markAttacker(s); await wait(1000);
+  assert.strictEqual(w.combat.stats(7).chasing, "skeleton"); bot.spawnMob("zombie", 5000.5, 64, 5012.5); await wait(1800); assert.strictEqual(w.combat.stats(7).chasing, "zombie"); w.close();
+});
+test("a guard and players: never, only attackers, or everybody but friends, trusted players, own bots and villagers that look like one", async () => {
+  const { w, bot } = start({}, { items: [item("diamond_sword")] }, { trusted: ["Trusty"] }); w.connect({ id: 8, username: "OwnBot", at: [9000.5, 64, 9000.5] });
+  const at = [5000.5, 64, 5003]; let e;
+  const hits = async (name, players, mark) => { guarding(w, bot, { auraPlayers: players, auraFriends: ["pal"] }); e = bot.spawnPlayer(name, ...at); if (mark) w.combat.markAttacker(e); const n = bot.attacks.length; await wait(2000); bot.remove(e); return bot.attacks.length > n; };
+  assert.strictEqual(await hits("Stranger", false, true), false); assert.strictEqual(await hits("Stranger", "attackers", false), false); assert.strictEqual(await hits("Stranger", "attackers", true), true);
+  for (const friend of ["Pal", "Trusty", "OwnBot"]) for (const how of ["attackers", true]) assert.strictEqual(await hits(friend, how, true), false, `${friend} ${how}`);
+  assert.strictEqual(await hits("Stranger", true, false), true);
+  w.close();
 });

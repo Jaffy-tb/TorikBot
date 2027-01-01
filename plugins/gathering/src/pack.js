@@ -77,7 +77,9 @@ function sortOut(bot, { cfg, wanted, secured, deliver = new Set(), room = () => 
     for (const i of all) { const kind = !wanted.has(i.name) && !deliver.has(i.name) && !extra.has(i.name) && !secured.has(i.name) && i.name.match(ONE_OF)?.[1]; if (kind) kinds.set(kind, [...(kinds.get(kind) || []), i]); }
     for (const [kind, list] of kinds) {
       list.sort((a, b) => ordinary(a) - ordinary(b) || rank(a.name) - rank(b.name));
-      for (const i of bot.inventory.slots[WORN[kind]] ? list : list.slice(1)) if (ordinary(i) && !isKeyItem(i)) surplus.add(i.slot);
+      // Gold is only worn for the piglins: the better piece in the bag goes back on after the Nether.
+      const worn = bot.inventory.slots[WORN[kind]];
+      for (const i of worn && !/^golden_/.test(worn.name) ? list : list.slice(1)) if (ordinary(i) && !isKeyItem(i)) surplus.add(i.slot);
     }
   }
   const left = new Map();

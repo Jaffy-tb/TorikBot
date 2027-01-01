@@ -5,16 +5,19 @@ const SMELTED = /^(glass|iron_ingot|stone|smooth_stone|deepslate|brick|terracott
 const BASE = { sugarcane: 26, endgrinder: 25, mobtower: 25, enchanting: 24, anvil: 22, brewing: 18, pumpkin: 16, melon: 15, cactus: 12, pen: 12, bedroom: 6 };
 
 // rooms: [{ g, type, name, left: Map item -> count still to place, blocks: how many in all }]
-// state: { storage: chests the crew can use, stock(item) -> how many there are, short: the crew's own list of what it lacks }
+// state: { storage: chests the crew can use, stock(item) -> how many there are, short: the crew's own list of what it lacks,
+//   fields: crop farms that stand, ovens, bench: false when a crew on its own has no furnace, no crafting table at the base yet and has to work out there }
 // -> [{ g, name, why, score }], best first
-function rank(rooms, { storage = false, stock = () => 0, short = {} } = {}) {
-  const smelt = rooms.reduce((n, r) => n + [...r.left].reduce((a, [k, c]) => a + (SMELTED.test(k) ? c : 0), 0), 0), has = t => rooms.some(r => r.type === t), books = rooms.reduce((n, r) => n + (r.left.get("lectern") || 0) * 3 + (r.left.get("bookshelf") || 0) * 3, 0);
+function rank(rooms, { storage = false, stock = () => 0, short = {}, ovens = true, bench = true, fields = 0 } = {}) {
+  const smelt = rooms.reduce((n, r) => n + [...r.left].reduce((a, [k, c]) => a + (SMELTED.test(k) ? c : 0), 0), 0), has = t => rooms.some(r => r.type === t), first = t => Math.min(...rooms.filter(r => r.type === t).map(r => r.g)), books = rooms.reduce((n, r) => n + (r.left.get("lectern") || 0) * 3 + (r.left.get("bookshelf") || 0) * 3, 0);
   return rooms.map(r => {
     let score = BASE[r.type] ?? 14, why = "nothing else is more urgent";
     const say = (n, text) => { if (n > score) { score = n; why = text; } };
-    if (r.type === "storage") storage ? say(30, "more room for materials") : say(short.chests ? 110 : 100, short.chests ? "bots throw things away because there is nowhere to keep them" : "there is nowhere to keep materials yet");
-    if (r.type === "crops") short.noFood || (short.food !== undefined && short.food < 12) ? say(105, "the bots run out of food") : say(48, "a field of its own feeds the bots");
+    if (r.type === "storage") storage || r.g !== first("storage") ? say(23, "more room for materials") : say(short.chests ? 110 : 100, short.chests ? "bots throw things away because there is nowhere to keep them" : "there is nowhere to keep materials yet");
+    if (r.type === "crops" && (fields || r.g !== first("crops"))) say(28, "more to sell to the farmers"); else if (r.type === "crops") short.noFood || (short.food !== undefined && short.food < 12) ? say(105, "the bots run out of food") : say(74, "potatoes and carrots grow while the rest is built, and feed the bots");
     if (r.type === "furnace") smelt > 100 ? say(short.smelting ? 80 : 60, `about ${smelt} things of the rest still have to be smelted`) : say(20, "for later smelting");
+    if (r.type === "furnace" && !ovens && smelt) say(96, "until it stands, everything gets smelted out there, one bot at a time");
+    if (r.type === "workshop" && !bench) say(70, "until there is a crafting table, everything gets made out there");
     if (r.type === "workshop") say(34, "crafting tables and a stonecutter at hand");
     if (r.type === "breeder") has("librarians") || has("trading") ? say(44, "the halls need villagers, and those take time to grow up") : say(20, "villagers for later");
     if (r.type === "librarians" || r.type === "trading") say(has("breeder") ? 32 : 40, has("breeder") ? "the villagers from the breeding room move in here" : "villagers can move in here");

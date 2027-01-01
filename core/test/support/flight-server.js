@@ -41,6 +41,8 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
     // Falling: hurt on landing for every block beyond three; rising wipes it out; so does the right to fly.
     if (onGround) { if (p.fall > 3 && !p.mayfly) hurt(p, Math.ceil(p.fall - 3), "fall"); p.fall = 0; } else if (dy < 0 && !splash) p.fall -= dy;
     if (dy > 0) p.fall = 0;
+    // Open wings (glide-server.js): no fall while it sinks slowly, and no floating.
+    p.ground = onGround; if (p.gliding) { p.floating = p.hangs = false; if (dy > -0.5) p.fall = Math.min(p.fall, 1); if (onGround) p.landed(dy); return; }
     p.hangs = floating && !p.mayfly;
     if (near && onGround) p.safe = p.pos.clone();
     p.floating = floating && !p.mayfly && !rules.allowFlight;
@@ -55,8 +57,9 @@ async function createFlightServer({ version = "1.21.4", world = "overworld", blo
     p.sendWorld = sendWorld; sendWorld(!!rules.lobby);
     if (rules.lobby) setTimeout(() => { if (p.gone) return; c.write("respawn", { worldState: { ...registry.loginPacket.worldState, ...(end ? { dimension: order.indexOf(world), name: `minecraft:${world}` } : {}) }, copyMetadata: 3 }); setTimeout(() => { if (p.gone) return; sendWorld(false); teleport(spawn, p); c.write("update_health", { health: 20, food: 20, foodSaturation: 5 }); api.arrived = true; }, 300); }, rules.lobby);
     c.write("update_health", { health: 20, food: 20, foodSaturation: 5 });
-    teleport(rules.lobby ? { x: 0.5, y: 120, z: 0.5 } : api.rejoin || p.pos, p);
+    teleport(rules.lobby ? { x: 0.5, y: 100, z: 0.5 } : api.rejoin || p.pos, p);
     const flag = q => q.onGround ?? !!q.flags?.onGround;
+    api.onJoin?.(p);
     c.on("position", q => moved(p, q, flag(q))); c.on("position_look", q => moved(p, q, flag(q)));
     c.on("flying", q => { if (flag(q) && p.fall > 3 && !p.mayfly) hurt(p, Math.ceil(p.fall - 3), "fall"); if (flag(q)) p.fall = 0; });
     c.on("abilities", q => { p.flying = !!(q.flags & 2) && p.mayfly; });

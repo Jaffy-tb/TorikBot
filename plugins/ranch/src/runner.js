@@ -427,7 +427,7 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
     try {
       const end = now() + 25000, late = Math.max(LATE * napScale, 50);
       const gone = () => { const x = bot.entities[e.id]; return !x || x.isValid === false || A.isDead(bot, x); };
-      const ended = () => { if (hits) { wounded.delete(e.id); state.killed++; killedOf[species] = (killedOf[species] || 0) + 1; return true; } return null; };
+      const ended = () => { if (hits) { wounded.delete(e.id); state.killed++; globalThis.TorikBotShared?.tally?.(id, "killed", species); killedOf[species] = (killedOf[species] || 0) + 1; return true; } return null; };
       let hits = 0, since = 0;
       while (!mustStop() && now() < end) {
         if (gone()) return ended();
@@ -540,8 +540,9 @@ function createRunner({ bot, id, pen: penOf, desk = { claims: new Map(), fed: ne
   function nightWhy(p) {
     if (!p || p.workAtNight) return "";
     const t = bot.time || {};
-    if (typeof t.timeOfDay !== "number" || t.serverSynced === false || (typeof t.syncedAt === "number" && Date.now() - t.syncedAt > 5000)) return "the game clock can't be trusted right now";
-    if (t.timeOfDay >= p.leaveAt) return `night time (game time ${Math.round(t.timeOfDay)})`;
+    const noNight = /^(minecraft:)?the_(end|nether)$/.test(bot.game?.dimension || "");   // the sun stands still there, and on 26.1 the bot's clock reads 0 in the End, tied to nothing
+    if (!noNight && (typeof t.timeOfDay !== "number" || t.serverSynced === false || (typeof t.syncedAt === "number" && Date.now() - t.syncedAt > 5000))) return "the game clock can't be trusted right now";
+    if (!noNight && t.timeOfDay >= p.leaveAt) return `night time (game time ${Math.round(t.timeOfDay)})`;
     const area = p.corner1 && p.corner2 ? areaOf(p) : null;
     const mob = area && Object.values(bot.entities || {}).find(e => HOSTILE.test(e?.name || "") && e.position && A.flatDistance(area, e.position) <= 6 && e.position.y >= area.lo.y - 3 && e.position.y <= area.hi.y + 3);
     return mob ? `a ${mob.name} is at the pen` : "";

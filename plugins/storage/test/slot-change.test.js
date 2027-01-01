@@ -80,3 +80,48 @@ test('a server that never answers still stops after the last try',async()=>{
  await assert.rejects(moveSlots(bot,w,0,[3,4,5],40,f),/synchronization timed out/);
  assert.equal(syncs,3);
 });
+// 1.29.22, live 2026-12-31: "Bot inventory deposit verification failed" after a click the server applied late.
+// The last stack was 23 carrots to store and 16 the bot keeps to eat; 35 of the 39 went in at once.
+test('own food that goes in with the last stack is counted, also when that click went differently',async()=>{
+ const w={slots:[item('carrot',29),null,null,item('carrot',39),null],inventoryStart:3,inventoryEnd:5,selectedItem:null,containerItems(){return this.slots.slice(0,3).filter(Boolean);}};
+ const bot=clicker(w);theBot=bot;const f=fp(item('carrot',1)),entry={count:23,baseline:16};
+ let syncs=0;bot._syncWindow=async()=>{if(++syncs===1)setTimeout(()=>{w.slots[0]=item('carrot',64);w.selectedItem=item('carrot',4);},5);};
+ const n=await depositCargo(bot,w,f,23,16,false,true,entry);entry.count-=n;
+ const bag=w.slots.slice(3).reduce((a,i)=>a+(i?.count||0),0);assert.equal(n,23);assert.equal(bag,4);assert.equal(entry.baseline+entry.count,bag);assert.equal(w.selectedItem,null);
+});
+// "Slot 60 changed before click; reconcile before retrying". The server answered the bot's
+// check before it had dealt with the click, so the bot meant to click again; the click's result came in between.
+test('a pickup click the server applies late, just before it would be repeated, counts as that click',async()=>{
+ const w={slots:[null,null,null,item('stone',40),null],inventoryStart:3,inventoryEnd:5,selectedItem:null,containerItems(){return this.slots.slice(0,3).filter(Boolean);}};
+ const bot=clicker(w);theBot=bot;const f=fp(item('stone',1)),click=bot.clickWindow;let first=true,late=false,clicks=0;
+ bot.clickWindow=async(...a)=>{clicks++;if(first){first=false;late=true;return;}await click(...a);};
+ bot._syncWindow=async()=>{if(late){late=false;setTimeout(()=>click(3,0),10);}};
+ const n=await depositCargo(bot,w,f,40,0,false,true);
+ assert.equal(n,40);assert.equal(w.slots[0].count,40);assert.equal(w.slots[3],null);assert.equal(w.selectedItem,null);assert.equal(clicks,2);
+});
+// 1.29.23, live 2026-12-31: "Server did not apply click at slot 60; retrying", then "Slot 60 changed before
+// click; reconcile before retrying": the server carried the first try out after all, only late.
+const lateWorld=()=>{
+ const w={slots:[null,null,null,item('stone',40),null,null],inventoryStart:3,inventoryEnd:6,selectedItem:null,containerItems(){return this.slots.slice(0,3).filter(Boolean);}};
+ const bot=clicker(w);theBot=bot;const total=()=>[...w.slots,w.selectedItem].reduce((n,i)=>n+(i?.count||0),0);
+ return {w,bot,total,f:fp(item('stone',1))};
+};
+const inClassic=async fn=>{const m=require('../src/config/click-mode');m.useMode('classic');try{await fn();}finally{m.useMode(null);}};
+test('a click the server carries out late, before the second try, is planned again',()=>inClassic(async()=>{
+ const {w,bot,total,f}=lateWorld(),click=bot.clickWindow;let first=true;
+ bot.clickWindow=async(...a)=>{if(first){first=false;setTimeout(()=>click(...a),45);return;}return click(...a);};
+ assert.equal(await depositCargo(bot,w,f,40,0,false,true),40);
+ assert.equal(w.slots.slice(0,3).reduce((n,i)=>n+(i?.count||0),0),40);assert.equal(total(),40);assert.equal(w.selectedItem,null);
+}));
+test('a click the server carries out late, after the second try, is planned again',()=>inClassic(async()=>{
+ const {w,bot,total,f}=lateWorld(),click=bot.clickWindow;let n=0;
+ // The late first try and the second one cancel out: the stack is back in the bag when the bot goes to put it down.
+ bot.clickWindow=async(...a)=>{n++;if(n===1)return;if(n===3){w.slots[3]=w.selectedItem;w.selectedItem=null;return;}return click(...a);};
+ assert.equal(await depositCargo(bot,w,f,40,0,false,true),40);
+ assert.equal(w.slots.slice(0,3).reduce((n,i)=>n+(i?.count||0),0),40);assert.equal(total(),40);assert.equal(w.selectedItem,null);
+}));
+test('items that go missing with a late click still stop the bot',()=>inClassic(async()=>{
+ const {w,bot,f}=lateWorld();let first=true;
+ bot.clickWindow=async()=>{if(first){first=false;setTimeout(()=>{w.slots[3]=null;w.selectedItem=item('stone',30);},45);}};
+ await assert.rejects(depositCargo(bot,w,f,40,0,false,true),/10 stone missing/);
+}));

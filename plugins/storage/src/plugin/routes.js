@@ -95,12 +95,12 @@ function mount(router){
   res.json({ removed: registry.remove(Number(req.params.id)) });
  });
  router.post("/chests/:id/scan", (req,res) => res.json(tasks.enqueue("scan_chest", { chestId:Number(req.params.id) })));
- router.post("/scan-all", (req,res) => {if(!registry.list().some(c=>c.enabled&&c.role!=="ignore"))return res.status(409).json({error:"No registered chests. Use Discover & Scan Base first."});const existing=tasks.active(['discover_scan','scan_all'])[0];if(existing)return res.status(409).json({error:`Scan #${existing.id} is already queued or running.`});res.json(tasks.enqueue("scan_all", {}));});
+ router.post("/scan-all", (req,res) => {if(!registry.list().some(c=>c.enabled&&c.role!=="ignore"))return res.status(409).json({error:"No registered chests. Use Discover & Scan Base first."});const existing=require('./tasks').fullScan();if(existing)return res.status(409).json({error:`Scan #${existing.id} is already queued or running.`});res.json(tasks.enqueue("scan_all", {}));});
  router.post("/discover-scan", (req, res) => {
   const radius = Number(req.body?.radius ?? settings.defaultScanRadius);
   if (!Number.isInteger(radius) || radius < 8 || radius > 128) return res.status(400).json({ error: "Scan radius must be a whole number between 8 and 128 blocks." });
   if (conn.getState().status !== "online") return res.status(409).json({ error: "The bot must be online and spawned in your base before starting a discovery scan." });
-  const existing=tasks.active(['discover_scan','scan_all'])[0];
+  const existing=require('./tasks').fullScan();
   if(existing)return res.status(409).json({error:`Scan #${existing.id} is already queued or running. Cancel it first if needed.`});
   const task = tasks.enqueue("discover_scan", { radius });
   res.json({ ok: true, task, message: `Base discovery queued with a ${radius}-block radius.` });

@@ -96,6 +96,7 @@ function create(db) {
     return order(r.lastInsertRowid);
   }
   const ruleOf = o => { try { return JSON.parse(o?.rule || "null"); } catch { return null; } };
+  const failedToday = () => db.prepare("SELECT * FROM crafting_orders WHERE status='failed' AND updated_at > datetime('now','-1 day') ORDER BY id").all();
   const active = () => db.prepare("SELECT * FROM crafting_orders WHERE status IN ('queued','waiting','running')").all();
 
   // Standing rules (settings key crafting_rules): { id, type: all|keep, output, keep, target, enabled }.
@@ -129,6 +130,7 @@ function create(db) {
   function update(id, fields) {
     const keys = Object.keys(fields).filter(k => ["made", "count", "status", "message", "wait"].includes(k));
     if (!keys.length) return;
+    if (fields.made > 0) { const o = order(id); if (o) globalThis.TorikBotShared?.tally?.(config().botId, "made", o.item, fields.made - o.made); }
     const val = k => k === "wait" ? (fields.wait == null ? null : JSON.stringify(fields.wait)) : fields[k];
     db.prepare(`UPDATE crafting_orders SET ${keys.map(k => `${k}=?`).join(",")}, updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...keys.map(val), id);
   }
@@ -142,7 +144,7 @@ function create(db) {
   }
 
   return { config, setConfig, condenserState, setCondenserState, buyingState, setBuyingState, chestRoleAt, orders, order, interrupted, waiting, waitOf, add, update, remove, clearFinished, retry,
-    ruleOf, active, rules, addRule, updateRule, removeRule };
+    ruleOf, active, failedToday, rules, addRule, updateRule, removeRule };
 }
 
 module.exports = { create, DEFAULTS, BUY };

@@ -91,9 +91,9 @@ function pretender(bot, entity, who) {
   return (!!n && !REAL_NAME.test(n)) || /^[0-9a-f]{8}-?[0-9a-f]{4}-?2/i.test(String(entity.uuid || ""));
 }
 
-// Neutral mobs that hurt the bot lately.
+// What hurt the bot lately, or whoever it guards.
 const HIT_BACK_MS = 30000, attackers = new WeakMap();   // entity -> when
-const attacked = entity => { if (entity && kindOf(entity) === "neutral") attackers.set(entity, Date.now()); };
+const attacked = entity => { if (entity && kindOf(entity)) attackers.set(entity, Date.now()); };
 const wantsIt = entity => Date.now() - (attackers.get(entity) ?? -Infinity) < HIT_BACK_MS;
 
 // On the list of names never to hit? Under a level or health text, the name on the list is a part of it.
@@ -102,17 +102,23 @@ function onList(f, names) {
   return names.some(n => { const own = n.toLowerCase().trim(); return own && (own === t || (f.byServer && words.includes(` ${own.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `))); });
 }
 
-// May Kill Aura hit it? who: { own(name), trusted(name) }, names in any case.
+// An endermite with a name tag is an Enderman grinder's lure: somebody threw dozens of ender pearls for it (Base building does).
+// No bot hits it, whatever its settings say, also not at a farm where named mobs count.
+const isLure = (entity, f) => entity.name === "endermite" && !!f.tag && !f.byServer;
+
+// May Kill Aura hit it? who: { own(name), trusted(name), villager?(bot, entity) }, names in any case.
+// auraPlayers: false, true, or "attackers" (only who hurt the bot or the one it guards). auraFriends: names in lower case.
 function mayHit(bot, entity, options, who) {
   if (!entity || entity === bot.entity || !entity.position) return false;
   const f = facts(bot, entity), isPlayer = f.kind === "player";
-  if (!f.kind || f.kind === "protected" || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return false;
+  if (!f.kind || f.kind === "protected" || isLure(entity, f) || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return false;
   if (!isPlayer && f.tag && onList(f, options.auraNeverNames)) return false;
   if (Number.isFinite(options.auraYRange) && !isPlayer && Math.abs(Math.floor(entity.position.y + 0.01) - Math.floor(bot.entity.position.y + 0.01)) > options.auraYRange) return false;
   const alive = () => { const h = health(bot, entity); return h === null || h > 0; };
   if (options.auraOnly?.length) return !isPlayer && options.auraOnly.includes(entity.name) && alive();
   if (isPlayer) {
     if (!options.auraPlayers || !entity.username || who.own(entity.username) || who.trusted(entity.username)) return false;
+    if (options.auraFriends?.includes(entity.username.toLowerCase()) || (options.auraPlayers === "attackers" && !wantsIt(entity)) || who.villager?.(bot, entity)) return false;
     const mode = bot.players?.[entity.username]?.gamemode;
     return mode !== 1 && mode !== 3;
   }
@@ -131,9 +137,9 @@ function mustSpare(bot, entity, options, who) {
   if (!f.kind) return false;
   if (f.kind === "player") return !mayHit(bot, entity, { ...options, auraOnly: null }, who);
   const h = health(bot, entity); if (h !== null && h <= 0) return false;
-  if (f.kind === "protected" || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return true;
+  if (f.kind === "protected" || isLure(entity, f) || options.auraIgnore.includes(entity.name) || (options.sparesEndermen && entity.name === "enderman")) return true;
   if (f.tag && ((options.auraIgnoreNamed && !f.byServer) || onList(f, options.auraNeverNames))) return true;
   if (PACKS.has(entity.name) && !options.auraNeutral && !options.auraOnly?.length && !wantsIt(entity)) return true;
   return f.kind !== "hostile" && (f.owned || (options.auraIgnoreBabies && f.baby));
 }
-module.exports = { pretender, facts, forget, attacked, kindOf, tag, label, health, mayHit, mustSpare, madeByServer };
+module.exports = { pretender, facts, forget, attacked, wantsIt, kindOf, tag, label, health, mayHit, mustSpare, madeByServer };

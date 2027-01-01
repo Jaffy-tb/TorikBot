@@ -7,7 +7,7 @@ const { createCells, WATER, LAVA, UNLOADED } = require("./cells");
 const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]];
 const HEADINGS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const LOOSE = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|.*concrete_powder|anvil|chipped_anvil|damaged_anvil|dragon_egg)$/;
-const LEAVE_ALONE = /^(chest|trapped_chest|ender_chest|barrel|crafting_table|furnace|blast_furnace|smoker|spawner|trial_spawner|vault|beacon|respawn_anchor|sculk_sensor|calibrated_sculk_sensor|sculk_shrieker|.*shulker_box|bedrock|barrier|end_portal_frame|end_portal|nether_portal|reinforced_deepslate|command_block|chain_command_block|repeating_command_block|.*_bed)$/;
+const LEAVE_ALONE = /^(chest|trapped_chest|.*copper_chest|ender_chest|barrel|crafting_table|furnace|blast_furnace|smoker|spawner|trial_spawner|vault|beacon|respawn_anchor|sculk_sensor|calibrated_sculk_sensor|sculk_shrieker|.*shulker_box|bedrock|barrier|end_portal_frame|end_portal|nether_portal|reinforced_deepslate|command_block|chain_command_block|repeating_command_block|.*_bed)$/;
 const HARMFUL = /^(lava|flowing_lava|fire|soul_fire|magma_block|cactus|sweet_berry_bush|powder_snow|cobweb|campfire|soul_campfire|wither_rose|tripwire|tripwire_hook|pointed_dripstone|sculk_sensor|calibrated_sculk_sensor|sculk_shrieker)$/;
 
 function createTerrain(bot) {
@@ -61,7 +61,7 @@ function createTerrain(bot) {
     fireBy: c => [0, 1].some(y => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([x, z]) => isFire(at(c.offset(x, y, z))))),
     isFire,
     // Open to walk into, but it hurts or swallows the bot. (A cobweb only slows it down.)
-    harmful: b => !!b && /^(fire|soul_fire|powder_snow|sweet_berry_bush|wither_rose)$/.test(b.name),
+    harmful: b => !!b && /^(fire|soul_fire|powder_snow|sweet_berry_bush|wither_rose|nether_portal)$/.test(b.name),
     at, look, fallFrom, isLoose, bringsDown, falling, buriedIn, isLava, isWater, isOpen, isSolid, mayBreak,
     // A target may be mined with water next to it, never with lava beside or above it.
     mineable: b => mayBreak(b) && !around(b.position, (n, y) => y >= 0 && isLava(n)),

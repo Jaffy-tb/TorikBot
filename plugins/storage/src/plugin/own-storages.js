@@ -5,6 +5,8 @@
 //   to it from then on, so none of them finds the main storage's chests.
 // - When the storage room stands (Base building says so), its chests are entered with their roles: next to
 //   the door two Drop-Off chests, one Bring-To and one Food chest, the rest Storage.
+//   Since 1.29.15 it doesn't have to be finished: once it is shut, the chests that stand are used (ready), and the others come
+//   in as they are placed. Until the dump chests by the door stand, the two nearest to it do that work.
 //   A plan can also say itself which chest does what (Base building's compact room does, with a trash chest too).
 // - One bot of the crew stops building and becomes the storage bot. It looks into every chest once; from
 //   then on the crew takes materials there and drops its finds there.
@@ -53,7 +55,7 @@ const PLENTY = ["cobblestone", "cobbled_deepslate", "stone", "deepslate", "dirt"
 function create({ storages, bots, shared, log = () => {} }) {
   const world = d => String(d || "").replace(/^minecraft:/, "").replace(/^the_/, "") || null;
   const label = b => String(b?.name || b?.title || "New base");
-  const KEY = "own_rooms", roomKey = r => Object.values(r.box || r.door || r.chests[0]).join(",");
+  const KEY = "own_rooms", PART = "own_part", MORE_MS = 10 * 60000, roomKey = r => Object.values(r.box || r.door || r.chests[0]).join(",");
 
   const setting = (st, key) => ask(() => JSON.parse(st.db.prepare("SELECT value FROM settings WHERE key=?").get(key).value));
   const save = (st, key, v) => st.db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, JSON.stringify(v));
@@ -61,29 +63,38 @@ function create({ storages, bots, shared, log = () => {} }) {
   // Enters the chests of rooms that aren't entered yet. Which ones are is kept with the storage, so what is
   // changed by hand later stays, also after a restart. A second storage room only adds Storage chests.
   function enter(st, rooms) {
-    const known = setting(st, KEY) || [], fresh = rooms.filter(r => !known.includes(roomKey(r))); if (!fresh.length) return 0;
+    // A room that isn't finished (ready: it is shut, and some of its chests stand) is entered bit by bit: which chests are in already is kept too (PART).
+    const known = setting(st, KEY) || [], part = setting(st, PART) || {}, had = r => new Set(part[roomKey(r)]?.in || []), fresh = rooms.filter(r => { if (known.includes(roomKey(r))) return false; if (r.done) return true; const p = part[roomKey(r)], n = (r.standing || []).length - (p?.in.length || 0); return n > 0 && (!p || Date.now() - p.at > MORE_MS || n >= 24); }); if (!fresh.length) return 0;
     const add = st.db.prepare("INSERT OR IGNORE INTO chests(name,x,y,z,role,enabled,role_manual,block_type) VALUES(?,?,?,?,?,1,?,?)"), at = st.db.prepare("SELECT id FROM chests WHERE x=? AND y=? AND z=?");
     let n = 0;
     st.db.transaction(() => {
       for (const room of fresh) {
         const count = Object.fromEntries(Object.entries(NAMES).map(([k, v]) => [k, st.db.prepare("SELECT COUNT(*) AS n FROM chests WHERE name=? OR name LIKE ?").get(v, `${v} %`).n])), first = !st.db.prepare("SELECT 1 FROM chests WHERE role='dropoff' LIMIT 1").get();
-        for (const c of roles(pairs(room.chests), room.door)) {
-          if (c.halves.some(h => at.get(h.x, h.y, h.z))) continue;
+        const list = roles(pairs(room.done ? room.chests : room.standing), room.door), old = had(room);
+        // The dump chests by the door don't stand yet: the two nearest to it do that work, and go on doing it.
+        if (first && !list.some(c => c.role === "dropoff")) { const d = room.door || list[0]; for (const c of [...list].filter(c => c.role === "storage").sort((a, b) => Math.hypot(a.x - d.x, a.y - d.y, a.z - d.z) - Math.hypot(b.x - d.x, b.y - d.y, b.z - d.z)).slice(0, list.length > 3 ? 2 : 1)) c.role = "dropoff"; }
+        for (const c of list) {
+          if (c.halves.some(h => old.has(pos(h)))) continue; if (c.halves.some(h => at.get(h.x, h.y, h.z))) continue;
           const kind = c.name || "chest", said = room.chests.some(x => x.role), role = c.role === "trash" ? "ignore" : first || said ? c.role : "storage", name = said && NAMES[c.role];
           n += add.run(name ? `${name}${(count[c.role] = (count[c.role] || 0) + 1) > 1 ? ` ${count[c.role]}` : ""}` : `Auto ${kind} ${c.x},${c.y},${c.z}`, c.x, c.y, c.z, role, role === "storage" ? 0 : 1, kind).changes;
           if (c.role === "trash" && !setting(st, "storage_trash")) save(st, "storage_trash", { enabled: true, method: "chest", chestId: at.get(c.x, c.y, c.z).id, rules: PLENTY.map((item, i) => ({ id: `plenty${i}`, match: "plain", name: item, group: null, fingerprint: null, label: item.replace(/_/g, " "), keep: KEEP })) });
         }
       }
-      save(st, KEY, [...known, ...fresh.map(roomKey)]);
+      const parts = { ...part }; for (const r of fresh) if (r.done) delete parts[roomKey(r)]; else parts[roomKey(r)] = { at: Date.now(), in: r.standing.map(pos) };
+      save(st, KEY, [...known, ...fresh.filter(r => r.done).map(roomKey)]); if (Object.keys({ ...part, ...parts }).length) save(st, PART, parts);
     })();
     return n;
   }
+  // 1.29.18: only the new chests are looked into, and nothing is queued while a scan waits: that one reads them as well.
+  // Before, every few chests that were built queued a full scan: nine at once, and the sorting waited behind them.
+  function lookInto(st) { if (!st.queue.active("scan_all").some(t => t.status === "queued")) st.queue.enqueue("scan_all", { onlyNew: true }); }
   // The crew's bot that is best placed to look after the chests: online, in that world, nearest to the room.
   function choose(members, room) {
     const free = id => !Object.entries(shared().jobs || {}).some(([job, j]) => !["storage", "building"].includes(job) && ask(() => j.has(id), false));   // a job of its own stays
     const live = members.filter(free).map(id => ({ id, bot: ask(() => bots.live(id)) })).filter(x => x.bot?.entity && inWorld(x.bot, room.dimension));
     const p = room.door || room.chests?.[0] || room, d = x => away(x.bot, p);
-    return live.sort((a, b) => d(a) - d(b))[0]?.id ?? null;
+    const full = x => (ask(() => x.bot.inventory.emptySlotCount(), 36) < 9 ? 1 : 0);   // with a full bag it couldn't sort anything
+    return live.sort((a, b) => full(a) - full(b) || d(a) - d(b))[0]?.id ?? null;
   }
 
   // Its home so far is at the way in, which gets a door in the end. So it saves a new one inside the storage
@@ -99,11 +110,20 @@ function create({ storages, bots, shared, log = () => {} }) {
     if (saved) { save(st, "own_home", id); log("info", `${bots.nameOf(id)} has its home in the storage room of ${st.rec.name} now`); }
   }
 
+  // A bot that goes to another base leaves the storage of the one it was at, also when it looked after that: another bot of
+  // that base takes over there (check). -> { ok, was: that storage's name, kept: it was its storage bot } or { ok: false, why }
+  function free(botId, build = null) {
+    const id = Number(botId), rec = storages.list().find(s => s.members.includes(id)); if (!rec || build != null && rec.build === build) return { ok: true, was: null };
+    const kept = rec.storageBotId === id || rec.helpers.includes(id);
+    try { storages.leave(id); } catch (e) { return { ok: false, why: `it looks after the storage of ${rec.name} and is busy with that right now. Try again in a minute, or give that work to another bot on the Storage page (choose ${rec.name} at the top)` }; }
+    log("info", `${bots.nameOf(id)} left ${rec.name} for another base${kept ? ", so somebody else there takes over its storage" : ""}`); return { ok: true, was: rec.name, kept };
+  }
+
   let roomsNow = null, roomsAt = 0;
   const away = (bot, p) => Math.hypot(bot.entity.position.x - p.x, bot.entity.position.y - p.y, bot.entity.position.z - p.z);
   const inWorld = (bot, dimension) => !dimension || world(bot.game?.dimension) === world(dimension);
   // Bots of a crew on its own that stand at this build.
-  const around = rooms => { const room = rooms.find(r => r.done && r.type === "storage"), p = room && (room.door || room.chests?.[0]); return !p ? [] : bots.ids().filter(id => { const bot = bots.live(id); return !!bot?.entity && ask(() => bot.torikAlone(), false) && storages.idOf(id) == null && inWorld(bot, room.dimension) && away(bot, p) < 96; }); };
+  const around = rooms => { const room = rooms.find(r => (r.done || r.ready) && r.type === "storage"), p = room && (room.door || room.chests?.[0]); return !p ? [] : bots.ids().filter(id => { const bot = bots.live(id); return !!bot?.entity && ask(() => bot.torikAlone(), false) && storages.idOf(id) == null && inWorld(bot, room.dimension) && away(bot, p) < 96; }); };
   async function check() {
     const B = shared().building; if (typeof B?.crew !== "function" || typeof B.rooms !== "function") return;
     if (!roomsNow?.length || Date.now() - roomsAt > ROOMS_MS) { roomsNow = ask(() => B.rooms(), []) || []; roomsAt = Date.now(); }
@@ -117,9 +137,10 @@ function create({ storages, bots, shared, log = () => {} }) {
         if (!ids.length) continue;
         id = storages.make({ name: label(crew), dimension: crew.dimension || rooms[0].dimension, at: rooms[0].door || null, build });
       }
+      for (const b of crew.bots?.length ? ids : []) if (storages.idOf(b) !== id && storages.isStorageBot(b)) free(b, build);   // join leaves another storage's own bot where it is
       storages.join(id, ids);
-      const done = rooms.filter(r => r.type === "storage" && r.done && r.chests?.length), room = done[0], st = storages.get(id); if (!room || !st) continue;
-      const added = enter(st, done); if (added) { log("info", `The storage room of ${st.rec.name} stands: ${added} chests entered`); st.queue.enqueue("scan_all", {}); }
+      const done = rooms.filter(r => r.type === "storage" && (r.done && r.chests?.length || r.ready)).sort((a, b) => !!b.done - !!a.done), room = done[0], st = storages.get(id); if (!room || !st) continue;
+      const added = enter(st, done); if (added) { log("info", room.done ? `The storage room of ${st.rec.name} stands: ${added} chests entered` : `The storage room of ${st.rec.name} isn't finished, but ${added} more of its chests stand and are used from now on`); lookInto(st); }
       const now = storages.list().find(s => s.id === id);
       if (now.storageBotId == null) {
         const pick = choose(now.members, room); if (pick == null) continue;
@@ -134,13 +155,14 @@ function create({ storages, bots, shared, log = () => {} }) {
   }
   let busy = false;
   const run = async (changed = false) => { if (changed) roomsNow = null; if (busy) return; busy = true; try { await check(); } catch (e) { log("warn", "Setting up a base's own storage failed; trying again", { error: e.message }); } finally { busy = false; } };
-  return { run, check, enter, choose };
+  return { run, check, enter, choose, free };
 }
 function install(ctx) {
   const live = new Map();
   ctx.bots.onConnect((bot, { id }) => { live.set(id, bot); bot.once?.("end", () => { if (live.get(id) === bot) live.delete(id); }); });
   const own = create({ storages: ctx.storages, shared: () => globalThis.TorikBotShared || {}, log: ctx.log,
     bots: { live: id => live.get(id), ids: () => [...live.keys()], notify: ctx.bots.notify, nameOf: id => ctx.bots.list().find(b => b.id === id)?.name || `Bot ${id}` } });
+  (globalThis.TorikBotShared = globalThis.TorikBotShared || {}).ownStorages = { free: own.free };
   let told = false;
   const listen = () => { const B = globalThis.TorikBotShared?.building; if (!told && typeof B?.onRoomDone === "function") { told = true; B.onRoomDone(() => own.run(true)); } };
   listen(); ctx.schedule.every(EVERY_MS, () => { listen(); return own.run(); });

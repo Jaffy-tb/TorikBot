@@ -18,6 +18,7 @@ const { createCook } = require("./src/cook");
 const { createKitchen } = require("./src/kitchen");
 const lib = require("./src/core-lib");
 const HOME_BLOCKS = 250;
+const ASKS_MS = 3 * 60000;   // a job that called safePoint this recently feeds its bot between its steps
 let stopAll = () => {};
 
 module.exports = {
@@ -37,9 +38,24 @@ module.exports = {
     const kitchen = createKitchen({ config: s.config, shared, read: s.read, write: s.write, foods: () => food.allowedSet(s.config(), [...live.values()].find(b => b?.registry?.foodsByName)), log: (lvl, t) => ctx.log(lvl, `[autoeat] ${t}`) });
     ctx.schedule?.every?.(60000, () => kitchen.check());
     // Food from the chests. When there is only raw food, or the bot has nothing else, it is cooked at a furnace close by.
+    // One trip at a time for each bot (1.5.8): Auto eat's own and one a job asks for (safePoint) sent it two
+    // ways at once, and neither got there. Whoever comes second waits for the first one's food. Not the one
+    // that holds the bot right now (Combat & safety): the other trip stands still until that is done.
+    const trips = new Map();
+    const holds = bot => { try { return !!bot.torikHold && !!bot.torikHoldMine?.(); } catch { return false; } };
+    async function underWay(bot, check = () => {}) {
+      const p = trips.get(bot)?.at(-1); if (!p || holds(bot)) return null;
+      let done = null; p.then(r => { done = { ...r, joined: true }; }, e => { done = { took: 0, joined: true, message: e.message }; });
+      for (;;) { await new Promise(r => setTimeout(r, 50)); if (done) return done; check(); }
+    }
     async function getFood(bot, cfg, o) {
+      const other = await underWay(bot, o.check); if (other) return other;
+      const p = fetchFood(bot, cfg, o), all = trips.get(bot) || []; all.push(p); trips.set(bot, all);
+      try { return await p; } finally { all.splice(all.indexOf(p), 1); if (!all.length && trips.get(bot) === all) trips.delete(bot); }
+    }
+    async function fetchFood(bot, cfg, o) {
       const r = await restocker.restock(bot, cfg, o);
-      if (food.count(bot, cfg) > 0 || !food.rawCount(bot, cfg)) return r;
+      if (o.cook === false || food.count(bot, cfg) > 0 || !food.rawCount(bot, cfg)) return r;
       const c = await cooker.cook(bot, cfg, { say: o.say, check: o.check, skip: o.skip });
       return c.cooked ? { ...r, took: (r.took || 0) + c.cooked, cooked: c.cooked, have: food.count(bot, cfg), message: c.message } : { ...r, message: `${r.message}; ${c.message}` };
     }
@@ -61,6 +77,7 @@ module.exports = {
     }
     // Out of food: get some, pausing the job around it. Returns { took, message } or
     // { delegated } (the job makes its own trip) or { deferred } (busy; try later).
+    const asked = new WeakMap();   // bot -> when its job last called safePoint
     async function foodTrip(id, bot, reason) {
       const sh = shared(), ctrl = sh.controller, mine = jobsOf(id), tell = say(id);
       for (const { j, label } of mine) {
@@ -84,23 +101,16 @@ module.exports = {
       if (busyWith) {
         // Starving and the job hasn't topped it up: take food close by at a quiet moment
         // (no window open, not walking), without leaving for /home.
-        const cfg = s.config();
-        if (bot.food <= cfg.starveAt) {
-          if (!await quietMoment(bot, 30000)) return { deferred: true, message: `busy with ${busyWith}, never quiet long enough to get food` };
-          tell(`starving (food ${bot.food}/20) while busy with ${busyWith}; taking food close by`, "alert");
-          const r = await restocker.restock(bot, cfg, { travel: false, say: tell, check: checkFor(id, bot) });
-          if (r.took) return r;
-          // 2026-12-21: a trading bot got down to health 1, food 0 in the villager hall: the
-          // trade run kept it busy and no food chest was in reach from there. Starving for real
-          // (food 2 or less, or health 6 or less): /home for food anyway; a job run is worth
-          // less than the bot.
-          if (bot.food <= 2 || (bot.health ?? 20) <= 6) {
-            tell(`starving (food ${bot.food}/20, health ${Math.round(bot.health ?? 20)}/20) and no food close by; going home for food even though it's busy with ${busyWith}`, "alert");
-            const t = await restocker.restock(bot, cfg, { travel: true, say: tell, check: checkFor(id, bot) });
-            if (t.took) return t;
-            return { deferred: true, message: `busy with ${busyWith}; no food close by or at home (${t.message})` };
-          }
-          return { deferred: true, message: `busy with ${busyWith}; nothing close by (${r.message})` };
+        const cfg = s.config(), dying = food.dying(bot), check = checkFor(id, bot);
+        if (bot.food <= cfg.starveAt || dying) {
+          const other = await underWay(bot, check); if (other) return other;
+          // 1.5.8: Combat & safety can make the job wait meanwhile. Else a job that asks for food between its
+          // steps gets it there: a trip next to a job that goes on walking leads nowhere.
+          const hold = typeof sh.combat?.holdFor === "function";
+          if (!hold && Date.now() - (asked.get(bot) || 0) < ASKS_MS) return { deferred: true, message: `busy with ${busyWith}; gets food between its steps` };
+          if (!await quietMoment(bot, dying && hold ? 5000 : 30000) && !(dying && hold)) return { deferred: true, message: `busy with ${busyWith}, never quiet long enough to get food` };
+          const r = hold ? await sh.combat.holdFor(id, () => starving(id, bot, cfg, busyWith, tell, () => { check(); if (!holds(bot)) throw Object.assign(new Error("something more urgent took over"), { cancelled: true }); })) : await starving(id, bot, cfg, busyWith, tell, check);
+          return r || { deferred: true, message: `busy with ${busyWith}, and Combat & safety has the bot` };
         }
         return { deferred: true, message: `busy with ${busyWith}; gets food between steps or when it's done` };
       }
@@ -118,6 +128,22 @@ module.exports = {
         lease?.release?.();
         if (pausedByMe) { try { if (pausedByMe.j.has(id)) { tell(`back to ${pausedByMe.label}`); pausedByMe.j.resume(id, { back }); } } catch (e) { ctx.log("warn", `[autoeat] resuming ${pausedByMe.label} failed: ${e.message}`); } }
       }
+    }
+
+    // The trip of a bot that starves in the middle of a job.
+    async function starving(id, bot, cfg, busyWith, tell, check) {
+      const o = { say: tell, check, cook: false }, ate = async r => { await eaters.get(id)?.eatToFull(); return r; };
+      tell(`starving (food ${bot.food}/20) while busy with ${busyWith}; taking food close by`, "alert");
+      const r = await getFood(bot, cfg, { ...o, travel: false });
+      if (r.took || r.raw) return ate(r);
+      // 2026-12-21: a trading bot got down to health 1, food 0 in the villager hall: the
+      // trade run kept it busy and no food chest was in reach from there. Starving for real
+      // (food 2 or less, or health 6 or less): /home for food anyway; a job run is worth
+      // less than the bot.
+      if (!food.dying(bot)) return { deferred: true, message: `busy with ${busyWith}; nothing close by (${r.message})` };
+      tell(`starving (food ${bot.food}/20, health ${Math.round(bot.health ?? 20)}/20) and no food close by; going home for food even though it's busy with ${busyWith}`, "alert");
+      const t = await getFood(bot, cfg, { ...o, travel: true });
+      return t.took || t.raw ? ate(t) : { deferred: true, message: `busy with ${busyWith}; no food close by or at home (${t.message})` };
     }
 
     // No window open, nothing in use, not walking or digging, for 2 s in a row (up to maxMs).
@@ -148,6 +174,7 @@ module.exports = {
       eaters.get(id)?.stop();
       const e = createEater({ bot, config: s.config, enabled: () => s.enabled(id),
         trip: reason => foodTrip(id, bot, reason),
+        seize: async fn => { const c = shared().combat; return typeof c?.holdFor === "function" ? c.holdFor(id, fn) : null; },
         skip: () => storageBotHere(id) ? "the storage bot eats between its storage tasks (storage plugin, with these rules)" : null,
         atRest: () => restsHere(id, bot),
         notify: (text, kind) => ctx.bots.notify(id, text, kind),
@@ -161,11 +188,11 @@ module.exports = {
       bot.once("end", () => { if (live.get(b.id) !== bot) return; live.delete(b.id); eaters.get(b.id)?.stop(); eaters.delete(b.id); });
     });
 
-    // Whether a storage bot has ready food in its bag or its chests. Asked for every item it looks at, so kept for a while.
+    // Whether a storage bot has ready food in its bag or in a chest it may take food from. Asked for every item it looks at, so kept for a while.
     const ready = new Map();
     function readyFor(id, bot, cfg) {
       const c = ready.get(id); if (c && Date.now() < c.until) return c.yes;
-      let yes = false; try { yes = !!bot && (food.count(bot, cfg) > 0 || restocker.storageFood(bot, cfg).length > 0); } catch {}
+      let yes = false; try { yes = !!bot && (food.count(bot, cfg) > 0 || restocker.readyNear(bot, cfg)); } catch {}
       ready.set(id, { yes, until: Date.now() + 30000 }); return yes;
     }
 
@@ -212,9 +239,12 @@ module.exports = {
       safePoint: async (bot, { say: talk, travel = false } = {}) => {
         const id = idOf(bot), e = eaterOf(bot);
         if (id == null || !e || !s.enabled(id) || storageBotHere(id) || bot.currentWindow) return { ok: true };
-        const cfg = s.config(), tell = talk || say(id);
+        const cfg = s.config(), tell = talk || say(id); asked.set(bot, Date.now());
+        // Auto eat's own trip is under way: the job waits here until the bot is back from it.
+        try { await underWay(bot, checkFor(id, bot)); } catch { return { ok: true }; }
         if (food.count(bot, cfg) === 0 && cfg.carry > 0) {
-          try { const r = await getFood(bot, cfg, { travel, say: tell, check: checkFor(id, bot) }); if (r.took) tell(r.message); else if (food.wants(bot, cfg)) tell(`out of food: ${r.message}`, "alert"); }
+          // Close to starving it may also go /home for food: the job is worth less than the bot.
+          try { const r = await getFood(bot, cfg, { travel: travel || food.dying(bot), say: tell, check: checkFor(id, bot) }); if (r.took) tell(r.message); else if (food.wants(bot, cfg)) tell(`out of food: ${r.message}`, "alert"); }
           catch (err) { if (!err.cancelled) tell(`couldn't get food: ${err.message}`, "alert"); }
         }
         if (food.wants(bot, cfg)) await e.eatToFull();
@@ -227,7 +257,8 @@ module.exports = {
         // than to stop working.
         const raw = n => food.isRaw(n, cfg) && readyFor(id, bot, cfg);
         const exclusions = food.allFoods(bot).filter(n => !set.has(n) || food.GOLDEN.has(n) || raw(n));
-        return { enabled: s.enabled(id), threshold: cfg.eatAt, exclusions, useStorage: !!cfg.useStorage, carry: Math.max(1, Math.min(cfg.carry || 16, 64)) };
+        // raw: what a Food chest gets only when there is nothing ready to eat.
+        return { enabled: s.enabled(id), threshold: cfg.eatAt, exclusions, raw: food.allFoods(bot).filter(n => food.isRaw(n, cfg)), useStorage: !!cfg.useStorage, carry: Math.max(1, Math.min(cfg.carry || 16, 64)) };
       }
     };
 

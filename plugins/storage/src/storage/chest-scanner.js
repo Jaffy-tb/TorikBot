@@ -31,29 +31,61 @@ async function scanOne(chest) {
   return { chestId: chest.id, name: chest.name, detectedName: updated.detected_name, role: updated.role, stacks: items.length, items: items.reduce((n, item) => n + item.count, 0) };
 }
 
-async function scanAll(report=()=>{}) {
-  const chests = registry.list().filter(c => c.enabled && c.role !== "ignore");
-  if (!chests.length) throw new Error("No chests are registered yet. Use Discover & Scan Base to find nearby containers automatically.");
-  const results = [];
-  report({phase:"inventory",done:0,total:chests.length,scanned:0,failed:0});
-  for (const chest of chests) {
-    report({phase:"inventory",done:results.length,total:chests.length,scanned:results.filter(r=>r.status==="scanned").length,failed:results.filter(r=>r.status==="failed").length,stage:"Approaching container",current:chest.detected_name||chest.name});
-    await require("../automation/food").checkpoint(getBotOrThrow(),{allowUnavailable:true});
-    try { results.push({ ...await scanOne(chest), status: "scanned" }); }
-    catch (err) {
-      if(err instanceof cancellation.CancelledError)throw err;
-      if(require("../host/connection").getState().status!=="online"||/No safe hotbar slot|Safe held item could not be verified|Cannot verify safe held item/.test(err.message))throw err;
-      results.push({ chestId: chest.id, name: chest.name, status: "failed", error: err.message });
-      log("warn", `Could not scan ${chest.name}`, { chestId: chest.id, error: err.message });
-    }
-    report({phase:"inventory",done:results.length,total:chests.length,scanned:results.filter(r=>r.status==="scanned").length,failed:results.filter(r=>r.status==="failed").length});
-    await cancellation.sleep(require('../config/speed').profile().scanDelayMs);
-  }
-  const scanned=results.filter(r=>r.status==="scanned").length,failed=results.length-scanned;
-  return {discovered:0,scanned,failed,complete:failed===0,results,message:`${failed?"Partial scan":"Scan complete"}: ${scanned} scanned, ${failed} failed`};
+// 1.29.18: a scan of a big storage takes a while (some 25 chests a minute), and what is put into the
+// Drop-Off chests meanwhile counts nowhere until it is sorted. So a scan stops between two chests when a
+// sort waits (stop, plugin/tasks.js) and goes on with the rest after it.
+const LEG_MS = 10000;   // so much gets done at least before it stops again
+const online = () => require("../host/connection").getState().status === "online";
+const fatal = err => err instanceof cancellation.CancelledError || !online() || /No safe hotbar slot|Safe held item could not be verified|Cannot verify safe held item/.test(err.message);
+// Takes the chest nearest to the bot out of the list; one that didn't open a moment ago comes last: the
+// scan isn't held up by it, and it gets its try all the same.
+function takeNearest(list, bot) {
+  const shut = require("./shut-chests"), p = bot.entity.position, far = c => { const d = p ? Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) : 0; return (Number.isFinite(d) ? d : 0) + (shut.resting(c) ? 1e9 : 0); };
+  let best = 0, at = Infinity; list.forEach((c, i) => { const d = far(c); if (d < at) { at = d; best = i; } });
+  return list.splice(best, 1)[0];
 }
 
-async function discoverAndScan(radius = settings.defaultScanRadius, report=()=>{}) {
+// payload: {} every chest; { onlyNew } those nobody has looked into yet; { chestIds, scanned, failed } the rest of
+// a scan that stopped for a sort. Chests that are entered while it runs are read too.
+async function scanAll(report=()=>{}, { payload = {}, stop = () => false } = {}) {
+  const shut = require("./shut-chests"), onlyNew = payload?.onlyNew === true, rest = Array.isArray(payload?.chestIds) ? new Set(payload.chestIds.map(Number)) : null;
+  const usable = c => c.enabled && c.role !== "ignore", unread = c => usable(c) && !c.last_scanned_at && !shut.resting(c);
+  const failed = Array.isArray(payload?.failed) ? [...payload.failed] : [], known = new Set(failed.map(f => f.chestId)), results = [];
+  let scanned = Number(payload?.scanned) || 0;
+  const all = registry.list(), todo = all.filter(c => !known.has(c.id) && (rest ? usable(c) && rest.has(c.id) || unread(c) : onlyNew ? unread(c) : usable(c)));
+  if (!todo.length && !rest) {
+    if (onlyNew) return { discovered: 0, scanned: 0, failed: 0, complete: true, results, message: "No new chests to look into" };
+    throw new Error("No chests are registered yet. Use Discover & Scan Base to find nearby containers automatically.");
+  }
+  for (const c of rest || onlyNew ? todo : all) known.add(c.id);
+  const started = Date.now(), tell = more => report({phase:"inventory",done:scanned+failed.length,total:scanned+failed.length+todo.length+(more?.current?1:0),scanned,failed:failed.length,...more});
+  tell();
+  while (todo.length) {
+    const ran = Date.now() - started;
+    if (results.length && ran >= LEG_MS && stop(ran)) {
+      const next = { ...(onlyNew ? { onlyNew } : {}), chestIds: todo.map(c => c.id), scanned, failed };
+      return { discovered: 0, scanned, failed: failed.length, complete: false, paused: true, next, results, message: `Paused for the Drop-Off chests: ${scanned} scanned, ${failed.length} failed, ${todo.length} to go` };
+    }
+    const chest = takeNearest(todo, getBotOrThrow());
+    tell({stage:"Approaching container",current:chest.detected_name||chest.name});
+    await require("../automation/food").checkpoint(getBotOrThrow(),{allowUnavailable:true});
+    try { results.push({ ...await scanOne(chest), status: "scanned" }); scanned++; }
+    catch (err) {
+      if (fatal(err)) throw err;
+      results.push({ chestId: chest.id, name: chest.name, status: "failed", error: err.message }); failed.push({ chestId: chest.id, name: chest.name });
+      log("warn", `Could not scan ${chest.name}`, { chestId: chest.id, error: err.message });
+    }
+    for (const c of registry.list()) if (!known.has(c.id) && unread(c)) { known.add(c.id); todo.push(c); }
+    tell();
+    await cancellation.sleep(require('../config/speed').profile().scanDelayMs);
+  }
+  return {discovered:0,scanned,failed:failed.length,complete:failed.length===0,results,message:`${failed.length?"Partial scan":"Scan complete"}: ${scanned} scanned, ${failed.length} failed${namesOf(failed)}`};
+}
+
+// Which chests didn't open, for the message.
+function namesOf(failed){const l=failed.map(r=>`${r.name||"a chest"} (#${r.chestId})`);return l.length?`: ${l.slice(0,5).join(", ")}${l.length>5?` and ${l.length-5} more`:""}`:"";}
+
+async function discoverAndScan(radius = settings.defaultScanRadius, report=()=>{}, { stop = () => false } = {}) {
   const bot = getBotOrThrow();
   const safeRadius = Math.max(8, Math.min(128, Math.floor(Number(radius) || settings.defaultScanRadius)));
   report({phase:"discovery",stage:"Checking position and loaded terrain",done:0,total:null,found:0,failed:0});
@@ -86,26 +118,23 @@ async function discoverAndScan(radius = settings.defaultScanRadius, report=()=>{
 
   log("info", `Discovered ${discovered.length} containers; beginning inventory scan`, { radius: safeRadius });
 
-  const results = [];
+  const results = [], started = Date.now();
+  let next = null;
   const remaining = discovered.filter(c=>c.enabled && c.role!=="ignore");
   const scanTotal=remaining.length;
   const ignored=discovered.length-scanTotal;
   report({phase:"inventory",done:0,total:scanTotal,scanned:0,failed:0,skippedWaypoints:discovery.skippedWaypoints});
-  for (let i = 0; remaining.length; i++) {
+  while (remaining.length) {
+    // The rest is read by a scan of its own, after the sort that waits (scanAll).
+    const ran = Date.now() - started;
+    if (results.length && ran >= LEG_MS && stop(ran)) { next = { chestIds: remaining.map(c => c.id), scanned: results.filter(r => r.status === "scanned").length, failed: results.filter(r => r.status === "failed").map(r => ({ chestId: r.chestId, name: r.name })) }; break; }
     await require("../automation/food").checkpoint(bot,{allowUnavailable:true});
-    const current = bot.entity.position;
-    remaining.sort((a, b) => {
-      const da = Math.hypot(a.x - current.x, a.y - current.y, a.z - current.z);
-      const db = Math.hypot(b.x - current.x, b.y - current.y, b.z - current.z);
-      return da - db;
-    });
-    const chest = remaining.shift();
+    const chest = takeNearest(remaining, bot);
     report({phase:"inventory",done:results.length,total:scanTotal,scanned:results.filter(r=>r.status==="scanned").length,failed:results.filter(r=>r.status==="failed").length,stage:"Approaching container",current:chest.detected_name||chest.name,skippedWaypoints:discovery.skippedWaypoints});
     try {
       results.push({ ...await scanOne(chest), status: "scanned" });
     } catch (err) {
-      if(err instanceof cancellation.CancelledError)throw err;
-      if(require("../host/connection").getState().status!=="online"||/No safe hotbar slot|Safe held item could not be verified|Cannot verify safe held item/.test(err.message))throw err;
+      if (fatal(err)) throw err;
       results.push({ chestId: chest.id, name: chest.name, status: "failed", error: err.message });
       log("warn", `Could not scan discovered container ${chest.name}`, { chestId: chest.id, coordinates: `${chest.x},${chest.y},${chest.z}`, error: err.message });
     }
@@ -114,6 +143,7 @@ async function discoverAndScan(radius = settings.defaultScanRadius, report=()=>{
   }
   const scanned = results.filter(r => r.status === "scanned").length;
   const failed = results.length - scanned;
+  if (next) return { radius: safeRadius, ...discovery, complete: false, paused: true, next, discovered: discovered.length, scanned, failed, ignored, results, message: `Discovered ${discovered.length}, inventoried ${scanned} so far, failed ${failed}. The Drop-Off chests are sorted first, then the other ${remaining.length} are read.` };
   log("info", `Base chest scan complete: ${scanned} scanned, ${failed} failed`, { discovered: discovered.length, radius: safeRadius });
   const complete = discovery.skippedWaypoints === 0 && failed === 0;
   const message = complete
@@ -122,4 +152,4 @@ async function discoverAndScan(radius = settings.defaultScanRadius, report=()=>{
   return { radius: safeRadius, ...discovery, complete, discovered: discovered.length, scanned, failed, ignored, results, message };
 }
 
-module.exports = { scanOne, scanAll, discoverAndScan };
+module.exports = { scanOne, scanAll, discoverAndScan, LEG_MS };

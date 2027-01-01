@@ -81,6 +81,34 @@ function sortFirst(elapsed = Infinity) {
   return null;
 }
 
+// 1.29.19: a scan of a big storage takes many minutes, and what the bot carries is out of everybody's reach for
+// that long. So it starts with an empty bag, also when it goes on after a sort or a restart. A sort that failed
+// right before it leaves its transfer open; until that is cleaned up the bot neither unloads nor eats. Live
+// (2026-12-31) a bot scanned 557 chests like that, hungry, with the crew's quartz and pistons in its bag.
+// Reading the chests works either way, so what can't be put away doesn't stop the scan.
+const LONG_SCANS = ['scan_all', 'discover_scan'];
+async function emptyForScan(task, report) {
+  const recovery = require('../automation/sort-recovery'), selfSort = require('../automation/self-sort');
+  const attempt = async (what, fn) => { try { return await fn(); } catch (e) { cancellation.check(); if (e instanceof cancellation.CancelledError) throw e; log('warn', `Task #${task.id}: ${what} before the scan didn't work`, { error: e.message }); return false; } };
+  let unloaded = false;
+  const cleanUp = async () => {   // the strict look first (sorting only), then the lenient one, as before a sort
+    for (let i = 0; i < 3 && hold(); i++) {
+      if (recovery.leftover?.()) recovery.markLeftover?.();
+      if (!recovery.canAutoRecover?.()) return;
+      unloaded = !!await attempt('cleaning up an earlier transfer', () => recovery.recoverAndUnload(conn.getBot(), report));
+      if (hold() && !restartHold()) recovery.markAttempted?.();
+    }
+  };
+  await cleanUp();
+  const storage = () => registry.list().some(c => c.enabled && c.role === 'storage' && c.last_scanned_at);
+  if (!unloaded && !hold() && settings.autoEmptyInventory && storage() && selfSort.hasCargo(conn.getBot())) {
+    await attempt('emptying the bag', () => selfSort.sortOwnInventory(conn.getBot(), report));
+    await cleanUp();
+  }
+  const bot = conn.getBot();
+  if (bot?.currentWindow || bot?.inventory?.selectedItem) throw Error('An earlier transfer left a container open or an item on the cursor; the scan can\'t start');
+}
+
 function prepared(type, handler) {
   return async (payload, task, report) => {
     let bot = conn.getBot();
@@ -106,6 +134,7 @@ function prepared(type, handler) {
       if (type === 'deliver' && r?.taskId === task.id && r.delivered) payload = { ...payload, alreadyDelivered: (Number(payload.alreadyDelivered) || 0) + r.delivered };
     }
     if (BLOCKED_BY_HOLD.includes(type) && hold()) throw Error('An earlier transfer could not be cleaned up after 3 tries (see the Activity Log); it is tried again 10 minutes after the last try, or use Recover Sorting on the Task Queue page');
+    if (LONG_SCANS.includes(type)) { await emptyForScan(task, report); cancellation.check(); bot = conn.getBot(); }
     const execute = async () => {
       // Free inventory before hunger restock or new pickup/delivery operations.
       if (EMPTY_INVENTORY_FIRST.includes(type)) {
@@ -134,6 +163,18 @@ function define(type, handler, options = {}) {
   tasks.register(type, prepared(type, handler), { pauseOnCancel: PAUSE_ON_CANCEL.includes(type), resume: RESUME.includes(type) || undefined, ...share, ...options });
 }
 
+// Scans that wait although the one that starts now reads the same chests: up to 1.29.17 a base's own storage
+// queued one full scan for every few chests that were built.
+const scanPayload = t => { try { return JSON.parse(t.payload || '{}') || {}; } catch { return {}; } };
+function dropCovered(payload, task) {
+  const full = !payload?.onlyNew && !payload?.chestIds;
+  const extra = tasks.active('scan_all').filter(t => t.status === 'queued' && t.id !== task?.id && (full ? !scanPayload(t).chestIds : scanPayload(t).onlyNew && !scanPayload(t).chestIds));
+  let n = 0; for (const t of extra) n += db.prepare("UPDATE tasks SET status='cancelled',error=?,completed_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").run('Not needed: the scan that runs now reads those chests too', t.id).changes;
+  if (n) log('info', `Dropped ${n} waiting chest scan${n > 1 ? 's' : ''}: the one that starts now reads those chests too`);
+}
+// A scan of the whole storage that waits or runs. One that only looks into new chests doesn't count.
+const fullScan = () => tasks.active(['discover_scan', 'scan_all']).find(t => !scanPayload(t).onlyNew);
+
 function registerTasks() {
   const food = require('../automation/food');
   const scanner = require('../storage/chest-scanner');
@@ -149,8 +190,10 @@ function registerTasks() {
 
   define('scan_chest', async (payload, task, report) => { report({phase:"inventory",stage:"Checking hunger and chest",done:0,total:1,scanned:0,failed:0}); await food.checkpoint(conn.getBot(),{allowUnavailable:true}); const result=await scanner.scanOne(registry.list().find(c => c.id === Number(payload.chestId)));report({phase:"inventory",done:1,total:1,scanned:1,failed:0});return result; });
   define('auto_eat', async()=>{await food.idle(conn.getBot());return {message:food.getStatus().message};});
-  define('scan_all', (payload,task,report) => scanner.scanAll(report));
-  define('discover_scan', (payload,task,report) => scanner.discoverAndScan(payload.radius,report));
+  // 1.29.18: a scan stops between two chests for a waiting Drop-Off sort; the rest of it is queued behind that.
+  const carryOn = r => { if (r?.next) { cancellation.check(); tasks.enqueue('scan_all', r.next); delete r.next; } return r; };
+  define('scan_all', async (payload,task,report) => { dropCovered(payload, task); return carryOn(await scanner.scanAll(report, { payload, stop: dropoffWaiting })); });
+  define('discover_scan', async (payload,task,report) => carryOn(await scanner.discoverAndScan(payload.radius,report,{ stop: dropoffWaiting })));
   // What a sort couldn't move (no room) stays in the dump: don't let that hold up trash & compacting.
   const remember = fn => async (...a) => { try { return await fn(...a); } finally { state.dropLeftAfterSort = dropoffPending(); warnIfFull(); } };
   define('sort_dropoff', remember(sortDropoff), { priority: 0 });
@@ -371,4 +414,4 @@ function afterRestart() {
   if (owners.size) log('info', marked ? 'A storage transfer was interrupted by the restart; it is cleaned up as soon as the storage bot is online' : 'A shulker box was left out before the restart; the storage bot fetches it once online');
 }
 
-module.exports = { dropoffFreeSlots, lanes, forLane, LANES_ANY, EXCLUSIVE, othersCover, dropoffWaiting, registerTasks, tick, dropoffMonitor, prepared, hold, state, sortFirst, afterRestart, RESUME, resumeDelivery };
+module.exports = { fullScan, dropoffFreeSlots, lanes, forLane, LANES_ANY, EXCLUSIVE, othersCover, dropoffWaiting, registerTasks, tick, dropoffMonitor, prepared, hold, state, sortFirst, afterRestart, RESUME, resumeDelivery };

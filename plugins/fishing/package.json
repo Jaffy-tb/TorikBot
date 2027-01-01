@@ -1,6 +1,6 @@
 {
   "name": "torikbot-fishing",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "private": true,
   "description": "Auto fishing, and Server AFK fishing (warp, cast once, let the server fish).",
   "main": "index.js",

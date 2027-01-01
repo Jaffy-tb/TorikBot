@@ -3,7 +3,7 @@
 const { Vec3 } = require("vec3");
 function addBenches(world, server, { ms = 40 } = {}) {
   const { registry, players } = world, Item = require("prismarine-item")(registry), windows = require("prismarine-windows")(registry), ovens = new Map(), byId = n => registry.itemsByName[n].id;
-  const SM = { raw_iron: "iron_ingot", sand: "glass", cobblestone: "stone", stone: "smooth_stone" }, log = { opened: [], crafted: {}, left: 0 }; let ids = 1;
+  const SM = { raw_iron: "iron_ingot", sand: "glass", cobblestone: "stone", stone: "smooth_stone", beef: "cooked_beef", porkchop: "cooked_porkchop", mutton: "cooked_mutton", chicken: "cooked_chicken", rabbit: "cooked_rabbit", cod: "cooked_cod", salmon: "cooked_salmon", potato: "baked_potato", clay: "terracotta", cactus: "green_dye" }, log = { opened: [], crafted: {}, left: 0 }; let ids = 1;
   const recipes = Object.values(registry.recipes).flat();
   function result(slots, side) {
     const g = []; for (let y = 0; y < side; y++) g.push(Array.from({ length: side }, (_, x) => slots[1 + y * side + x]?.type ?? null));
@@ -31,6 +31,7 @@ function addBenches(world, server, { ms = 40 } = {}) {
     },
     click(p, q) {
       const o = state(p); if (q.windowId !== o.w.id) return; const { w } = o; load(p, o); const side = o.kind === "crafting" ? 3 : 2, bench = o.kind !== "furnace", last = side * side;
+      if (q.mode === 0 && q.slot === -999 && w.selectedItem) world.threw(p, w.selectedItem.name, q.mouseButton === 1 ? 1 : w.selectedItem.count);
       if (q.mode !== 5) {
         if (bench) w.slots[0] = result(w.slots, side);
         if (bench && q.slot === 0) {

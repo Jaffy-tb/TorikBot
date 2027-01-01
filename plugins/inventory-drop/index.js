@@ -23,6 +23,8 @@ module.exports = {
     const live = new Map();     // bot id -> mineflayer bot, while connected
     const running = new Map();  // bot id -> description of the drop in progress
     const goals = ctx.bot.goals;
+    // A bot that may glide on long trips (core rc.192) keeps its elytra and rockets.
+    const flies = (id, item) => { try { return !!globalThis.TorikBotShared?.elytra?.keeps?.(id, item); } catch { return false; } };
     // Jobs from other plugins that registered in TorikBotShared.jobs (Mob farm, ...):
     // { label, has(id), dumpTrip(id, reason) -> promise|null, requestTrip(id) -> bool, keep?(item) }.
     const extraJobs = () => Object.entries(globalThis.TorikBotShared?.jobs || {});
@@ -61,14 +63,14 @@ module.exports = {
       running.set(id, mode);
       try {
         const result = await dropInventory(bot, {
-          mode, player, radius: cfg.radius, keepFood: cfg.keepFood, keep: storage ? cfg.keepItems : [...cfg.keepItems, ...TOOL_PATTERNS], goals,
+          mode, player, radius: cfg.radius, keepFood: cfg.keepFood, keep: storage ? cfg.keepItems : [...cfg.keepItems, ...TOOL_PATTERNS, ...(flies(id, { name: "firework_rocket" }) ? ["firework_rocket"] : [])], goals,
           isTrusted: s.isTrusted, relaxedHand: !storage,
           // Not the storage bot: only the named dump chest (e.g. the storage bot's "dumpchest"),
           // walking to it if it's within 128 blocks.
           dumpChest: !storage && (named(cfg) || yourChests() || inOwn(id)) ? async () => {
             const keepFoodNames = bot.registry?.foodsByName || {}, kept = keepMatcher(cfg.keepItems);
             const r = await dumpNear(bot, { cfg, search: 128, goals, dropoffs: () => s.dropoffs(id), namedChests: s.namedChests, remember: s.remember,
-              keep: i => (cfg.keepFood && !!keepFoodNames[i.name]) || kept(i.name) || TOOL.test(i.name),   // tools, weapons, armour always stay (the owner)
+              keep: i => (cfg.keepFood && !!keepFoodNames[i.name]) || kept(i.name) || TOOL.test(i.name) || flies(id, i),   // tools, weapons, armour always stay (the owner)
               walk: (goal, description, ms) => walkFree(bot, goal, ms),
               check: () => { if (live.get(id) !== bot) throw new Error("Bot disconnected"); } });
             return { stored: r.stored, where: named(cfg) ? `"${named(cfg)}"` : inOwn(id) ? "the Drop-Off chest" : "your chest" };
@@ -93,7 +95,7 @@ module.exports = {
       const kept = keepMatcher(cfg.keepItems), foods = bot.registry?.foodsByName || {}, job = jobOf(id), junk = new Set(s.fishingJunk());
       return i => (cfg.keepFood && !!foods[i.name]) || kept(i.name)
         || (job === "fishing" && (i.name === "fishing_rod" || junk.has(i.name)))
-        || TOOL.test(i.name)   // every dumping bot keeps its tools, weapons and armour, job or not (the owner)
+        || TOOL.test(i.name) || flies(id, i)   // every dumping bot keeps its tools, weapons and armour, job or not (the owner)
         || (!!job && !!globalThis.TorikBotShared?.jobs?.[job]?.keep?.(i, id));
     }
     async function trip(id, bot, reason = "you asked it to", { travel = false, dump = null } = {}) {

@@ -241,7 +241,7 @@ async function craftStep(bot, w, step, times, opts = {}) {
   // Anything left in the grid from before is put back first.
   await c.sync();
   if (!reopened && bot.__syncMiss) await reopen("the server doesn't answer clicks in the inventory");
-  // With a full bag it has nowhere to go and spoils the recipe (live, 2026-12-29: 2 planks from a
+  // With a full bag it has nowhere to go and spoils the recipe (2 planks from a
   // button in slot 3, so a log gave no planks, over and over).
   const others = (opts.gridSlots || [1, 2, 3, 4, 5, 6, 7, 8, 9]).filter(s => !grid.includes(s)), leftOver = () => others.some(s => w.slots[s]);
   await c.clearGrid(others);
@@ -253,7 +253,9 @@ async function craftStep(bot, w, step, times, opts = {}) {
     // caps how many one shift-click crafts. The other cells may take whole stacks with a single
     // swap, as long as enough of that item stays for the later cells that use it too. Extra
     // items left in the grid are used next time or put back at the end.
-    const inInv = names => names.reduce((n, x) => n + c.count(x), 0);
+    // Only what goes into a cell: with one paper of the server's own in the bag as well, the second cell took both that were left and the
+    // third got none, so no book was ever made ("ran out of Paper after 0 Book", 2026-12-31).
+    const inInv = names => c.inv().reduce((n, s) => n + (names.some(x => isMatch(w.slots[s], x)) ? w.slots[s].count : 0), 0);
     for (const [ci, cell] of step.cells.entries()) {
       let max = k;
       if (ci > 0) {

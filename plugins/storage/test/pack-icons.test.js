@@ -85,8 +85,8 @@ test('lookOf reads components; URLs carry only clean look data', () => {
   assert.deepEqual(lookOf(d), { model: 'shop:gem', cmd: { floats: [1], strings: ['1'], flags: [] } });
   assert.deepEqual(lookOf({ components: [{ type: 'custom_model_data', data: 4 }] }), { cmd: { floats: [4], strings: [], flags: [] } });
   assert.equal(lookOf({ components: [{ type: 'damage', data: 3 }] }), null);
-  assert.match(iconUrl('slime_ball', null, lookOf(d)), /\?v=19&look=%7B/);
-  assert.equal(iconUrl('stone', null, null), '/api/icons/stone?v=19');
+  assert.match(iconUrl('slime_ball', null, lookOf(d)), /\?v=20&look=%7B/);
+  assert.equal(iconUrl('stone', null, null), '/api/icons/stone?v=20');
   assert.equal(cleanLook('{"model":"../../etc"}'), null);
   assert.equal(cleanLook('x'.repeat(700)), null);
 });
@@ -156,4 +156,75 @@ test('pack capture saves the server pack once and skips bad answers', async t =>
   await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(asked, ['https://packs.example/r.zip']); assert.match(warned[0], /the VPN is down/);
   assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+test('a pack that a proxy refuses: every bot tries it once, and it is said once', async t => {
+  const dir = tmp(t); const prev = process.env.DB_PATH; process.env.DB_PATH = path.join(dir, 'storage.db');
+  t.after(() => { if (prev === undefined) delete process.env.DB_PATH; else process.env.DB_PATH = prev; });
+  const cap = require('../src/storage/pack-capture'), zip = makeZip({ 'assets/minecraft/items/a.json': {} }), said = [], asked = [], direct = t.mock.method(globalThis, 'fetch', async () => { throw new Error('from this computer itself'); });
+  const join = (id, works, url = 'https://packs.example/refused.zip') => { const on = {}; cap.watch({ _client: { on: (n, fn) => { on[n] = fn; } }, torikFetch: async () => { asked.push(id); await new Promise(r => setTimeout(r, 5)); if (!works) throw new Error("Proxy one doesn't allow this connection"); return { ok: true, headers: new Map(), arrayBuffer: async () => zip }; } },
+    { id, hidden: true, log: (l, m) => said.push(m) }); on.add_resource_pack({ url }); };
+  for (let k = 0; k < 3; k++) for (const id of [1, 2]) join(id, false);
+  await new Promise(r => setTimeout(r, 60)); join(1, false); await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(asked, [1, 2]); assert.equal(said.length, 1); assert.match(said[0], /doesn't allow this connection/);
+  join(3, true); join(4, true); await new Promise(r => setTimeout(r, 40));   // another bot's proxy does allow it
+  assert.deepEqual(asked, [1, 2, 3]); assert.equal(said.length, 2); assert.match(said[1], /^Saved/);
+  join(1, false, 'https://packs.example/other.zip'); await new Promise(r => setTimeout(r, 20)); assert.equal(asked.length, 4, 'a new pack is tried again');
+  assert.equal(direct.mock.callCount(), 0);
+});
+
+const R = require('../src/storage/pack-render');
+const solid = (w, h, at) => { const px = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(at(x, y), (y * w + x) * 4); return { w, h, px }; };
+const RED = [255, 0, 0, 255], BLUE = [0, 0, 255, 255], GREEN = [0, 255, 0, 255], NONE = [0, 0, 0, 0];
+const dot = (img, x, y) => [...img.px.subarray((y * img.w + x) * 4, (y * img.w + x) * 4 + 4)];
+test('png: palette, 2 bits and every filter read back; what is no picture gives null', () => {
+  const img = solid(7, 5, (x, y) => [x * 30, y * 50, x * y, 255 - x]);
+  const back = R.decode(R.encode(img)); assert.deepEqual([back.w, back.h, [...back.px]], [7, 5, [...img.px]]);
+  const chunk = (n, d) => { const o = Buffer.alloc(12 + d.length); o.writeUInt32BE(d.length, 0); o.write(n, 4, 'latin1'); d.copy(o, 8); return o; };
+  const head = (w, h, depth, type) => { const b = Buffer.alloc(13); b.writeUInt32BE(w, 0); b.writeUInt32BE(h, 4); b[8] = depth; b[9] = type; return chunk('IHDR', b); };
+  const file = (...c) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ...c, chunk('IEND', Buffer.alloc(0))]);
+  const pal = R.decode(file(head(3, 1, 2, 3), chunk('PLTE', Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9])), chunk('tRNS', Buffer.from([255, 0])), chunk('IDAT', zlib.deflateSync(Buffer.from([0, 0b00011000])))));
+  assert.deepEqual([...pal.px], [1, 2, 3, 255, 4, 5, 6, 0, 7, 8, 9, 255]);
+  // left, up, average and Paeth on a 2 pixel wide grey picture, each row 10 20
+  const grey = R.decode(file(head(2, 5, 8, 0), chunk('IDAT', zlib.deflateSync(Buffer.from([0, 10, 20, 1, 10, 10, 2, 0, 0, 3, 5, 5, 4, 0, 0])))));
+  assert.deepEqual([0, 1, 2, 3, 4].map(y => [dot(grey, 0, y)[0], dot(grey, 1, y)[0]]), Array(5).fill([10, 20]));
+  assert.equal(R.decode(png('x')), null); assert.equal(R.decode(null), null);
+});
+test('an animated picture shows its first frame, layers lie on top of each other', t => {
+  const dir = tmp(t), root = path.join(dir, 'pack'), tex = 'assets/a/textures/item/';
+  const item = (n, textures) => { put(root, `assets/a/items/${n}.json`, { model: { type: 'model', model: `a:item/${n}` } }); put(root, `assets/a/models/item/${n}.json`, { parent: 'item/generated', textures }); };
+  item('glow', { layer0: 'a:item/glow' }); item('two', { layer0: 'a:item/base', layer1: 'a:item/top' }); item('plain', { layer0: 'a:item/base' });
+  put(root, tex + 'glow.png', R.encode(solid(4, 12, (x, y) => y < 4 ? RED : y < 8 ? BLUE : GREEN))); put(root, tex + 'glow.png.mcmeta', { animation: { frametime: 2, frames: [1, 0, 2] } });
+  const base = R.encode(solid(4, 4, () => RED)); put(root, tex + 'base.png', base); put(root, tex + 'top.png', R.encode(solid(4, 4, x => x < 2 ? BLUE : NONE)));
+  const p = createPackIcons({ dirs: [{ dir }] }), get = n => p.resolve('paper', { model: 'a:' + n }).buffer;
+  const glow = R.decode(get('glow')); assert.deepEqual([glow.w, glow.h, dot(glow, 1, 1)], [4, 4, BLUE]);
+  const two = R.decode(get('two')); assert.deepEqual([dot(two, 0, 0), dot(two, 3, 0)], [BLUE, RED]);
+  assert.deepEqual(get('plain'), base, 'a simple picture is sent as it is');
+});
+test('a 3D model is drawn as in a slot: the front in place, turned as the pack says, vanilla textures too', t => {
+  const dir = tmp(t), root = path.join(dir, 'pack');
+  // the texture sheet: left half red, right half blue
+  put(root, 'assets/a/textures/sheet.png', R.encode(solid(16, 16, x => x < 8 ? RED : BLUE)));
+  const cube = { from: [4, 0, 4], to: [12, 8, 12], faces: { south: { uv: [0, 0, 16, 16], texture: '#0' }, north: { uv: [8, 0, 16, 16], texture: '#0' } } };
+  const add = (n, m) => { put(root, `assets/a/items/${n}.json`, { model: { type: 'model', model: `a:${n}` } }); put(root, `assets/a/models/${n}.json`, m); };
+  add('front', { gui_light: 'front', textures: { 0: 'a:sheet' }, elements: [cube] });
+  add('back', { parent: 'a:front', display: { gui: { rotation: [0, 180, 0] } } });
+  add('stone', { gui_light: 'front', textures: { 0: 'block/stone' }, elements: [cube] });
+  add('odd', { textures: { 0: 'a:sheet' }, elements: [{ from: 'x', faces: { up: null } }] });
+  const p = createPackIcons({ dirs: [{ dir }] }), get = (n, v) => R.decode(p.resolve('paper', { model: 'a:' + n }, v).buffer);
+  const f = get('front'); assert.equal(f.w, 64);
+  // x 4..12 of 16, the lower half of the slot
+  assert.deepEqual([dot(f, 20, 50), dot(f, 44, 50), dot(f, 20, 20)[3], dot(f, 8, 50)[3]], [RED, BLUE, 0, 0]);
+  assert.deepEqual(dot(get('back'), 20, 50), BLUE);
+  assert.deepEqual(dot(get('stone', ref => ref === 'block/stone' ? R.encode(solid(16, 16, () => GREEN)) : null), 30, 50), GREEN);
+  assert.equal(get('odd').w, 16, 'a model it cannot draw keeps the plain texture');
+});
+test('blocks of a newer version and pet eggs show their own vanilla picture', t => {
+  const dir = tmp(t); for (const n of ['sandstone', 'sulfur', 'paper', 'chicken_spawn_egg']) put(dir, `textures/item/${n}.png`, png(n));
+  const missing = [], r = createResolver({ load: v => ({ directory: dir, version: v }), packIcons: createPackIcons({ dirs: [] }), onMissing: n => missing.push(n) });
+  const name = (id, look) => path.basename(r.resolve(id, null, look).file, '.png');
+  assert.equal(name('sandstone', { cmd: { floats: [834], strings: ['minecraft:sulfur'], flags: [] } }), 'sulfur');
+  assert.equal(name('paper', { model: 'minecraft:chicken_spawn_egg' }), 'chicken_spawn_egg');
+  assert.equal(name('sandstone', { cmd: { floats: [1], strings: ['minecraft:cinnabar'], flags: [] } }), 'sandstone');
+  assert.equal(name('sandstone', null), 'sandstone');
+  assert.deepEqual(missing, ['cinnabar']);
 });

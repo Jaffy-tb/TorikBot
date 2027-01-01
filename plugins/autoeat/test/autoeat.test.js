@@ -354,3 +354,17 @@ test("who rests at home: bots that gather, where Combat says or near core's home
   bots[0].torikHome = () => ({ x: 0, y: 64, z: 0 }); await wait(1100); assert.notEqual(await status(1), "resting", "a build of its own isn't the base");
   plugin.shutdown(); delete sh.jobs; delete sh.gathering;
 });
+
+// the Food chest held only potatoes, Storage had carrots, and the storage bot, which takes food from the Food chest only, ate neither.
+test("plugin: raw food is only barred by ready food the storage bot may fetch", async () => {
+  globalThis.TorikBotShared = { storage: { sources: n => n === "carrot" ? [{ count: 99, chest: { id: 2, x: 3, y: 64, z: 0, role: "storage" } }] : [] } };
+  const { ctx, routes, connects } = fakeCtx({ storageBotId: 3 }); plugin.init(ctx);
+  const A = globalThis.TorikBotShared.autoeat, barred = async (id, useStorage) => { await call(routes, "PUT /autoeat/config", {}, { foods: ["potato", "carrot"], source: "foodchest", useStorage, cookRaw: true }); connects[0](fakeBot([]), { id, name: `S${id}` }); return A.storageSettings(id).exclusions.includes("potato"); };
+  try { assert.equal(await barred(3, false), false); assert.equal(await barred(4, true), true); assert.ok(A.storageSettings(4).raw.includes("potato")); } finally { plugin.shutdown(); }
+});
+test("ready food in a Food chest is within the storage bot's reach", () => {
+  const { createRestock } = require("../src/restock"), db = new Database(":memory:");
+  db.exec("CREATE TABLE chests(id INTEGER PRIMARY KEY, x INT, y INT, z INT, role TEXT, name TEXT, detected_name TEXT, enabled INT, last_scanned_at TEXT); CREATE TABLE chest_contents(chest_id INT, item_name TEXT); INSERT INTO chests VALUES(5,3,64,0,'food','Food','Food',1,'x'); INSERT INTO chest_contents VALUES(5,'potato')");
+  const r = createRestock({ db, shared: () => ({}) }), c = cfg({ foods: ["potato", "carrot"], cookRaw: true, useStorage: false });
+  assert.equal(r.readyNear(fakeBot([]), c), false); db.exec("INSERT INTO chest_contents VALUES(5,'carrot')"); assert.equal(r.readyNear(fakeBot([]), c), true);
+});

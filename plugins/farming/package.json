@@ -1,6 +1,6 @@
 {
   "name": "torikbot-farming",
-  "version": "1.2.2",
+  "version": "1.2.8",
   "private": true,
   "description": "Crop farming: harvest ripe crops between two corners, replant, keep stock targets, deliver to storage or farm chests.",
   "main": "index.js",

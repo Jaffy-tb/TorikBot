@@ -1,6 +1,6 @@
 # TorikBot
 
-Minecraft (Java Edition) bots with a dashboard (a window on Windows and Linux, a web page on a server): storage sorting, crafting, smelting, gathering, farming,
+Minecraft (Java Edition) bots with a dashboard (a window on Windows, Mac and Linux, a web page on a server): storage sorting, crafting, smelting, gathering, farming,
 trading and more, each as a plugin you can switch on or off.
 
 New here? [Quick tips](QUICK-TIPS.md) explains what each plugin does and how to use it.
@@ -16,6 +16,19 @@ means Windows doesn't know the file, not that it found something in it. Download
 releases page and compare its SHA-256 with the one listed there (`Get-FileHash TorikBot-Setup-<version>.exe` in
 PowerShell). If they match, choose More info, then Run anyway. If your antivirus names a threat, don't run it:
 report it here instead.
+
+## Mac
+
+You need macOS 13 or later. Download the zip for your Mac's chip (Apple menu → About This Mac) from the releases:
+`TorikBot-Mac-Apple-<version>.zip` for an Apple chip (M1 or later), `TorikBot-Mac-Intel-<version>.zip` for Intel. Drag
+TorikBot to your Applications folder and open it.
+
+The app isn't registered with Apple, so macOS says it could not verify it. Compare the zip's SHA-256 (`shasum -a 256`)
+with the one on the releases page. If they match, click Done, open System Settings → Privacy & Security, scroll down
+and click Open Anyway. macOS asks this only once. TorikBot updates itself after that.
+
+Your bots and settings are in `~/Library/Application Support/TorikBot`; updating or deleting the app keeps them. The bots
+stop while the Mac sleeps. Like the Windows version, it has SOCKS5 proxies instead of the VPN feature.
 
 ## Linux (Debian, Ubuntu and systems based on them)
 
@@ -54,7 +67,7 @@ Node.js 22: `npm install`, then `npm start`. Tests: `npm test`. How plugins work
 `node packaging/windows/build.js` on Windows, or on Linux with Wine. It downloads the official Node.js program,
 Electron (for the window), the better-sqlite3 Windows build and Inno Setup, each checked against a fixed checksum, and writes the installer to `dist/`.
 
-To let installed copies update themselves to it, sign it with `node packaging/windows/sign-update.js <installer or .deb> --key <pem>`.
+To let installed copies update themselves to it, sign it with `node packaging/windows/sign-update.js <installer, .deb or Mac zip> --key <pem>`.
 They accept only updates signed with a key listed in `packaging/windows/window/edition.json`; use your own key and
 `update-source.js` for your own edition.
 
@@ -64,6 +77,12 @@ They accept only updates signed with a key listed in `packaging/windows/window/e
 program, Electron and the better-sqlite3 Linux build, each checked against a fixed checksum, and writes the `.deb` to
 `dist/`. The window is the same code as on Windows (`packaging/windows/window`); `packaging/linux/window` holds what
 differs.
+
+## Building the Mac app
+
+`node packaging/mac/build.js` on Linux (x64) with `unzip`, `zip`, `xz` and `npm`; no Mac is needed. It writes a zip for
+each kind of chip to `dist/`, signed "ad hoc": undamaged, but without a name Apple knows. The window is the same code as on
+Windows; `packaging/mac/window` holds what differs.
 
 ## Error reports
 

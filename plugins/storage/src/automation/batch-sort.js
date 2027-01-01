@@ -99,8 +99,9 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     let took=0;pending={f,name:i.name,max:i.count,before,beforeName:playerSlots(w).reduce((n,s)=>n+(w.slots[s]?.name===i.name?w.slots[s].count:0),0)};
     try{if(classic){await moveSlots(bot,w,i.slot,compatibleTargets(w,slots,f,i),n,f,{livePickup:true});const got=playerCount(w,f)-before;if(got<n||w.selectedItem)throw Error('Pickup verification failed; inspect source and bot inventory');if(got>n)e.baseline+=got-n;took=n;}else took=await require('../storage/transfer').shiftPickup(bot,w,i.slot);pending=null;}
     catch(err){
-     if(err.code!=='DUMP_REPLAN')throw err;pending=null;lastReplan=err.message;
-     await require('../storage/transfer').syncWindow(bot,w);if(!classic&&w.selectedItem)await require('../storage/transfer').putAwayCursor(bot,w,'after a pickup the server handled differently');verify(bot,w,journal);verifiedSnapshot(source,w,journal);sig=signature(w);
+     // REPLAN (1.29.22): a click after the pickup went differently, and what was in hand is in the bot now: count it.
+     const inBot=err.code==='REPLAN';if(!inBot&&err.code!=='DUMP_REPLAN')throw err;if(!inBot)pending=null;lastReplan=err.message;
+     await require('../storage/transfer').syncWindow(bot,w);if(!classic&&w.selectedItem)await require('../storage/transfer').putAwayCursor(bot,w,'after a pickup the server handled differently');creditPending(w);verify(bot,w,journal);verifiedSnapshot(source,w,journal);sig=signature(w);
      if(err.ignored)ignoredClicks++;
      if(++replans>=(ignoredClicks>=replans?5:15)){collectionReason=ignoredClicks>=replans?'server is ignoring clicks in this chest':'Dump actively changing; unloading verified cargo';break;}
      if(err.ignored)await wait(ignoredPause());
@@ -152,7 +153,7 @@ async function runBatch(bot,source,report=()=>{},opts={}){
     const before=playerCount(w,f);journal.affected=[...new Set([...journal.affected,...recentChests(bot),dest.id])];persist(journal,'pending',{operation:'pickup',destination:dest.id,fingerprint:f,amount:n});invalidate(dest);
     let got=0;pending={f,name:i.name,max:i.count,before,beforeName:playerSlots(w).reduce((n,s)=>n+(w.slots[s]?.name===i.name?w.slots[s].count:0),0)};
     try{if(classic){await moveSlots(bot,w,i.slot,compatibleTargets(w,slots,f,i),n,f,{livePickup:true});const g=playerCount(w,f)-before;if(g<n||w.selectedItem)throw Error('Swap pickup verification failed; inspect the chest and bot inventory');if(g>n)e.baseline+=g-n;got=n;}else got=await require('../storage/transfer').shiftPickup(bot,w,i.slot);pending=null;}
-    catch(err){if(err.code!=='DUMP_REPLAN')throw err;pending=null;await require('../storage/transfer').syncWindow(bot,w);if(!classic&&w.selectedItem)await require('../storage/transfer').putAwayCursor(bot,w,'after a pickup the server handled differently');verify(bot,w,journal);verifiedSnapshot(dest,w,journal);break;}
+    catch(err){const inBot=err.code==='REPLAN';if(!inBot&&err.code!=='DUMP_REPLAN')throw err;if(!inBot)pending=null;await require('../storage/transfer').syncWindow(bot,w);if(!classic&&w.selectedItem)await require('../storage/transfer').putAwayCursor(bot,w,'after a pickup the server handled differently');creditPending(w);verify(bot,w,journal);verifiedSnapshot(dest,w,journal);break;}
     if(got<=0||w.selectedItem)throw Error('Swap pickup verification failed; inspect the chest and bot inventory');
     e.count+=got;picked+=got;took+=got;verify(bot,w,journal);verifiedSnapshot(dest,w,journal);
     report({stage:'making room',carried:cargoCount(),picked,moved,target:label(dest),item:e.displayName});

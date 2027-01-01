@@ -29,3 +29,11 @@ test('an in-flight click that never confirms is abandoned after cancellation gra
  const pending=cancel.network(()=>{started();return new Promise(()=>{});},60000,'Click timeout',old,{grace:15});
  const rejection=assert.rejects(pending,cancel.CancelledError);await entered;cancel.request(106);await rejection;assert.equal(current,null);assert.equal(resets.length,1);
 });
+
+// rc.193, "Task failed: Wait timed out" ten times, for a wait of one second.
+test('a wait never fails because the program was busy, or because its length is odd',async()=>{
+ const busy=ms=>{const t=Date.now();while(Date.now()-t<ms);};
+ queueMicrotask(()=>busy(1100));await cancel.sleep(20);
+ for(const ms of [0,-5000,NaN,undefined])await cancel.sleep(ms);
+ cancel.begin(107,'deliver');cancel.request(107);await assert.rejects(cancel.sleep(5),cancel.CancelledError);
+});

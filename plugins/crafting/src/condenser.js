@@ -14,11 +14,27 @@
 //  4. Put them in, close it, and look again (less and less often) until they are used up.
 //  5. Count the red matter that came out. The first batch in a condenser is only 19 blocks; a
 //     batch that gives less than it should stops the job until someone presses Resume.
+//
+// Dark matter (1.11.0) is worth 139,264: less than red matter, so it is what a small batch ends as.
+// The condenser always builds the most valuable thing everything inside can pay for together, so what
+// is inside has to stay below one red matter: 6 blocks (442,368) make 3 dark matter and leave 3
+// diamonds' worth, 7 would become red matter. So a batch is 2 blocks for each dark matter and 6 at
+// most, and it is taken out (leftovers too) before the next one goes in. What is inside already counts:
+// the items plus the EMC in the title (added up since 1.11.2: with 4 netherite scrap inside, the title
+// still said "0 EMC"). With too much there the batch is smaller, or none goes in. The first batch ever is 2 blocks. A batch that gives less than it
+// should stops dark matter only; red matter goes on.
 const KEY = "projecte:red_matter";
+const DARK = "projecte:dark_matter";
 const BLOCK = "diamond_block";
 const SHULKER = 27 * 64;
 const PER = 19, MAKES = 3;           // 19 blocks (1,400,832) = 3 red matter (1,400,832)
-const TEST_BLOCKS = PER;
+const VALUE = { [KEY]: 466944, [DARK]: 139264, diamond_block: 73728, netherite_ingot: 73728, netherite_scrap: 16384, diamond: 8192, gold_ingot: 2048, iron_ingot: 256, coal: 128 };
+const BELOW_RED = VALUE[KEY] - VALUE.diamond;   // a dark matter batch stays under this, with a diamond's worth to spare
+// per blocks make `makes`; max and test: blocks in one batch, and in the first one ever.
+const PRODUCTS = {
+  [KEY]: { key: KEY, label: "red matter", per: PER, makes: MAKES, max: SHULKER, test: PER, proven: "proven", stopped: "stopped" },
+  [DARK]: { key: DARK, label: "dark matter", per: 2, makes: 1, max: 2 * Math.floor(BELOW_RED / VALUE[BLOCK] / 2), test: 2, proven: "provenDark", stopped: "stoppedDark" }
+};
 const ROOM_FOR_OUTPUT = 8;           // free condenser slots kept beside the batch
 const STALL_MS = 10 * 60000;
 const SHORT_MS = 60000;
@@ -30,6 +46,14 @@ const RUNGS = new Set(["coal", "iron_ingot", "gold_ingot", "diamond", "netherite
 
 // The window's title: "0 EMC", "1,234.5 EMC", "3.2M EMC".
 const EMC = /^\s*\d[\d.,\s\u00a0']*[kmbt]?\s*emc\b/i;
+// The number in it, or null. Read as the bigger one when unclear ("1.234" is 1,234).
+function emcOf(t) {
+  const m = /^\s*(\d[\d.,\s\u00a0']*)([kmbt]?)\s*emc\b/i.exec(t || ""); if (!m) return null;
+  const s = m[1].replace(/[\s\u00a0']/g, "").replace(/[.,]$/, "");
+  const g = /^(\d{1,3}(?:[.,]\d{3})+)([.,]\d{1,2})?$/.exec(s);
+  const n = g ? Number(g[1].replace(/[.,]/g, "") + (g[2] || "").replace(",", ".")) : Number(s.replace(",", "."));
+  return Number.isFinite(n) ? n * ({ k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[m[2].toLowerCase()] || 1) : Infinity;
+}
 const isTitle = t => EMC.test(t || "") || /condenser/i.test(t || "");
 
 // Open it. Core's openChest only takes containers, so this walks to where a face of the note block
@@ -67,27 +91,34 @@ async function openCondenser(bot, pos, { goals, walk, say = () => {}, timeoutMs 
   }
 }
 
-const blocksFor = red => Math.ceil(red * PER / MAKES);
-const redFor = blocks => Math.floor(blocks * MAKES / PER);
+const isProduct = item => Object.hasOwn(PRODUCTS, item);
+const madeFrom = (key, blocks) => Math.floor(blocks * VALUE[BLOCK] / VALUE[key]);   // all of it from the blocks alone
+const blocksFor = (key, n) => Math.ceil(n / PRODUCTS[key].makes) * PRODUCTS[key].per;
+const redFor = blocks => madeFrom(KEY, blocks);
+// What an interrupted batch still in the condenser is turning into.
+const pendingKey = state => isProduct(state?.making) ? state.making : KEY;
+const stoppedFor = (key, state) => state?.stopped || state?.[PRODUCTS[key].stopped] || null;
 
-// Blocks for the next batch: enough for `red`, at most one shulker box, what storage can spare
-// and what the bot can carry; a whole number of 19s. 0 = not enough for even one set.
-function batchSize({ red, spare, freeSlots, proven, max = SHULKER }) {
-  const cap = Math.min(Math.ceil(red / MAKES) * PER, spare, Math.max(0, freeSlots) * 64, max, SHULKER, proven ? Infinity : TEST_BLOCKS);
-  return Math.max(0, Math.floor(cap / PER) * PER);
+// Blocks for the next batch: enough for `want`, at most one shulker box (dark matter: 6), what storage
+// can spare and what the bot can carry; a whole number of sets (19, or 2). 0 = not enough for one set.
+function batchSize({ key = KEY, want, spare, freeSlots, proven }) {
+  const p = PRODUCTS[key];
+  const cap = Math.min(blocksFor(key, want), spare, Math.max(0, freeSlots) * 64, p.max, proven ? Infinity : p.test);
+  return Math.max(0, Math.floor(cap / p.per) * p.per);
 }
 
-// The keep-in-stock rule for red matter: { count, reserve, note }, like rules.evaluate.
+// The keep-in-stock rule for red or dark matter: { count, reserve, note }, like rules.evaluate.
 function evaluate(rule, cfg, state, { stock, totals, max = 2000 }) {
   const none = note => ({ count: 0, reserve: {}, note });
   if (!rule.enabled) return none("Off");
   if (!cfg.condenser) return none("Set the Matter Condenser's position in Settings below");
-  if (state.stopped) return none(`Condenser stopped: ${state.stopped}`);
-  const have = totals(KEY), short = Math.max(0, (rule.target || 0) - have);
+  const key = rule.output || KEY, p = PRODUCTS[key], stopped = stoppedFor(key, state);
+  if (stopped) return none(`Condenser stopped: ${stopped}`);
+  const have = totals(key), short = Math.max(0, (rule.target || 0) - have);
   if (!short) return none(`Has ${have} of ${rule.target}`);
   const spare = Math.max(0, stock(BLOCK) - cfg.condenserKeepBlocks);
   // Blocks still in the condenser from an earlier order are finished first, even with none to spare.
-  const can = Math.max(redFor(Math.floor(spare / PER) * PER), state.pending ? redFor(state.pending) : 0);
+  const can = Math.max(Math.floor(spare / p.per) * p.makes, state.pending && pendingKey(state) === key ? madeFrom(key, state.pending) : 0);
   if (!can) return none(`Has ${have} of ${rule.target}; waiting for diamond blocks (keeping ${cfg.condenserKeepBlocks})`);
   const count = Math.min(short, can, max);
   return { count, reserve: {}, note: `Has ${have} of ${rule.target}; making ${count}` };
@@ -98,13 +129,13 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
   const state = () => store.condenserState();
   const save = s => store.setCondenserState({ ...state(), ...s });
   const isRed = it => !!it && customItems().keyOf(it) === KEY;
-  const isDark = it => !!it && customItems().keyOf(it) === "projecte:dark_matter";
+  const isDark = it => !!it && customItems().keyOf(it) === DARK;
   const isBlock = it => !!it && it.name === BLOCK && clicks.plain(it);
   const isRung = it => isDark(it) || (!!it && RUNGS.has(it.name) && clicks.plain(it));
   const sum = (list, f) => list.reduce((n, it) => n + (f(it) ? it.count : 0), 0);
 
   class Stop extends Error {}
-  function stop(why) { save({ stopped: why }); return new Stop(`${why}. Look at the condenser, then press Resume on the Crafting page`); }
+  function stop(why, field = "stopped") { save({ [field]: why }); return new Stop(`${why}. Look at the condenser, then press Resume on the Crafting page`); }
 
   // ---- The condenser's window ----
   // The server opens this window again by itself, after a close and possibly on a timer (live,
@@ -232,11 +263,18 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
     try { relog(bot, "the condenser's window wouldn't close"); } catch {}
     throw why;
   }
-  const look = x => { const l = x.inside(); return { emc: EMC.test(x.title) ? x.title.trim() : null, blocks: sum(l, isBlock), red: sum(l, isRed), rungs: sum(l, isRung), used: l.length, other: l.filter(it => !isBlock(it) && !isRed(it) && !isRung(it)), sig: JSON.stringify(l.map(it => [it.name, it.count, isRed(it)])) }; };
+  const look = x => { const l = x.inside(); return { emc: EMC.test(x.title) ? x.title.trim() : null, blocks: sum(l, isBlock), red: sum(l, isRed), dark: sum(l, isDark), rungs: sum(l, isRung), used: l.length, other: l.filter(it => !isBlock(it) && !isRed(it) && !isRung(it)), sig: JSON.stringify(l.map(it => [it.name, it.count, isRed(it)])) }; };
+
+  // What the condenser holds: the items' value plus the title's number, which leaves the items out
+  // (seen live, 2026-12-31). Should it ever include them, the sum is only too high, so a batch gets
+  // smaller. Without a number, or with an item whose value the bot doesn't know, there's no telling.
+  const valueOf = it => isRed(it) ? VALUE[KEY] : isDark(it) ? VALUE[DARK] : isBlock(it) || isRung(it) ? VALUE[it.name] : Infinity;
+  const worth = x => x.inside().reduce((n, it) => n + it.count * valueOf(it), emcOf(x.title) ?? Infinity);
+  const outOf = (s, p) => p.key === DARK ? s.dark : s.red;
 
   // Wait until no diamond blocks are left and two looks in a row are the same. When a known batch
-  // is inside, less red matter than it should give gets another minute without a change first.
-  async function settle(bot, cfg, io, expected = 0, idle = () => {}) {
+  // is inside, less matter than it should give gets another minute without a change first.
+  async function settle(bot, cfg, io, p, expected = 0, idle = () => {}) {
     const startedAt = now(); let last = null, changedAt = now(), itemsAt = now(), pause = 2000;
     for (;;) {
       io.check();
@@ -246,7 +284,7 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
         for (let i = 0; i < 5; i++) {
           await pace(bot, "wait", 1000); await x.refresh();
           const b = look(x);
-          if (b.sig === a.sig && b.emc === a.emc && !b.blocks && b.red >= expected) return { ...b, done: true };
+          if (b.sig === a.sig && b.emc === a.emc && !b.blocks && outOf(b, p) >= expected) return { ...b, done: true };
           a = b;
         }
         return a;
@@ -257,38 +295,39 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
       else {
         if (s.emc !== last.emc) changedAt = now();   // the EMC number counts as progress too
         // No blocks left and the items stay the same: done, at once when the number is still as well,
-        // else (or with less red matter than expected) after a minute.
-        if (!s.blocks && ((s.red >= expected && s.emc === last.emc) || now() - itemsAt >= SHORT_MS)) return s;
+        // else (or with less matter than expected) after a minute.
+        if (!s.blocks && ((outOf(s, p) >= expected && s.emc === last.emc) || now() - itemsAt >= SHORT_MS)) return s;
       }
       if (now() - changedAt > STALL_MS) throw stop(`the condenser hasn't changed for ${Math.round(STALL_MS / 60000)} minutes with ${s.blocks} diamond blocks still in it`);
       if (now() - startedAt > LONGEST_MS) throw stop("the condenser was still changing after an hour");
-      setStage(s.blocks ? `waiting for the condenser (${s.blocks} diamond blocks left, ${s.red} red matter so far${s.emc ? `, ${s.emc}` : ""})` : "checking that the condenser is finished");
+      setStage(s.blocks ? `waiting for the condenser (${s.blocks} diamond blocks left, ${outOf(s, p)} ${p.label} so far${s.emc ? `, ${s.emc}` : ""})` : "checking that the condenser is finished");
       last = s;
       await pace(bot, "wait", pause);
       pause = Math.min(30000, Math.round(pause * 1.5));
     }
   }
 
-  // Take the finished matter out. Returns the red matter that arrived in the bot's inventory.
-  async function takeOut(bot, cfg, io) {
+  // Take the finished matter out. Returns how much of the product arrived in the bot's inventory.
+  async function takeOut(bot, cfg, io, p) {
+    const isIt = p.key === DARK ? isDark : isRed;
     return withWindow(bot, cfg, io, async x => {
-      const before = x.mine(isRed);
-      for (const want of [isRed, isRung]) await x.shiftAll(() => 0, () => x.w.inventoryStart, want, () => x.free() > 0);
+      const before = x.mine(isIt);
+      for (const want of p.key === DARK ? [isDark, isRed, isRung] : [isRed, isRung]) await x.shiftAll(() => 0, () => x.w.inventoryStart, want, () => x.free() > 0);
       await x.refresh();
-      return { got: Math.max(0, x.mine(isRed) - before), left: look(x) };
+      return { got: Math.max(0, x.mine(isIt) - before), left: look(x) };
     });
   }
 
   // Finish whatever is inside and take it out.
-  async function collect(bot, cfg, io, expected = 0, idle = () => {}) {
-    await settle(bot, cfg, io, expected, idle);
-    setStage("taking red matter out of the condenser");
+  async function collect(bot, cfg, io, p, expected = 0, idle = () => {}) {
+    await settle(bot, cfg, io, p, expected, idle);
+    setStage(`taking ${p.label} out of the condenser`);
     let got = 0, left;
-    for (let i = 0; i < 3; i++) { const r = await takeOut(bot, cfg, io); got += r.got; left = r.left; if (!left.red) break; io.check(); }
+    for (let i = 0; i < 3; i++) { const r = await takeOut(bot, cfg, io, p); got += r.got; left = r.left; if (!outOf(left, p)) break; io.check(); }
     return { got, left };
   }
 
-  // Make `count - made` red matter. onMade(n) is called as soon as n more is in the bot's hands.
+  // Make `count - made` red matter, or dark matter (order.item). onMade(n) is called as soon as n more is in the bot's hands.
   // collectOnly: just empty it (blocks an interrupted order left there). hold(): why no new batch
   // may start now (a restart is coming, crafting is paused), or null; the order then waits.
   // loaded(): a batch went in. between() and idle() throw when something else goes first: before a new
@@ -296,20 +335,23 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
   async function run({ bot, cfg, api, io, order, onMade, message, collectOnly = false, hold = () => null, loaded = () => {}, between = () => {}, idle = () => {} }) {
     const holding = () => { const why = hold(); if (why) throw Object.assign(new Error(why), { requeue: true }); };
     if (!cfg.condenser) throw new Error("set the Matter Condenser's position on the Crafting page first");
-    if (state().stopped) throw new Error(`the condenser is stopped: ${state().stopped}. Press Resume on the Crafting page`);
+    const p = PRODUCTS[order.item] || PRODUCTS[KEY];
+    const stopped = collectOnly ? state().stopped : stoppedFor(p.key, state());
+    if (stopped) throw new Error(`the condenser is stopped: ${stopped}. Press Resume on the Crafting page`);
     const role = store.chestRoleAt(cfg.condenser);
     if (role && role !== "ignore") throw new Error(`the Matter Condenser is registered as a ${role} chest, so the storage bot would put items in it. Set it to Ignore in Chest Manager`);
     let made = order.made || 0;
     const count = n => { if (n > 0) { made += n; onMade(n); } };
     const handIn = async () => { const keep = keepSet(bot); await dump(bot, cfg, api, io, i => keep.has(i)); };
 
-    for (let round = 1; ; round++) {
+    let value = 0;   // what kept a dark matter batch out last time
+    for (let round = 1, notEmpty = 0; ; round++) {
       io.check();
       // Anything already inside first: an earlier batch (a restart, a death) or blocks someone put in.
       const st = state();
-      const first = await collect(bot, cfg, io, 0, idle);
+      const first = await collect(bot, cfg, io, p, 0, idle);
       count(first.got);
-      if (st.phase === "loaded" && round === 1 && first.got < redFor(st.pending)) log("warn", `[crafting] The condenser held ${first.got} red matter from the ${st.pending} blocks put in earlier; someone may have taken the rest`);
+      if (st.phase === "loaded" && round === 1 && pendingKey(st) === p.key && first.got < madeFrom(p.key, st.pending)) log("warn", `[crafting] The condenser held ${first.got} ${p.label} from the ${st.pending} blocks put in earlier; someone may have taken the rest`);
       save({ pending: 0, phase: null });
       if (invSlots(bot).some(([i]) => !keepSet(bot).has(i))) await handIn();
       if (collectOnly || made >= order.count) return made;
@@ -319,8 +361,11 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
       const room = Math.max(0, 54 - first.left.used - ROOM_FOR_OUTPUT);
       if (room < 1) throw stop(`the condenser is full of items it can't use (${[...new Set(first.left.other.map(it => it.name))].slice(0, 5).join(", ")})`);
       const spare = Math.max(0, api.stock(BLOCK, { plain: true }) - cfg.condenserKeepBlocks);
-      const n = batchSize({ red: order.count - made, spare, freeSlots: Math.min(room, emptySlots(bot) - 2), proven: state().proven });
-      if (!n) throw Object.assign(new Error(`not enough diamond blocks to spare: ${spare} above the ${cfg.condenserKeepBlocks} kept, and it takes ${PER} for ${MAKES} red matter`), { short: true });
+      let n = batchSize({ key: p.key, want: order.count - made, spare, freeSlots: Math.min(room, emptySlots(bot) - 2), proven: state()[p.proven] });
+      if (!n) throw Object.assign(new Error(`not enough diamond blocks to spare: ${spare} above the ${cfg.condenserKeepBlocks} kept, and it takes ${p.per} for ${p.makes} ${p.label}`), { short: true });
+
+      // Something of value stayed inside last time: only what still fits beside it (it's checked again there).
+      if (value) n = Math.min(n, Math.max(p.per, p.per * Math.floor((BELOW_RED - value) / VALUE[BLOCK] / p.per)));
 
       message(`Batch ${round}: taking ${n} diamond blocks from storage`);
       const take = new Map([[BLOCK, n]]);
@@ -329,35 +374,43 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
       const carried = sum(invSlots(bot).map(([, it]) => it), isBlock);
       const load = carried;
       if (load > SHULKER) throw new Error(`took ${load} diamond blocks, more than one shulker box`);
-      if (load < PER) throw Object.assign(new Error(`only found ${carried} loose diamond blocks in storage`), { short: true });
+      // One block too many would turn the whole batch into red matter.
+      if (p.key === DARK && load > n) throw new Error(`took ${load} diamond blocks instead of ${n}, too many for dark matter`);
+      if (load < p.per) throw Object.assign(new Error(`only found ${carried} loose diamond blocks in storage`), { short: true });
 
       holding();
       setStage(`putting ${load} diamond blocks into the condenser`);
       message(`Batch ${round}: ${load} diamond blocks into the condenser`);
-      save({ pending: load, phase: "loading" });
+      save({ pending: load, phase: "loading", making: p.key });
       // Someone put blocks in meanwhile: don't add to them.
-      let inUse = false;
+      let inUse = false, strange = []; value = 0;
       const inBox = await withWindow(bot, cfg, io, async x => {
         if (look(x).blocks) { inUse = true; return 0; }
-        await x.shiftAll(() => x.w.inventoryStart, () => x.w.inventoryEnd, isBlock);
+        // Right before every click: with what the bot still holds it has to stay below one red matter.
+        const fits = () => { if (p.key !== DARK) return true; const v = worth(x); if (v + x.mine(isBlock) * VALUE[BLOCK] <= BELOW_RED) return true; value = v; strange = [...new Set(look(x).other.map(it => it.name))]; return false; };
+        await x.shiftAll(() => x.w.inventoryStart, () => x.w.inventoryEnd, isBlock, fits);
         await x.refresh();
-        return load - x.mine(isBlock);
+        const went = load - x.mine(isBlock);
+        if (value && went <= 0) { inUse = true; notEmpty++; } else value = 0;
+        return went;
       });
       if (!inUse && inBox <= 0) { save({ pending: 0, phase: null }); throw stop("the condenser didn't take any diamond blocks"); }
-      if (inUse) { save({ pending: 0, phase: null }); await handIn(); if (round > 20) throw new Error("the condenser is always in use"); continue; }
+      if (inUse) { save({ pending: 0, phase: null }); await handIn();
+        if (notEmpty >= 3) throw new Error(Number.isFinite(value) ? `the condenser isn't empty (${Math.round(value).toLocaleString("en-US")} EMC inside), so dark matter would become red matter. Empty it first` : strange.length ? `the condenser holds items whose EMC the bot doesn't know (${strange.slice(0, 5).join(", ")}), so it can't tell whether dark matter would become red matter. Take them out first` : "the condenser's title doesn't show its EMC, so the bot can't tell whether dark matter would become red matter");
+        if (round > 20) throw new Error("the condenser is always in use"); continue; }
       save({ pending: inBox, phase: "loaded" });
       loaded();
       log("info", `[crafting] Order #${order.id}: put ${inBox} diamond blocks into the condenser`);
 
       // Whole sets of 19 come out exact; an odd amount may leave its last bit as something smaller.
-      const expected = Math.max(1, redFor(inBox) - (inBox % PER ? 1 : 0));
-      const out = await collect(bot, cfg, io, expected, idle);
+      const expected = p.key === DARK ? madeFrom(DARK, inBox) : Math.max(1, redFor(inBox) - (inBox % PER ? 1 : 0));
+      const out = await collect(bot, cfg, io, p, expected, idle);
       count(out.got);
       save({ pending: 0, phase: null });
-      log("info", `[crafting] Order #${order.id}: the condenser made ${out.got} red matter from ${inBox} diamond blocks (expected ${expected})`);
-      if (out.got < expected) throw stop(`${inBox} diamond blocks gave ${out.got} red matter instead of ${expected}`);
-      save({ proven: true, lastBatch: { blocks: inBox, red: out.got, at: new Date().toISOString() } });
-      message(`Batch ${round}: made ${out.got} red matter; putting it in the ${cfg.dumpChestName}`);
+      log("info", `[crafting] Order #${order.id}: the condenser made ${out.got} ${p.label} from ${inBox} diamond blocks (expected ${expected})`);
+      if (out.got < expected) throw stop(`${inBox} diamond blocks gave ${out.got} ${p.label} instead of ${expected}`, p.stopped);
+      save({ [p.proven]: true, lastBatch: { blocks: inBox, [p.key === DARK ? "dark" : "red"]: out.got, at: new Date().toISOString() } });
+      message(`Batch ${round}: made ${out.got} ${p.label}; putting it in the ${cfg.dumpChestName}`);
       await handIn();
       if (made >= order.count) return made;
     }
@@ -365,4 +418,4 @@ function create({ store, clicks, titleText, customItems, open, stepAway = async 
   return { run };
 }
 
-module.exports = { create, openCondenser, isTitle, evaluate, batchSize, blocksFor, redFor, KEY, BLOCK, SHULKER, PER, MAKES };
+module.exports = { create, openCondenser, isTitle, emcOf, evaluate, batchSize, isProduct, blocksFor, madeFrom, redFor, pendingKey, stoppedFor, KEY, DARK, PRODUCTS, BLOCK, SHULKER };

@@ -49,8 +49,8 @@
       "text": "Set the times under \"Log in / log out times\" in \"Settings → General\"."
     },
     {
-      "title": "Let bots fly out of trouble",
-      "text": "Where flying is allowed, bots can save themselves from the void, lava and deadly falls. It starts off: pick \"Only to save themselves\" under \"Flying\" in \"Settings → General\". They walk everywhere all the same. Some servers ban for flying, so use it only if yours allows it."
+      "title": "Let bots glide and fly",
+      "text": "Under \"Flying\" in \"Settings → General\", tick \"Glide on long trips\": bots glide ways over 200 blocks, with an elytra and rockets they take out of storage. Where flying itself is allowed, \"Only to save themselves\" gets bots out of the void and lava. Some servers ban for that. Both start off."
     },
     {
       "title": "Something isn't working?",
@@ -84,6 +84,21 @@
         "Without Storage, choose the chests on \"Your chests\" instead. The name doesn't matter then.",
         "Is there something a bot should always keep? Add it to \"Never drop these items\". A star stands for anything: `*_pickaxe` keeps every pickaxe.",
         "\"Dump all bots\" sends them home one after the other. Each one unloads, keeps the tools for its job and goes back to work."
+      ]
+    },
+    {
+      "name": "stash-holder",
+      "use": [
+        "Open Stashes and press \"New stash\". Pick a bot, name the stash and press \"Log the bot on\".",
+        "Stand in your stash and teleport the bot to you, or press \"Ask to teleport to me\". It reads every chest, shulker boxes too, and logs off right there.",
+        "Search for an item, click it, say how many and press \"Get it\". The bot logs on and takes it out.",
+        "Teleport to the bot and it hands everything over, or pick an output chest under \"Edit\" and nobody has to be there.",
+        "Press \"Check stashes\" now and then: the bots log on one by one, update their lists and tell you what changed."
+      ],
+      "tips": [
+        "Tick \"Connect it to the storage network\" and the stash also shows on the \"Storage\" page.",
+        "Give the stash a command like /home to come back with. Then its bot can also bring things to you or to your storage.",
+        "The bot logs off when a player comes near who isn't on your list. Your friends go under Trusted players."
       ]
     },
     {
@@ -159,10 +174,14 @@
         "Press \"New base\" and add rooms, or press \"Add a schematic\" for a `.litematic`, `.schem` or `.nbt` file.",
         "Stand a bot where the doorway should be and press \"Use where that bot stands\". Press \"Save\".",
         "Look at the plan, tick one or more bots and press \"Start ticked bots\".",
-        "Read what the build will use, then press \"Start now\"."
+        "Read what the build will use, then press \"Start now\".",
+        "For an Enderman grinder in the End, see \"The enderman farm\" on the build: bots throw ender pearls until an endermite appears, name it and set it over the hole, so endermen come running. They replace it when it is gone."
       ],
       "tips": [
-        "You can tick more bots at any time. They share the work."
+        "You can tick more bots at any time, and they share the work. \"What the bots are doing\" on the same page shows each bot's task and why it stopped its last one, and \"What they couldn't get themselves\" what is still missing, why, and what they bought.",
+        "Bots on a build can buy what is missing in the server's /shop, or gather something to sell first. That is off until you tick \"These bots may use the server's /shop.\", and it needs Shop. With \"But only what they can't get themselves\" ticked too, they gather everything they can.",
+        "A new base is stacked on floors around its storage room, up from the spot you choose. \"Floors\", \"Chunks around the storage room\" and \"Which way it grows\" on the build change that. Set floors to 0 for one long base on a single level.",
+        "Keep designs under \"Saved designs\"; nothing there gets built until you press \"Plan it\". \"Add every room there is\" brings pumpkin, melon and cactus farms only when one of your bots trades what they grow; you can always add one yourself."
       ]
     },
     {
@@ -172,10 +191,13 @@
         "Pick a bot and list what you want, like `diamond, iron, oak`.",
         "Choose the \"Work place\": where the bot stands, a set location, or a random teleport.",
         "Check how it gets home and set a \"Mining style\" your server allows.",
-        "Press \"Start gathering\"."
+        "Press \"Start gathering\".",
+        "To empty a whole area, press \"New box\" under \"Dig out a box\", give two corners, tick any number of bots and press \"Start digging\"."
       ],
       "tips": [
         "Careful: with Combat & safety installed, NoFall and Kill Aura are on for bots that gather. Switch them off there if your server has an anticheat.",
+        "Quartz, glowstone, soul sand and other things that only the Nether has work too. The bot teleports away from your base, uses a lit portal if there is one nearby, or else builds its own and comes home the usual way. To keep a bot out of there, untick \"Go to the Nether for what is only found there\".",
+        "Keep 10 obsidian and a flint and steel in storage and these trips go much faster. Without obsidian the bot needs a diamond pickaxe to get some first.",
         "Bots only bring home what you listed. Untick \"Bring home only what the job or a request asks for\" if you want their other finds too."
       ]
     },
@@ -291,7 +313,10 @@
         "Press \"Start\"."
       ],
       "tips": [
-        "The bot needs lecterns, and paper or emeralds to lock the trades. Put them in a chest near the hall."
+        "The bot needs lecterns, and paper or emeralds to lock the trades. Put them in a chest near the hall.",
+        "Put a few stacks of cobblestone in that chest too. The bot closes the cells of waiting villagers with it, so that they don't take each other's lectern.",
+        "Want emeralds as well? Enter a number at \"Farmers in a hall\". The first villagers then become farmers, and the bot sells them your potatoes, carrots and pumpkins.",
+        "Want the books in storage too? Enter a number at \"Keep of each book\". The bot then buys the ones you have fewest of."
       ]
     },
     {

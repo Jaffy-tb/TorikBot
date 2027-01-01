@@ -53,3 +53,14 @@ test("a file that doesn't match Mojang's checksum is refused and nothing is kept
   await assets.ensure({ ...m, log: (l, s) => logs.push(l + " " + s) });
   assert.equal(assets.load(), null); assert.match(logs.at(-1), /^warn .*checksum/);
 });
+test("an item newer than the pictures fetches the current ones, at most once a day", async t => {
+  const m = await mojang(t); let ready = 0;
+  await assets.ensure(m);
+  const cur = path.join(m.root, "current.json"), info = JSON.parse(fs.readFileSync(cur, "utf8"));
+  assert.equal(await assets.newer({ ...m, now: 1e12 }), null); assert.equal(m.hits.length, 4, "already the current version: only the list is read");
+  fs.writeFileSync(cur, JSON.stringify({ ...info, version: "25.4", folder: "25.4" }));
+  fs.mkdirSync(path.join(m.root, "25.4"));
+  assert.equal(await assets.newer({ ...m, now: 1e12 + 1000 }), null); assert.equal(m.hits.length, 4, "asked today already");
+  assert.equal((await assets.newer({ ...m, now: 1e12 + 25 * 3600000, onReady: () => ready++ })).version, "26.1"); assert.equal(ready, 1);
+  assert.ok(!fs.existsSync(path.join(m.root, "25.4"))); assert.equal(assets.load().version, "26.1");
+});

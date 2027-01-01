@@ -12,6 +12,7 @@ test("raw food is eaten only by a bot that would starve or die, and cooked food 
   raw.food = 6; assert.equal(food.pick(raw, cfg()).name, "beef"); raw.food = 12; raw.health = 13; assert.equal(food.pick(raw, cfg()), null); raw.health = 12; assert.equal(food.pick(raw, cfg()).name, "beef", "badly hurt");
   raw.health = 20; assert.equal(food.pick(raw, cfg({ cookRaw: false })).name, "beef", "switched off: as before"); assert.equal(food.count(raw, cfg({ cookRaw: false })), 13);
   const hen = bag({ chicken: 5 }, { food: 6 }); assert.equal(food.pick(hen, cfg()), null); hen.food = 2; assert.equal(food.pick(hen, cfg()).name, "chicken", "the very last thing"); assert.equal(food.rawCount(hen, cfg()), 5);
+  const last = bag({ rotten_flesh: 5, spider_eye: 2 }, { food: 3 }); assert.equal(food.pick(last, cfg()), null); last.food = 2; assert.equal(food.pick(last, cfg()).name, "rotten_flesh", "rather than starve"); const some = bag({ rotten_flesh: 5, bread: 1 }, { food: 0 }); assert.equal(food.pick(some, cfg()).name, "bread");
   assert.equal(food.count(bag({ cooked_beef: 3 }), cfg({ foods: ["beef"] })), 3, "raw beef ticked: it eats it cooked");
   assert.deepEqual([...food.keepSlots(bag({ beef: 10, bread: 4 }), cfg())], [10], "raw food goes to storage when there is something else");
   assert.deepEqual([...food.keepSlots(bag({ beef: 10 }), cfg())], [9]);
@@ -59,7 +60,7 @@ test("the plugin: raw food from the chests only when nothing else is left, then 
   const connect = [], routes = {}, http = k => (p, f) => { routes[`${k} ${p}`] = f; }, box = { ready: 5 }; globalThis.TorikBotShared = { storage: { sources: n => n === "bread" && box.ready ? [{ count: box.ready, chest: { id: 1, x: 2, y: 64, z: 0, role: "storage" } }] : [] } };
   plugin.init({ db, log() {}, bot: { goals }, status: {}, http: { get: http("get"), put: http("put"), post: http("post") }, bots: { list: () => [{ id: 1, name: "a", state: {} }], notify() {}, onConnect: f => connect.push(f), storageBotId: () => 1 } });
   try {
-    const b = bag({ beef: 10 }, { once() {}, food: 20 }); connect[0](b, { id: 1 }); const A = globalThis.TorikBotShared.autoeat;
+    const b = bag({ beef: 10 }, { once() {}, food: 20 }); connect[0](b, { id: 1 }); const A = globalThis.TorikBotShared.autoeat; await routes["put /autoeat/config"]({ body: { useStorage: true } }, { json() {}, status() { return this; } });
     assert.equal(A.foodCount(b), 0); assert.equal(A.rawCount(b), 10); assert.equal(A.isFood(b, { name: "beef" }), true, "still food: a job doesn't throw it away");
     assert.match((await A.cook(b, { check() {} })).message, /no free furnace/); assert.equal((await A.cook(b, { check() {} })).left, 10);
     assert.ok(A.storageSettings(1).exclusions.includes("beef"), "bread is there"); assert.ok(!A.storageSettings(1).exclusions.includes("bread"));
@@ -72,7 +73,6 @@ test("the plugin: raw food from the chests only when nothing else is left, then 
 });
 
 let support = null; try { support = { ...require("../../building/test/support/world"), ...require("../../building/test/support/benches") }; } catch {}
-if (support && !/cooked_beef/.test(String(support.addBenches))) support = null;   // an older one, whose furnaces cook no meat
 async function kitchen(fn, o = {}) {
   const at = [[4, 65, 4], [6, 65, 4], [8, 65, 4], [10, 65, 4]];
   const world = await support.createWorld({ ground: 64, size: 2, build: w => { for (const p of at.slice(0, o.ovens ?? 4)) w.set(...p, "furnace", { facing: "south" }); } }), log = support.addBenches(world, null, { ms: 900 });
@@ -83,7 +83,7 @@ async function kitchen(fn, o = {}) {
     await fn({ world, bot, log, has, warned, cooker, at });
   } finally { world.close(); }
 }
-const real = { timeout: 120000, skip: !support && "needs a newer Base building's test server" };
+const real = { timeout: 120000, skip: !support && "needs Base building's test server" };
 
 test("a real bot cooks its raw food at several furnaces and takes all of it back", real, () => kitchen(async t => {
   t.world.give("cook", "beef", 30); t.world.give("cook", "chicken", 5); t.world.give("cook", "coal", 8); await wait(300);

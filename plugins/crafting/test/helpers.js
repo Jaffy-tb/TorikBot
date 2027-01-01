@@ -3,7 +3,11 @@
 // can ignore some clicks, like a test server does.
 const recipes = require("../src/recipes");
 
+// Two stacks the game would put together (red and dark matter are both paper).
+const same = (a, b) => a.name === b.name && JSON.stringify(a.components || null) === JSON.stringify(b.components || null);
 function makeItem(reg, name, count, extra = {}) {
+  const c = recipes.custom();
+  if (c?.isKey(name)) { const id = name.slice(c.PREFIX.length).replace(/^red_matter_/, "rm_"); return makeItem(reg, c.baseOf(name), count, { components: [{ type: "custom_data", data: { PublicBukkitValues: { "oraxen:id": id } } }, { type: "item_model", data: `oraxen:${id}` }], ...extra }); }
   const d = reg.itemsByName[name];
   return { name, count, type: d.id, stackSize: d.stackSize, ...extra };
 }
@@ -35,13 +39,13 @@ function fakeTable(reg, { ignore = 0, seed = 1, inv = null, own = null, start = 
   function matches(g, grid) {
     const used = new Set(g.cells.map(c => c.slot));
     for (let s = 1; s <= 9; s++) if (!used.has(s) && grid[s - 1]) return false;
-    return g.cells.every(c => grid[c.slot - 1] && c.names.includes(grid[c.slot - 1].name));
+    return g.cells.every(c => grid[c.slot - 1] && c.names.some(n => grid[c.slot - 1].name === n || recipes.custom()?.isKey(n) && recipes.custom().keyOf(grid[c.slot - 1]) === n));
   }
   function refresh() { if (!crafting) return; const r = result(); w.slots[0] = r ? makeItem(reg, r.name, r.count) : null; }
   function toInv(item) {
     let left = item.count;
     const order = [...Array(36).keys()].map(i => start + i);
-    for (const s of order) { const x = w.slots[s]; if (x && x.name === item.name && x.count < max(x)) { const n = Math.min(left, max(x) - x.count); x.count += n; left -= n; if (!left) return 0; } }
+    for (const s of order) { const x = w.slots[s]; if (x && same(x, item) && x.count < max(x)) { const n = Math.min(left, max(x) - x.count); x.count += n; left -= n; if (!left) return 0; } }
     for (const s of order) if (!w.slots[s]) { const n = Math.min(left, max(item)); w.slots[s] = { ...item, count: n }; left -= n; if (!left) return 0; }
     return left;
   }
@@ -63,19 +67,19 @@ function fakeTable(reg, { ignore = 0, seed = 1, inv = null, own = null, start = 
         if (button === 0) {
           if (!cur) { w.selectedItem = it; w.slots[slot] = null; }
           else if (!it) { w.slots[slot] = cur; w.selectedItem = null; }
-          else if (it.name === cur.name) { const n = Math.min(cur.count, max(it) - it.count); it.count += n; cur.count -= n; if (!cur.count) w.selectedItem = null; }
+          else if (same(it, cur)) { const n = Math.min(cur.count, max(it) - it.count); it.count += n; cur.count -= n; if (!cur.count) w.selectedItem = null; }
           else { w.slots[slot] = cur; w.selectedItem = it; }
         } else {
           if (!cur && it) { const n = Math.ceil(it.count / 2); w.selectedItem = { ...it, count: n }; it.count -= n; if (!it.count) w.slots[slot] = null; }
           else if (cur && !it) { w.slots[slot] = { ...cur, count: 1 }; cur.count--; if (!cur.count) w.selectedItem = null; }
-          else if (cur && it && it.name === cur.name && it.count < max(it)) { it.count++; cur.count--; if (!cur.count) w.selectedItem = null; }
+          else if (cur && it && same(it, cur) && it.count < max(it)) { it.count++; cur.count--; if (!cur.count) w.selectedItem = null; }
         }
       } else if (mode === 1) {
         if (!crafting) { // chest: chest <-> inventory
           const it = w.slots[slot]; if (!it) return;
           const dest = slot < start ? [...Array(36).keys()].map(i => start + i).reverse() : [...Array(start).keys()];
           let left = it.count;
-          for (const d of dest) { const x = w.slots[d]; if (x && x.name === it.name && x.count < max(x)) { const n = Math.min(left, max(x) - x.count); x.count += n; left -= n; } if (!left) break; }
+          for (const d of dest) { const x = w.slots[d]; if (x && same(x, it) && x.count < max(x)) { const n = Math.min(left, max(x) - x.count); x.count += n; left -= n; } if (!left) break; }
           for (const d of dest) { if (!left) break; if (!w.slots[d]) { w.slots[d] = { ...it, count: left }; left = 0; } }
           w.slots[slot] = left ? { ...it, count: left } : null; return;
         }

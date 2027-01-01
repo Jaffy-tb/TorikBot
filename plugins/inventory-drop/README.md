@@ -16,7 +16,7 @@ The storage bot drops through its task queue so it never collides with storage w
 
 **Auto dump**: fishing and gathering bots go home and dump when the inventory is full, then go back to their job (gathering: even if its "when full" is set to keep going).
 
-**Dump all bots**: every bot in the world, one at a time: it pauses its job, goes home, dumps (keeping its job's tools: fishing rod and junk for fishing; tools, armour, food and some blocks for gathering), then goes back to its job. Bots with no job stay home. The storage bot is left out, because its job is sorting the dump chest. "Stop after this bot" ends it early. Needs fishing 1.5.0+ and gathering 1.5.9+ to wait for each bot's trip; older ones fall back to a plain home trip.
+**Dump all bots**: every bot in the world, one at a time: it pauses its job, goes home, dumps (keeping its job's tools: fishing rod and junk for fishing; tools, armour, food and some blocks for gathering; an elytra and rockets for a bot that may glide on long trips), then goes back to its job. Bots with no job stay home. The storage bot is left out, because its job is sorting the dump chest. "Stop after this bot" ends it early. Needs fishing 1.5.0+ and gathering 1.5.9+ to wait for each bot's trip; older ones fall back to a plain home trip.
 
 **Jobs**: each bot shows its job: Storage (the storage bot), Fishing, Gathering, or none.
 

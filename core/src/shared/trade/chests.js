@@ -3,7 +3,7 @@
 // chest found BY NAME ("Emeralds", or the storage bot's "dumpchest"). A named chest's
 // title is read every time it opens, and nothing goes into a chest with another name.
 const { Vec3 } = require("vec3");
-const { openChest, halves } = require("../open");
+const { openChest, halves, nearGoal } = require("../open");
 const { titleMatches, titleText } = require("../chest-title");
 const inv = require("./inventory");
 const CONTAINERS = ["chest", "trapped_chest", "barrel"];
@@ -27,12 +27,12 @@ const yourChest = (bot, pos, name) => !!yourChests(bot) && isDump(name) && yourC
 async function useChest(bot, p, { goals, walk, say = () => {}, name = null, label, alsoHold }, fn) {
   const pos = new Vec3(p.x, p.y, p.z);
   label = label || `${name ? `"${name}" ` : ""}chest at ${fmt(pos)}`;
-  // Far away: walk close first (GoalNear, not "stand next to it": chests can sit up to
+  // Far away: walk close first (nearGoal, not "stand next to it": chests can sit up to
   // 3 blocks above the floor, which no spot next to the block reaches). Close enough or not,
   // openChest then finds a standing spot or clicks within reach, and says why if it can't.
   if (bot.entity.position.distanceTo(pos.offset(0.5, 0.5, 0.5)) > 6) {
     const d = bot.entity.position.distanceTo(pos);
-    try { await walk(new goals.GoalNear(pos.x, pos.y, pos.z, 3), label, Math.max(60000, d * 1500)); }
+    try { await walk(nearGoal(goals, pos), label, Math.max(60000, d * 1500)); }
     catch (e) { say(`walking to the ${label}: ${e.message}; trying to open it from here`, "info"); }
   }
   const block = bot.blockAt(pos);

@@ -54,6 +54,10 @@ test('shared storage API counts stock, filters plain items and queues deliveries
     assert.throws(() => api.reportContents(99999, []), /not registered/);
     db.prepare("INSERT INTO settings(key,value) VALUES('transfer_hold',?)").run(JSON.stringify({ kind: 'sort_batch', source: a.id }));
     assert.equal(api.reportContents(a.id, []).rescan, true, 'a chest in an unresolved transfer is only marked for a rescan');
+    // 1.29.12: a transfer that goes on right now is no reason: only while its clicks go into this very chest.
+    const during = j => { db.prepare("UPDATE settings SET value=? WHERE key='transfer_hold'").run(JSON.stringify({ kind: 'sort_batch', source: a.id, destination: to.id, ...j })); return api.reportContents(a.id, [{ name: 'sand', count: 7, slot: 0, type: 1 }], { by: 'building' }); };
+    assert.equal(during({ phase: 'pending', operation: 'pickup' }).rescan, true); assert.equal(during({ phase: 'unknown' }).rescan, true);
+    assert.ok(!during({ phase: 'verified', operation: 'pickup' }).rescan); assert.equal(api.stock('sand', { chestIds: [a.id] }), 7); assert.ok(!during({ phase: 'pending', operation: 'deposit' }).rescan);
     db.prepare("DELETE FROM settings WHERE key='transfer_hold'").run();
   } finally { Module._load = original; d.close(); delete globalThis.TorikBotShared; }
 });

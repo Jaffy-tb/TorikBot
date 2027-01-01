@@ -28,10 +28,10 @@ starts switched off for bots with other jobs.
 
 A level or health that the server writes over a hostile mob ("Lv 6 Zombie", "Zombie 18/20") is not a name
 tag. A sweep never reaches calm endermen, piglins, wolves or bees while neutral mobs are switched off.
-Bots that gather or build never hit endermen, whatever is set here; only a mob farm job does.
+Bots that gather or build never hit endermen, whatever is set here; only a mob farm job does, and a bodyguard when one attacks.
 
 Kill Aura never hits villagers, golems, allays, happy ghasts, tamed or saddled animals, the
-program's own bots, trusted players, or a mob with a name on the "never hit" list. When one of
+program's own bots, trusted players, an endermite with a name tag (it draws endermen into a grinder), or a mob with a name on the "never hit" list. When one of
 those stands next to the target, a sword is swung before it is fully charged, so the blow
 doesn't sweep.
 
@@ -41,17 +41,27 @@ doesn't sweep.
 
 - `isFighting(id)`, `isEscaping(id)`, `isFlying(id)`, `isNearHome(id)`, `isHiding(id)`,
   `isRescuing(id)`, `isResting(id)` (in the safe zone at home), `isFleeing(id)`, `isRegearing(id)`, `regearOn(id)`: true or false.
+  `noFall(id)`: how NoFall looks after this bot's falls right now (`"packet"`, `"bucket"`, `"both"`), or null; the core's own catching of falls keeps out then.
+- `knowsWings` (2.2.18): true. NoFall and Kill Aura leave a bot alone while it glides with an elytra; the core doesn't glide with NoFall on without it.
 - `setOverride(id, owner, options)` and `clearOverride(id, owner)`: force options for a while,
   also near home. With several owners, the one that came last decides. Besides Kill Aura's own
   options: `auraOnly` (only these mob ids, never players), `auraNoSweep`, `auraYRange` (blocks
   above or below the bot), `auraWeapon: "sword"`.
+- For a guard (2.2.19, `guards` is true): `auraWard: () => ({ position, radius })` is what the bot looks after
+  instead of itself. Defend then goes for what is near the ward, nearest first, creepers included, and up to 20
+  blocks for what hurt it. `null` while there is nothing to look after: then it looks after itself.
+  `auraPlayers: "attackers"` hits only players who hurt the bot or its ward in the last 30 seconds, and
+  `auraFriends` (names in lower case) are never hit. Check `guards` before you switch players on: an
+  older Combat ignores both and would hit everybody. `markAttacker(entity)` says that this one hurt the ward.
 - `gatheringNotes(id)`: sentences for the Gathering page about what the bot has while it gathers.
 - `stats(id)`, `forced(id)`, `hiding(id)`: what the page shows.
 - `nameOf(bot, entity)`: the plain text of a name tag.
+- `holdFor(id, fn)` (2.2.12): the bot's jobs wait while `fn` runs, and go on where they were. For Auto eat, with a
+  bot that starves in the middle of a job. `null` when the bot is held already: running away and the like goes first.
 - `takeFinishedSword(id, { better, walk, say, check })`: one loose sword out of the finished
   kits chest, when `better({ sharp, xp, tier })` says yes.
 
-While the bot saves itself, hides, runs away or gets its gear, `bot.torikHold` is a promise that ends when its
+While the bot saves itself, hides, runs away, gets its gear or starves, `bot.torikHold` is a promise that ends when its
 jobs may go on. Its other calls wait meanwhile: walks, digs, chests, teleports. A plugin's
 ongoing job (`TorikBotShared.jobs`, with `pause` and `resume`) is paused and gets
 `resume(id, { back })`, where `back` is the Vec3 where the bot was, if known.

@@ -38,9 +38,9 @@
     if (c.source === "supply" && !window.torikPlugins?.yourChests && !data.supplyChests.length) warn.push("Set up a supply chest: in Chest Manager give a chest next to a crafting table the role Bring-To. The storage bot brings the ingredients there.");
     const cond = data.condenser;
     if (cond?.role && cond.role !== "ignore") warn.push(`The Matter Condenser is registered as a ${cond.role} chest. Set it to Ignore in Chest Manager, or the storage bot puts items in it.`);
-    section.querySelector("#cr-condenser").innerHTML = !cond ? "" : cond.stopped
-      ? `<p class="warn">Matter Condenser stopped: ${esc(cond.stopped)}. Look at the condenser first. <button class="action" type="button" data-condenser-resume>Resume</button></p>`
-      : `<p class="muted">Matter Condenser: ${cond.pending ? `${cond.pending} diamond blocks are in it` : cond.lastBatch ? `last batch made ${cond.lastBatch.red} red matter from ${cond.lastBatch.blocks} diamond blocks` : "ready; the first batch is a test with 19 diamond blocks"}.</p>`;
+    section.querySelector("#cr-condenser").innerHTML = !cond ? "" : cond.stopped || cond.stoppedDark
+      ? `<p class="warn">Matter Condenser stopped${cond.stopped ? "" : " for Dark Matter"}: ${esc(cond.stopped || cond.stoppedDark)}. Look at the condenser first. <button class="action" type="button" data-condenser-resume>Resume</button></p>`
+      : `<p class="muted">Matter Condenser: ${cond.pending ? `${cond.pending} diamond blocks are in it` : cond.lastBatch ? `last batch made ${cond.lastBatch.dark ? `${cond.lastBatch.dark} dark matter` : `${cond.lastBatch.red} red matter`} from ${cond.lastBatch.blocks} diamond blocks` : "ready; the first batch is a test with 19 diamond blocks"}.</p>`;
     const buy = data.buying || {}, sellLabel = c.buy.sell.replace(/_/g, " ");
     if (c.buy.enabled && !buy.shop) warn.push("Buying needs a newer Shop plugin. Update it on the Plugins page.");
     section.querySelector("#cr-buying").innerHTML = !c.buy.enabled ? "" : buy.stopped
@@ -150,7 +150,7 @@
         <label>Supply chest (a Bring-To chest by the crafting table)<select name="supplyChestId"></select></label>
         <label>Crafting table position (blank = the nearest one)<input name="table" placeholder="x y z"></label>
         <label>Look for a crafting table within (blocks of the supply chest; whole network: of the bot, at least 32)<input name="tableRadius" type="number" min="4" max="32"></label>
-        <label>Matter Condenser position (makes Red Matter from diamond blocks, at most one shulker box at a time)<input name="condenser" placeholder="x y z"></label>
+        <label>Matter Condenser position (makes Red Matter from diamond blocks, at most one shulker box at a time, and Dark Matter, at most 6 blocks at a time)<input name="condenser" placeholder="x y z"></label>
         <label>Diamond blocks the condenser always leaves in storage<input name="condenserKeepBlocks" type="number" min="0"></label>
         <label>Put results in the Drop-Off chest named<input name="dumpChestName" maxlength="40"></label>
         <label class="inline" style="grid-column:1/-1"><input type="checkbox" name="buyEnabled"> Buy what no bot can gather, smelt or craft from the server's shop (needs the Shop and Controller plugins). The crafting bot sells just enough of the item below to pay for it.</label>

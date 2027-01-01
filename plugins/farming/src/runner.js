@@ -16,10 +16,10 @@ const plainItem = i => { try { return lib("clicks").plain(i); } catch { return !
 // opts: { bot, id, farm() -> farm settings, slice() -> { index, count }, online(), notify, log, goals,
 //         saveChestCount(key, counts), chestCounts() -> { key: { item: n } },
 //         once({ ok, message }): a short shift. It harvests and replants what is ripe, delivers it all and
-//         ends there (farm().keep = { item: count } of its own it doesn't deliver), memory: what grew where }
+//         ends there (guard: it only stays at the farm, until it is stopped) (farm().keep = { item: count } of its own it doesn't deliver), memory: what grew where }
 function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notify, log = () => {}, goals,
   saveChestCount = () => {}, chestCounts = () => ({}), shared = () => globalThis.TorikBotShared || {}, napScale = 1,
-  clock = null, watchMs = 2000, once = null, memory = new Map() }) {
+  clock = null, watchMs = 2000, once = null, guard = false, memory = new Map() }) {
   let active = false, tripWanted = null, waiters = [], lastNote = "";
   const naps = new Set(), rests = new Set();
   const nap = ms => new Promise(res => { const t = setTimeout(done, ms * napScale); function done() { clearTimeout(t); naps.delete(done); rests.delete(done); res(); } naps.add(done); });
@@ -41,7 +41,12 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
   let moves = null;
   // 1.1.3: the night watch rejects every walk in progress (except the walk to the safe spot).
   const aborts = new Set();
-  async function walk(goal, ms = 30000, { safe = false } = {}) {
+  // A field at the end of a long base is further from its chests than the server shows, so in stages.
+  async function walk(goal, ms = 30000, o = {}) {
+    const far = lib("hike")?.stages, p = bot.entity?.position, d = p && Number.isFinite(goal?.x) && Number.isFinite(goal?.z) ? Math.hypot(goal.x - p.x, goal.z - p.z) : 0, time = Math.max(ms, d > 48 ? d * 700 : 0), go = g => walkOnce(g, time, o);
+    return far && d > 48 ? far(bot, goal, go, { goals }) : go(goal);
+  }
+  async function walkOnce(goal, ms, { safe = false } = {}) {
     if (!bot.pathfinder) throw new Error("pathfinder is not loaded on this bot");
     const before = bot.pathfinder.movements;
     try {
@@ -229,7 +234,8 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
     await nap(speedDelay(bot, "click", 80));
     // Replant: the crop the row layout wants here when the bot has its seed, else the same crop.
     if (c.kind === "age") {
-      const next = job.replant && job.replant !== job.crop && seedOf(CROPS[job.replant].seed) ? job.replant : job.crop;
+      const next = job.replant && job.replant !== job.crop && (job.planned || seedOf(CROPS[job.replant].seed)) ? job.replant : job.crop;
+      // Where a building plan says what grows, nothing else is sown: it stays empty until there is some of it (potatoes and carrots changed places, and the build dug them out again).
       await plant({ pos: job.pos, soil: job.pos.offset(0, -1, 0), crop: next });
     }
     else if (c.kind === "cocoa" && job.log) await plantCocoa(job);
@@ -299,8 +305,17 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
     return active;   // there may be more
   }
 
+  // A shift at a base that finds no way from where the bot stands: on a roof, behind a wall that was closed meanwhile. The field itself is
+  // fine to walk in, so it starts afresh from its home ("couldn't reach 64 spots", "No path to the goal!").
+  let afresh = false;
+  async function fromHome(f) {
+    if (!f) return false;
+    const T = lib("teleport"); if (!once || afresh || !f.returnCommand || T.missing?.(bot, f.returnCommand)) return false; afresh = true;
+    set("returning", `no way to the field from here: ${f.returnCommand}`); const moved = await T.teleportStill(bot, f.returnCommand, { minDistance: 2, waitMs: ((f.returnWaitSeconds || 0) + 15) * 1000, interrupted: () => !active, say: (t, kind) => notify(`Farming: ${t}`, kind) });
+    if (moved && active) { try { await Promise.race([bot.waitForChunksToLoad?.(), nap(8000)]); } catch {} await nap(1000); } return moved && active;
+  }
   async function work(jobs, f, area) {
-    let done = 0;
+    let done = 0, missed = 0;
     for (const job of jobs) {
       if (!active || tripWanted || full(f)) break;
       if (isNight() && !f.farmAtNight) break;   // 1.0.1: stop mid-harvest at nightfall
@@ -311,7 +326,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
         job.crop = alt;
       }
       try {
-        if (!await near(job.pos)) continue;
+        if (!await near(job.pos)) { if (once && !done && ++missed >= 8) break; continue; }   // eight in a row, all over the field: it isn't the plants
         const ok = job.type === "harvest" ? await harvest(job, f) : job.type === "plant" ? await plant(job) : await pick(job);
         if (ok) done++;
       } catch (e) {
@@ -397,6 +412,7 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
           await rest(20000); continue;
         }
         nightTried = false;
+        if (guard) { await goToFarm(f, area); if (!active) break; misses = 0; set("waiting", "stays at the field: crops only grow while somebody is near"); await rest(20000); continue; }
         if (full(f)) { await deliver(f, "inventory is full"); if (full(f)) { set("paused", "inventory is still full (no room for crops)", "alert"); await rest(30000); } continue; }
 
         const enabled = new Set(Object.entries(f.crops).filter(([, c]) => c.on).map(([n]) => n));
@@ -436,11 +452,13 @@ function createRunner({ bot, id, farm: farmOf, slice = () => null, online, notif
         const harvests = jobs.filter(j => j.type !== "plant").length, plants = jobs.length - harvests;
         set("farming", `${harvests ? `${harvests} ripe` : ""}${harvests && plants ? ", " : ""}${plants ? `${plants} to plant` : ""}`, state.status !== "farming" ? "info" : undefined);
         const done = await work(ripe.length ? ripe.slice(0, 64) : sow.slice(0, 64), f, area);
+        if (!done && once && !tripWanted && !full(f) && await fromHome(f)) continue;
         if (!done && once && ++misses > 2) { last = true; if (carried(plan(f))) await deliver(f, "nothing more to reach"); return finish({ ok: false, message: `couldn't reach ${jobs.length} spots` }); }
         if (!done) { set("waiting", `couldn't reach or work any of the ${jobs.length} spots; trying again in ${f.idleSeconds}s${state.noSeeds.length ? ` (no seeds for ${state.noSeeds.map(label).join(", ")})` : ""}`); await rest(f.idleSeconds * 1000); }
       } catch (e) {
         if (!active) break;
         if (e.night) { await nap(200); continue; }   // the night watch stopped a walk: the night branch takes over
+        if (await fromHome(farmOf()).catch(() => false)) continue; if (!active) break;
         if (once && ++misses > 2) return finish({ ok: false, message: e.message });
         set("paused", `${e.message}; trying again in 30s`, "alert");
         log("warn", `Farming: ${e.message}`);

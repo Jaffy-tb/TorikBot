@@ -139,3 +139,16 @@ test('a late window nobody waits for is closed before the next chest; one in use
   bot.currentWindow={id:91,selectedItem:{name:'diamond',count:1}};await assert.rejects(access.open(bot,chest),/already active/);assert.deepEqual(s.closed,[90]);
  }finally{s.restore();}
 });
+
+// 1.29.16: the third click ended the session when it timed out, so a scan stopped at the same chest every time.
+test('a chest the server keeps shut: no new session, one click when a block stands on its lid (1.29.16)',async()=>{
+ const connection=require('../src/host/connection'),old=connection.resetSession;let resets=0;connection.resetSession=()=>{resets++;};const network=cancel.network;cancel.network=async(fn,...a)=>{resets++;return network(fn,...a);};
+ const s=slowServer({stallMs:0,ignore:99});
+ try{
+  block(origin.offset(0,1,0),'cobbled_deepslate');const t0=Date.now();
+  await assert.rejects(access.open(bot,chest),/did not open: cobbled_deepslate stands on its lid at .*put a slab or glass there/);assert.equal(s.clicks(),1);assert.equal(resets,0);assert.ok(Date.now()-t0<6000);
+  assert.ok(require('../src/storage/shut-chests').resting(chest));
+  blocks.delete(key(origin.offset(0,1,0)));await assert.rejects(access.open(bot,chest),/clicked 3 times; the server got the clicks but keeps it shut/);assert.equal(s.clicks(),4);assert.equal(resets,0);
+ }finally{s.restore();cancel.network=network;connection.resetSession=old;}
+ await access.open(bot,chest);assert.equal(require('../src/storage/shut-chests').resting(chest),null,'and it counts as fine again once it opens');
+});

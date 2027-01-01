@@ -30,26 +30,35 @@ function shift(slots,s){
 // pauses lagMs after its first answer. It answers every click with the whole window (what a real
 // server does for quick clicks that carry an old state id) and a statistics request with a
 // statistics packet (unless stats is false). afterClick runs on the server after each click.
-function world({latencyMs=70,lagMs=200,stats=true,viewers=1,afterClick=null}={}){
+// A left click: picks the stack up, or puts the cursor's stack down (as much as fits).
+function left(slots,cur,s){
+ const it=slots[s];
+ if(!cur){slots[s]=null;return it;}
+ if(it&&it.name!==cur.name){slots[s]=cur;return it;}
+ const n=Math.min(64-(it?.count||0),cur.count);slots[s]={...cur,count:(it?.count||0)+n};
+ return cur.count>n?{...cur,count:cur.count-n}:null;
+}
+function world({latencyMs=70,lagMs=200,stats=true,viewers=1,afterClick=null,beforeClick=null}={}){
  const server=Array(SIZE).fill(null);
  const w={id:3,slots:Array(SIZE).fill(null),inventoryStart:CHEST,inventoryEnd:SIZE,selectedItem:null,
   containerItems(){return this.slots.slice(0,CHEST).filter(Boolean);},async close(){bot.currentWindow=null;}};
  const bot=new EventEmitter(),c=new EventEmitter(),counts={stats:0};
- let pauseUntil=0,handled=0,chain=Promise.resolve();
+ let held=null,pauseUntil=0,handled=0,chain=Promise.resolve();
  const send=(name,data)=>{c.emit('packet',data,{name});c.emit(name,data,{name});};
- const wholeWindow=()=>{w.slots=server.map(copy);send('window_items',{windowId:w.id,items:[]});bot.emit(`setWindowItems:${w.id}`);};
+ const wholeWindow=()=>{w.slots=server.map(copy);w.selectedItem=copy(held);send('window_items',{windowId:w.id,items:[]});bot.emit(`setWindowItems:${w.id}`);};
  c.write=(name,params)=>{
   const came=Date.now();if(name==='client_command')counts.stats++;
   chain=chain.then(async()=>{
    const d=Math.max(came+latencyMs,pauseUntil)-Date.now();if(d>0)await new Promise(r=>setTimeout(r,d));
-   if(name==='window_click'){if(params.mode===1){shift(server,params.slot);afterClick?.(server);}wholeWindow();}
+   if(name==='window_click'){if(params.mode===1){shift(server,params.slot);afterClick?.(server);}
+    else if(params.mode===0){beforeClick?.(server,params.slot);held=left(server,held,params.slot);afterClick?.(server,params.slot);}wholeWindow();}
    else if(name==='client_command'&&stats)send('statistics',{entries:[]});
    if(++handled===1)pauseUntil=Date.now()+lagMs;   // the slow tick
   });
  };
  Object.assign(bot,{_client:c,currentWindow:w,inventory:{slots:[],selectedItem:null},supportFeature:f=>f==='stateIdUsed',
   // Like Mineflayer: the click is applied to the bot's own copy straight away, then sent.
-  async clickWindow(slot,button,mode){if(mode===1)shift(w.slots,slot);c.write('window_click',{windowId:w.id,stateId:7,slot,mouseButton:button,mode,changedSlots:[],cursorItem:null});},
+  async clickWindow(slot,button,mode){if(mode===1)shift(w.slots,slot);else if(mode===0)w.selectedItem=left(w.slots,w.selectedItem,slot);c.write('window_click',{windowId:w.id,stateId:7,slot,mouseButton:button,mode,changedSlots:[],cursorItem:null});},
   // Mineflayer's sync: an impossible click, then the first whole-window packet for this window.
   async _syncWindow(win){const synced=once(bot,`setWindowItems:${win.id}`);c.write('window_click',{windowId:win.id,stateId:-1,slot:-999,mouseButton:2,mode:5,changedSlots:[],cursorItem:null});await synced;}});
  theBot=bot;current={bot,w,server,client:c,viewers,counts,idle:()=>chain};
@@ -108,3 +117,69 @@ test('the same missing items with nobody else at the chest still stop the deposi
  await assert.rejects(transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),64,0,false,true)),/the bot lost 64 and the chest gained 0/);
  await s.idle();assert.equal(others().since(0,[41]).length,0);
 });
+// TorikNet: "Server inventory verification failed at slot 9: expected slot/cursor counts 64/31, received
+// 0/15; 90 cobbled_deepslate missing". At vanilla speed the bot puts one stack down at a time; a builder
+// took from the slot just before the click landed, and the rest right after it.
+const builder=()=>{let first=true;return {
+ beforeClick(server,slot){if(slot<CHEST&&first&&server[slot]){first=false;server[slot].count-=12;}},
+ afterClick(server,slot){if(slot<CHEST)server[slot]=null;}};};
+const vanilla=async fn=>{const speed=require('../src/config/speed');speed.useMode('vanilla');try{await fn();}finally{speed.useMode('fast');}};
+const stockSlot=(s,n)=>{s.w.slots[9]=item('stone',n);s.server[9]=item('stone',n);};
+test('a slot someone else empties while the bot fills it is not a loss',()=>vanilla(async()=>{
+ others()._list.length=0;
+ const s=world({latencyMs:5,lagMs:0,viewers:2,...builder()});stockSlot(s,30);give(s,[30]);
+ const n=await transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),64,0));
+ await s.idle();
+ assert.equal(n,64);assert.equal(s.w.selectedItem,null);
+ assert.equal(s.server.slice(CHEST).reduce((k,i)=>k+(i?.count||0),0),0,'all of it left the bot');
+}));
+test('with nobody else at the chest the same missing items still stop it',()=>vanilla(async()=>{
+ const s=world({latencyMs:5,lagMs:0,viewers:1,...builder()});stockSlot(s,30);give(s,[30]);
+ await assert.rejects(transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),64,0)),/stone missing; reconcile/);
+ await s.idle();
+}));
+test("someone else at the chest doesn't hide items missing from the bot itself",()=>vanilla(async()=>{
+ const b=builder(),s=world({latencyMs:5,lagMs:0,viewers:2,beforeClick:b.beforeClick,afterClick(server,slot){b.afterClick(server,slot);if(slot<CHEST)server[31]=null;}});
+ stockSlot(s,30);give(s,[30,31]);
+ await assert.rejects(transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),64,64)),/64 stone missing; reconcile/);
+ await s.idle();
+}));
+test('a barrel never says how many have it open: a take another bot reported counts',()=>vanilla(async()=>{
+ others()._list.length=0;
+ const b=builder(),s=world({latencyMs:5,lagMs:0,viewers:0,beforeClick:b.beforeClick,afterClick(server,slot){b.afterClick(server,slot);others().note(41,'building');}});
+ stockSlot(s,30);give(s,[30]);
+ const n=await transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),64,0));
+ await s.idle();assert.equal(n,64);others()._list.length=0;
+}));
+// Classic Drop-Off handling is the default, and the mode of the bot that sent the reports.
+const classic=async fn=>{const m=require('../src/config/click-mode');m.useMode('classic');try{await vanilla(fn);}finally{m.useMode('modern');}};
+const deposit=(s,amount=64,own=0)=>transfer.withWindow(s.bot,chest,w=>transfer.depositCargo(s.bot,w,transfer.fp(item('stone',1)),amount,own));
+test('classic mode: a slot someone else empties while the bot fills it is not a loss',()=>classic(async()=>{
+ others()._list.length=0;
+ const s=world({latencyMs:5,lagMs:0,viewers:2,...builder()});stockSlot(s,30);give(s,[30]);
+ assert.equal(await deposit(s),64);await s.idle();
+ assert.equal(s.server.slice(CHEST).reduce((k,i)=>k+(i?.count||0),0),0,'all of it left the bot');
+}));
+test('classic mode: a slot someone else fills just before the click is planned again',()=>classic(async()=>{
+ others()._list.length=0;let first=true;
+ const s=world({latencyMs:5,lagMs:0,viewers:2,beforeClick(server,slot){if(slot<CHEST&&first&&server[slot]){first=false;server[slot].count+=12;}}});stockSlot(s,30);give(s,[30]);
+ assert.equal(await deposit(s),64);await s.idle();
+ assert.equal(inChest(s.server),30+12+64);assert.equal(s.server.slice(CHEST).filter(Boolean).length,0);
+}));
+test('classic mode: items someone else adds elsewhere in the chest meanwhile are not a failed deposit',()=>classic(async()=>{
+ others()._list.length=0;let first=true;
+ const s=world({latencyMs:5,lagMs:0,viewers:2,afterClick(server,slot){if(slot<CHEST&&first){first=false;server[20]=item('stone',12);}}});give(s,[30]);
+ assert.equal(await deposit(s),64);await s.idle();assert.equal(inChest(s.server),76);
+}));
+test('classic mode: with nobody else at the chest it stops, and says when nothing is missing',()=>classic(async()=>{
+ others()._list.length=0;
+ const a=world({latencyMs:5,lagMs:0,viewers:1,...builder()});stockSlot(a,30);give(a,[30]);
+ await assert.rejects(deposit(a),/76 stone missing; reconcile/);await a.idle();
+ let first=true;const b=world({latencyMs:5,lagMs:0,viewers:1,beforeClick(server,slot){if(slot<CHEST&&first&&server[slot]){first=false;server[slot].count+=12;}}});stockSlot(b,30);give(b,[30]);
+ await assert.rejects(deposit(b),/nothing was lost; reconcile/);await b.idle();
+}));
+test("classic mode: someone else at the chest doesn't hide items missing from the bot itself",()=>classic(async()=>{
+ const b=builder(),s=world({latencyMs:5,lagMs:0,viewers:2,beforeClick:b.beforeClick,afterClick(server,slot){b.afterClick(server,slot);if(slot<CHEST)server[31]=null;}});
+ stockSlot(s,30);give(s,[30,31]);
+ await assert.rejects(deposit(s,64,64),/64 stone missing; reconcile/);await s.idle();
+}));

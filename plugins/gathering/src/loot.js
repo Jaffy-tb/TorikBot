@@ -16,7 +16,7 @@ function itemOf(bot, entity) {
 const isDrop = e => !!e && (e.name === "item" || e.name === "Item" || e.displayName === "Item");
 
 // tunnel(aim, options): dig a short way to a drop, step by step (see burrow.js).
-function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isWanted, onPickup }) {
+function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, theirs = () => false, isWanted, onPickup }) {
   const seen = new Map();          // entity id -> { entity, since, tries }
   const piles = [];                // where thrown junk landed
   const digs = [], throws = [];    // where this bot broke blocks and threw things lately
@@ -46,7 +46,7 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
 
   function ours(entry) {
     const e = entry.entity; if (!e.position || entry.tries >= 2 || !safe(e.position) || bot.entities && bot.entities[e.id] !== e) return false;
-    if (between(e.position, bot.entity.position) > cfg.searchRadius) return false;
+    if (between(e.position, bot.entity.position) > cfg.searchRadius || theirs(e.position, entry.since)) return false;
     const item = itemOf(bot, e);
     if (item) return isWanted(item.name);
     return recent(digs, 60000).some(d => between(d.p, e.position) <= 4) && !recent(throws, 300000).some(t => between(t.p, e.position) <= 6);
@@ -78,7 +78,7 @@ function createLoot({ bot, run, cfg, goals, legs, tunnel, safe = () => true, isW
     },
     // Worth going now: nothing else in reach, or one has been lying there for a while. A vein is
     // finished first: most of its drops are then picked up in one go.
-    due(idle, room = () => true) { const w = waiting().filter(x => room(itemOf(bot, x.entity)?.name)); return w.length > 0 && (idle || w.some(x => Date.now() - x.since > 15000)); },
+    due(idle, room = () => true, ms = 15000) { const w = waiting().filter(x => room(itemOf(bot, x.entity)?.name)); return w.length > 0 && (idle || w.some(x => Date.now() - x.since > ms)); },
     async collect({ room, mayDig, fallFrom = () => 0 }) {
       for (let i = 0; i < 24; i++) {
         run.check();

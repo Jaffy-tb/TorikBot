@@ -27,7 +27,7 @@ module.exports = {
       const kept = store.kept(id);
       const r = createRunner({ bot, id, store, claims, kept, keep: () => store.keep(id, kept), config: store.config, goals: ctx.bot.goals, Movements, shared: () => shared, online: () => online(id) && live.get(id) === bot,
         fresh: fresh.delete(id), say, log: (level, text) => ctx.log(level, `[${nameOf(id)}] Tree harvester: ${text}`),
-        finish: message => { store.setOn(id, false); ctx.bots.rolesChanged?.(); say(`finished: ${message}`, "info"); setImmediate(() => halt(id, "finished")); } });
+        finish: message => { store.setOn(id, false); shared.jobDone?.(id, "tree-harvester"); ctx.bots.rolesChanged?.(); say(`finished: ${message}`, "info"); setImmediate(() => halt(id, "finished")); } });
       runners.set(id, r); r.start();
     }
     ctx.bots.onConnect((bot, { id }) => {
@@ -50,6 +50,7 @@ module.exports = {
       resume: id => { paused.delete(id); launch(id); },
       requestTrip: id => { const r = runners.get(id); if (!r) return false; r.requestTrip(); return true; },
       dumpTrip: (id, reason) => runners.get(id)?.requestTrip(reason) || null,
+      progress: id => { const r = runners.get(id)?.state; return r ? { n: r.logs + r.delivered + r.sold, doing: r.detail || r.status } : null; },
       // Building blocks for the way up to high logs stay with the bot.
       keep: item => ["dirt", "cobblestone", "cobbled_deepslate", "netherrack"].includes(item.name)
     };

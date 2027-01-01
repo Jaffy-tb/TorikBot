@@ -16,6 +16,13 @@ test("armor values", () => {
   assert.ok(v(item("diamond_helmet")) > v(item("iron_helmet"))); assert.ok(v(item("iron_helmet", { protection: 4 })) > v(item("diamond_helmet"))); assert.ok(v(item("turtle_helmet")) > 0);
   const worn = []; worn[10] = item("iron_boots", { used: 194 }); assert.strictEqual(armorPlan(worn, registry)[3].best, null, "nearly broken");
 });
+test("in the Nether one piece of gold stays on, so piglins leave the bot alone", () => {
+  const slots = o => { const s = []; for (const [k, n] of Object.entries(o)) s[k] = item(n); return s; }, best = (s, nether) => armorPlan(s, registry, nether).map(p => p.best?.name || null);
+  const s = slots({ 5: "diamond_helmet", 8: "diamond_boots", 10: "golden_boots", 11: "golden_helmet" }); assert.deepStrictEqual(best(s, false), [null, null, null, null]); assert.deepStrictEqual(best(s, true), [null, null, null, "golden_boots"], "one piece is enough");
+  const on = slots({ 8: "golden_boots", 10: "diamond_boots", 11: "golden_helmet", 12: "diamond_helmet" }); assert.deepStrictEqual(best(on, true), ["diamond_helmet", null, null, null]); assert.deepStrictEqual(best(on, false), ["diamond_helmet", null, null, "diamond_boots"], "back to the best one afterwards");
+  const s2 = slots({ 5: "diamond_helmet", 10: "golden_boots", 11: "golden_helmet" }); s2[8] = item("iron_boots", { binding_curse: 1 }); assert.deepStrictEqual(best(s2, true), ["golden_helmet", null, null, null], "what is cursed can't come off");
+  assert.deepStrictEqual(best(slots({ 8: "diamond_boots" }), true), [null, null, null, null], "no gold, no change");
+});
 test("Auto Armor falls back to a shift-click, and says when nothing works", async () => {
   let { w, bot } = start({ autoArmor: true }, { items: [item("iron_boots")] }); bot.refuse = what => what === "use";
   await wait(6000); assert.strictEqual(bot.inventory.slots[8]?.name, "iron_boots"); assert.ok(w.logged(/by shift-click/).length); w.close();

@@ -216,10 +216,14 @@ function connectNow() {
   require("./route-resets").install(bot);
   // Walking that holds on a real server, for every plugin (walking.js). Before unstick, which counts the walks that fail for good.
   try { require("./walking").install(bot, { log: slog }); } catch (e) { slog("warn", `The better walking wasn't installed: ${e.message}`); }
+  // A deadly fall is broken with water, a ladder or a turn to the side (catch.js). After walking.js: in the air its keys count.
+  try { require("./catch").install(bot, { id: account.id, log: slog }); } catch (e) { slog("warn", `Catching falls wasn't set up: ${e.message}`); }
   // A bot stuck where it can't walk off sends itself home (unstick.js).
   try { require("./unstick").install(bot, { log: slog, goals }); } catch (e) { slog("warn", `Stuck check not installed: ${e.message}`); }
   // Flying, where the server allows it and Settings says so (flight/). After everything else that wraps the pathfinder.
   try { require("./flight").install(bot, { log: slog, tell: notice, ready: () => bot === session && spawned && authenticated }); } catch (e) { slog("warn", `Flying not set up: ${e.message}`); }
+  // Long trips with an elytra and rockets, when Settings says so (elytra/). After flight/: whoever moves the bot waits until it has landed.
+  try { require("./elytra").install(bot, { log: slog, ready: () => bot === session && spawned && authenticated }); } catch (e) { slog("warn", `Elytra flights not set up: ${e.message}`); }
   // While the server has the bot in an empty waiting world, its jobs wait (waiting-world.js). After everything that wraps the pathfinder.
   let place = { whenHere: fn => fn() };
   try { place = require("./waiting-world").install(bot, { id: account.id, names: [account.name, account.username], log: slog }); } catch (e) { slog("warn", `The check for waiting worlds wasn't installed: ${e.message}`); }

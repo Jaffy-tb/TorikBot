@@ -32,7 +32,7 @@ health.watchDatabase(db);
 errorLog.configure({ bots: () => bots.list().map(b => ({ id: b.id, name: b.name, username: b.username })) });
 const shared = globalThis.TorikBotShared = globalThis.TorikBotShared || {};
 globalThis.TorikBotLib = require("../shared");
-shared.speed = require("../bot/speed"); shared.flight = require("../bot/flight").api;
+shared.speed = require("../bot/speed"); shared.flight = require("../bot/flight").api; shared.elytra = require("../bot/elytra").api;
 shared.storage = Object.freeze({ version: 0 });   // the main storage isn't used from here (bots of the main base: remotes(), below)
 
 // The main storage's queue stays with the main program; this one is never given anything.
@@ -66,6 +66,11 @@ function remotes() {
 storages.start();
 if (workerData.work) remotes();
 else try { require(storageDir).tend(host.createContext("storage", pluginCore)); } catch (e) { log("error", `The storages of ${workerData.name} can't be looked after: ${e.message}`, { stack: String(e.stack).split("\n").slice(0, 8).join("\n") }); }
+// Plugins of the main program that have something to do for the crew of such a base as well (tend(ctx)): Farming for its fields.
+if (!workerData.work) for (const dir of host.discover(settings)) {
+  const meta = host.readMeta(dir), name = path.basename(dir); if (name === "storage" || dir === storageDir || !skip(dir, meta) || !host.uses({ db, settings }, name)) continue;
+  try { const p = require(dir); p.tend?.(host.createContext(p.name, pluginCore)); } catch (e) { log("error", `${name} can't look after the bases of ${workerData.name}: ${e.message}`, { stack: String(e.stack).split("\n").slice(0, 8).join("\n") }); }
+}
 taskOf = id => { try { const st = storages.forTask(id), t = st.db.prepare("SELECT type,payload FROM tasks WHERE id=?").get(id), p = JSON.parse(t.payload || "{}"); return { plugin: st.registry.taskOwners[t.type] || "storage", botId: p.botId ?? p.bot_id ?? st.rec.botId }; } catch { return null; } };
 
 // ---- What the main program shows and passes on

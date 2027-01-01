@@ -48,3 +48,9 @@ test('with shulker unpacking on, filled boxes are unpacked first and kept out of
   assert.equal(r.moved,20);assert.match(r.message,/2 shulker box\(es\) unpacked/);
  }finally{delete require.cache[require.resolve('../src/automation/shulker-unpack')];delete require.cache[require.resolve('../src/automation/self-sort')];}
 });
+
+// 1.29.27, live 2027-01-01: the refill of an empty Food chest waited behind one Drop-Off sort for over half an hour.
+test('a waiting Food chest refill goes in between two sorting trips, once',async()=>{
+ const fc=require('../src/automation/food-chest'),was=fc.between;let waiting=false;fc.between=async()=>{if(!waiting)return false;waiting=false;attempts.push('refill');return true;};
+ try{let n=0;batch=async c=>{if(c.id!==1)return empty;if(++n===2)waiting=true;return n<4?{...empty,picked:64,moved:64,remaining:9}:empty;};const r=await sortAllDropoffs({});assert.deepEqual(attempts,[1,1,'refill',1,1,2]);assert.equal(r.moved,192);}finally{fc.between=was;}
+});

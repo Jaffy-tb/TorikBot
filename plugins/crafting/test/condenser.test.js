@@ -86,11 +86,11 @@ function setup({ blocks = 0, keep = 0, state = { proven: true }, inside = [], co
 const go = async (s, count) => { const o = s.store.add(RED, count); await s.worker.tick(); return s.store.order(o.id); };
 
 test("batch sizes: whole 19s, one shulker box at most, test batch first, kept blocks stay", () => {
-  const b = o => C.batchSize({ red: 1e6, spare: 1e6, freeSlots: 34, proven: true, ...o });
+  const b = o => C.batchSize({ want: 1e6, spare: 1e6, freeSlots: 34, proven: true, ...o });
   assert.strictEqual(b({}), 1710);
   assert.strictEqual(C.redFor(1710), 270);
   assert.strictEqual(b({ proven: false }), 19);
-  assert.strictEqual(b({ red: 10 }), 76);
+  assert.strictEqual(b({ want: 10 }), 76);
   assert.strictEqual(b({ spare: 40 }), 38);
   assert.strictEqual(b({ spare: 18 }), 0);
   assert.strictEqual(b({ freeSlots: 2 }), 114);
@@ -261,7 +261,7 @@ test("opening the note block: right-click within reach, one retry, walks closer 
   await assert.rejects(C.openCondenser(noteBot({ name: "stone" }), { x: 0, y: 64, z: 0 }), /found stone/);
 });
 
-// ---- The server opening the condenser window again by itself (live, 2026-12-27) ----
+// ---- The server opening the condenser window again by itself ----
 const wholeRun = async (opts, check = () => {}) => {
   const s = setup({ blocks: 3000, state: {}, ...opts });
   const o = await go(s, 273);

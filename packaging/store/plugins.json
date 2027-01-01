@@ -1,6 +1,6 @@
 {
   "minCore": "1.0.0-rc.120",
-  "minApp": "1.2.3",
+  "minApp": "1.2.4",
   "groups": [
     "Storage",
     "Making things",
@@ -26,6 +26,16 @@
       "about": "Other plugins use it to bring home what their bots collect.",
       "recommends": {
         "storage": "Sorts what the bots drop off. Without it everything stays in the chest it was put in."
+      }
+    },
+    "stash-holder": {
+      "minCore": "1.0.0-rc.125",
+      "group": "Storage",
+      "summary": "A bot waits in each of your stashes, knows what is in the chests and gets it for you.",
+      "about": "It is only in the game for the trip you ask for, and can check whether somebody found the place.",
+      "recommends": {
+        "storage": "Connected stashes show on the Storage page too, and their bots can bring things to your storage.",
+        "inventory-drop": "Takes in what a stash's bot brings to your storage."
       }
     },
     "crafting": {
@@ -89,7 +99,7 @@
     "gathering": {
       "group": "Collecting",
       "summary": "Sends bots out to mine and collect what you list, and brings the haul home.",
-      "about": "Set the items and amounts you want. The bots look for them, dig, and come home when their bags are full.",
+      "about": "Set the items and amounts you want. The bots look for them, dig, and come home when their bags are full. Any number of bots can also dig out a whole box between two corners.",
       "recommends": {
         "combat": "Bots fight or run from mobs and players. Without it they do neither.",
         "autoeat": "Keeps the bots fed on long trips."
@@ -166,7 +176,7 @@
     "librarian-reroll": {
       "group": "Trading",
       "summary": "Rerolls librarians until every villager in the hall sells its own wanted book.",
-      "about": "It locks each trade and never touches villagers you have traded with. Works in a hall you built too.",
+      "about": "It locks each trade and never touches villagers you have traded with. Works in a hall you built too. It can also turn villagers into farmers and sell them your crops for emeralds, and buy the finished books for your storage.",
       "recommends": {
         "building": "Builds the villager hall, with cells the villagers can't get out of during a reroll.",
         "storage": "Finds lecterns, paper and emeralds in all your chests.",

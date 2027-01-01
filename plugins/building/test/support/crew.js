@@ -5,14 +5,15 @@ const { createWorld } = require("./world"), plugin = require("../../index");
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // o: { size, spawn: where new bots come in, places: { home of a bot }, no: commands the server lacks, limit: accounts it takes, chest, stockOf, others }
 async function setup({ size = 6, build = () => {}, spawn = new Vec3(60.5, 65, 60.5), no = [], limit = Infinity, chest = null, stockOf = () => 100000, others = {}, rtp = { at: new Vec3(-70.5, 65, 60.5), world: "overworld" } } = {}) {
-  const w = await createWorld({ ground: 64, size, build }), db = new Database(":memory:"), list = [], live = new Map(), routes = {}, timers = [], connect = [], said = [], homes = {}, notes = [], logs = [];
+  const w = await createWorld({ ground: 64, size, build }), db = new Database(":memory:"), list = [], live = new Map(), routes = {}, timers = [], connect = [], said = [], homes = {}, deaf = {} /* bot -> how many of its next /home do nothing */, notes = [], logs = [];
   db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE chests (id INTEGER PRIMARY KEY, x,y,z, role TEXT, enabled INTEGER DEFAULT 1)"); if (chest) db.prepare("INSERT INTO chests(x,y,z,role) VALUES(?,?,?,'storage')").run(chest.x, chest.y, chest.z);
+  const hooks = {}; db.onOtherWrite = (k, fn) => { (hooks[k] ||= []).push(fn); };   // what was changed in the database from outside: rewrote(key)
   const asked = new Map(), P = n => w.players.get(n), go = (n, to) => setTimeout(() => P(n) && w.warp(n, to.at, to.world), 250), here = n => ({ at: P(n).pos.clone(), world: P(n).world });
   w.onChat((name, m) => {
     said.push(`${name} ${m}`); const cmd = m.split(" ")[0], arg = m.slice(cmd.length + 1);
     if (no.includes(cmd)) return w.tell(name, "Unknown or incomplete command, see below for error");
-    if (cmd === "/home") homes[name] ? go(name, homes[name]) : w.tell(name, "You have no home"); else if (cmd === "/sethome") { homes[name] = here(name); w.tell(name, "Home set."); }
-    else if (cmd === "/rtp") go(name, rtp); else if (cmd === "/spawn") go(name, { at: spawn, world: "overworld" });
+    if (cmd === "/home" && deaf[name] > 0) { deaf[name]--; w.tell(name, "Teleport cancelled, you moved at 12 -40"); } else if (cmd === "/home") homes[name] ? go(name, homes[name]) : w.tell(name, "You have no home"); else if (cmd === "/sethome") { homes[name] = here(name); w.tell(name, "Home set."); }
+    else if (cmd === "/rtp") go(name, w.players.get(name)?.pos.distanceTo(rtp.at) < 32 ? { ...rtp, at: rtp.at.offset(0, 0, -70) } : rtp); else if (cmd === "/spawn") go(name, { at: spawn, world: "overworld" });
     else if (cmd === "/tpa") asked.set(arg, name); else if (cmd === "/tpaccept") { const from = asked.get(name); asked.delete(name); if (from && (!arg || arg === from)) go(from, here(name)); }
   });
   let made = 0;
@@ -31,6 +32,6 @@ async function setup({ size = 6, build = () => {}, spawn = new Vec3(60.5, 65, 60
   const until = async (test, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await test()) return true; await wait(250); } return false; };
   if (process.env.VERBOSE) timers.push(setInterval(async () => { for (const b of (await view()).bots) if (b.work) console.log(`   ${b.name} ${b.work.status}: ${b.work.detail} | placed ${b.work.placed}, trips ${b.work.trips}, slots ${live.get(b.id)?.inventory.emptySlotCount()}, ${live.get(b.id)?.inventory.emptySlotCount() < 5 ? JSON.stringify(live.get(b.id).inventory.items().reduce((m, i) => (m[i.name] = (m[i.name] || 0) + i.count, m), {})) : ""} ${live.get(b.id)?.game.dimension}, at ${live.get(b.id)?.entity?.position.floored()}`); if (routes["get /gathering"]) { const g = (await call("get", "/gathering")).out; for (const x of g.bots || g.list || []) if (x.state || x.job || x.status) console.log("      gathering", x.name, JSON.stringify(x.state || x.job || x.status).slice(0, 260)); for (const n of notes.splice(0)) console.log("      note", n); } }, 5000));
   const view = async () => (await call("get", "/building")).out;
-  return { ctx, w, db, list, live, said, homes, notes, logs, shared, call, until, view, add, enter, wait, async close() { plugin.shutdown(); for (const t of timers) clearInterval(t); lib.trade.chests.takeFromNetwork = real; w.close(); await wait(200); } };
+  return { rewrote: k => { for (const f of hooks[k] || []) f(); }, ctx, w, db, list, live, said, homes, deaf, notes, logs, shared, call, until, view, add, enter, wait, async close() { plugin.shutdown(); for (const t of timers) clearInterval(t); lib.trade.chests.takeFromNetwork = real; w.close(); await wait(200); } };
 }
 module.exports = { setup };

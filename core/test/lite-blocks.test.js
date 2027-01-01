@@ -62,7 +62,7 @@ test('every kind of block: the same type, shape, dig time and pathfinder flags a
     assert.deepEqual(lite.harvestTools, full.harvestTools, `${n}: harvestTools`);
     assert.deepEqual(lite.position, full.position, `${n}: position`); assert.ok(lite.position instanceof Vec3);
     assert.deepEqual(lite.getProperties(), full.getProperties(), `${n}: properties`);
-    assert.deepEqual(Object.keys(lite).filter(k => k !== "torikHeight"), Object.keys(full), `${n}: the same fields in the same order`);
+    assert.deepEqual(Object.keys(lite).filter(k => !/^torik/.test(k)), Object.keys(full), `${n}: the same fields in the same order`);
     for (const t of toolTypes) assert.equal(lite.digTime(t, false, false, false, [], {}), full.digTime(t, false, false, false, [], {}), `${n}: dig time with ${t}`);
   });
   assert.equal(pb.stats.liteBuilt - before, SAMPLES.length, 'every one made light');

@@ -14,11 +14,15 @@ const SHORT_NAMES = [...ANY_TREE, ...Object.keys(ALIASES), "diamond", "iron", "g
 const LEVELS = {
   diamond_ore: [-64, 16, -58], redstone_ore: [-64, 16, -58], lapis_ore: [-64, 64, -2], gold_ore: [-64, 32, -16],
   iron_ore: [-64, 72, 16], copper_ore: [-16, 112, 48], coal_ore: [0, 192, 96], emerald_ore: [-16, 256, 100],
+  obsidian: [-64, -40, -53],   // a level above the lava lakes: it lies at their edges
   ancient_debris: [8, 119, 15], nether_quartz_ore: [10, 117, 64], nether_gold_ore: [10, 117, 64]
 };
 // What a layer of the world is made of: below the highest level there is nothing but that, so digging down always finds it.
 const LAYERS = { deepslate: { high: 7, best: -4 } };
 const layerOf = n => LAYERS[n.replace(/^cobbled_/, "")] || null;
+// What only grows or lies in the Nether. (Gold is in both worlds, and basalt under a geode is too little to count on.)
+const NETHER_ONLY = /^(nether_quartz_ore|nether_gold_ore|ancient_debris|glowstone|netherrack|soul_sand|soul_soil|basalt|blackstone|gilded_blackstone|magma_block|shroomlight|nether_wart|nether_wart_block|nether_sprouts|(crimson|warped)_(stem|hyphae|fungus|roots|nylium)|warped_wart_block|(weeping|twisting)_vines(_plant)?|nether_bricks|nether_brick_fence)$/;
+const worldOf = blocks => blocks.length > 0 && blocks.every(n => NETHER_ONLY.test(n)) ? "the_nether" : null;
 const isLog = n => (/_log$/.test(n) || n === "crimson_stem" || n === "warped_stem") && !n.startsWith("stripped_");
 const isLeaf = n => /_leaves$/.test(n) || n === "nether_wart_block" || n === "warped_wart_block";
 const PLANT = /^(sugar_cane|bamboo|bamboo_sapling|cactus|kelp|kelp_plant|melon|pumpkin|wheat|carrots|potatoes|beetroots|sweet_berry_bush|cocoa|nether_wart|torchflower_crop|pitcher_crop)$/;
@@ -61,6 +65,7 @@ function blocksFor(registry, word) {
 
 // words -> everything the work needs to know about them:
 //   blocks/ids: what to mine · items: names worth picking up · unknown: readable complaints
+//   world: "the_nether" when none of it is found anywhere else
 //   band: { low, high, best } for ores · layer: { high, best } for deepslate · trees, plants: how to go about it
 const resolved = new WeakMap();
 function resolve(registry, words) {
@@ -85,7 +90,7 @@ function resolve(registry, words) {
   const band = list.length && levels.every(Boolean)
     ? { low: Math.min(...levels.map(l => l[0])), high: Math.max(...levels.map(l => l[1])), best: Math.min(...levels.map(l => l[2])) } : null;
   const layer = !band && list.length && list.every(layerOf) ? layerOf(list[0]) : null;
-  const out = { words: [...words], blocks: list, ids, items, unknown, band, layer, trees: list.some(isLog), plants: list.length > 0 && list.every(n => PLANT.test(n)) };
+  const out = { words: [...words], blocks: list, ids, items, unknown, band, layer, world: worldOf(list), trees: list.some(isLog), plants: list.length > 0 && list.every(n => PLANT.test(n)) };
   if (mine.size > 200) mine.clear();
   mine.set(cacheKey, out);
   return out;

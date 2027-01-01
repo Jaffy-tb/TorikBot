@@ -72,3 +72,18 @@ A purchase is an order in the queue ("from the shop"), so it can be cancelled an
 1.10.2: a shop that raises its price while the bot buys is followed: each try may cost 25% more than the last price, and never more than is left of the daily limit. It buys a stack at a time then, so a price that jumps costs at most what a stack was allowed to cost, and at one and a half times the starting price the purchase ends. While the price stays the same it buys more at once. When the shop still sold too few, the order makes what that is enough for and asks for the rest again later, at most five times.
 
 `src/turns.js` decides who goes next.
+
+## 1.11.0: Dark Matter from the Matter Condenser
+Red Matter is made as before. Dark Matter can now be ordered, kept in stock by a rule, or asked for by another plugin too.
+
+- The condenser builds the most valuable thing its contents can pay for together. In EMC, a diamond block is worth 73,728, Dark Matter 139,264 and Red Matter 466,944. So 6 blocks end as 3 Dark Matter (and about 3 diamonds' worth), and 7 would become Red Matter.
+- A batch is therefore 2 diamond blocks for each Dark Matter, and 6 at most. The very first one is 2 blocks. Before it goes in, everything finished is taken out. Dark Matter and leftovers are taken out after every batch.
+- An order that lacks Dark Matter (the handles of Red Matter tools, for example) has it made by an order of its own and waits for that, with or without the Controller plugin. Auto-crafting rules don't.
+- "Diamond blocks the condenser always leaves in storage" counts for both.
+- A batch that gives less Dark Matter than it should stops Dark Matter until you press Resume; Red Matter goes on. The other stops hold for both.
+
+1.11.1: everything the condenser holds already counts, right before every click: the items inside and the EMC in the window's title, also EMC without items. The batch gets smaller so that the total stays below one Red Matter, and with too much there none goes in and the order says how much is inside. A title that shows no EMC means no Dark Matter batch.
+
+1.11.2: the title's EMC and the items' value are added up, because the title can leave the items out (4 netherite scrap inside, "0 EMC" in the title). An item whose EMC the bot doesn't know means no Dark Matter batch, and the order names it. Red Matter works as before.
+
+1.11.3: orders that wait for Dark Matter at the same time no longer count the same pieces in storage, so each one asks once, for all it is short of.

@@ -22,3 +22,13 @@ test("noEdit: walking free, no digging or placing", () => {
   assert.equal(r.edit({ position: { x: 1, y: 1, z: 1 } }), Infinity);
   assert.equal(r.active({ x: 1, y: 1, z: 1 }), null);
 });
+test("other plugins can ask which box a place is in; a farm bot's own farm isn't one for it", () => {
+  const was = globalThis.TorikBotShared; globalThis.TorikBotShared = { farming: { isFarming: id => id === 7 } };
+  try {
+    const kept = { zones_config: { list: [{ name: "Halls", min: { x: 0, y: 0, z: 0 }, max: { x: 5, y: 5, z: 5 }, below: 0, above: 0 }] }, farming_farms: { list: [{ id: 1, name: "Field", corner1: { x: 20, y: 60, z: 20 }, corner2: { x: 25, y: 60, z: 25 } }] } };
+    require("..").init({ db: { prepare: () => ({ get: k => kept[k] && { value: JSON.stringify(kept[k]) } }) }, bots: { onConnect() {} }, http: { get() {}, put() {} } });
+    const { zones } = globalThis.TorikBotShared;
+    assert.equal(zones.boxes().length, 2); assert.equal(zones.at({ x: 1, y: 1, z: 1 }).name, "Halls"); assert.equal(zones.at({ x: 9, y: 1, z: 1 }), null);
+    assert.equal(zones.at({ x: 22, y: 60, z: 22 }, 3).name, "Field"); assert.equal(zones.at({ x: 22, y: 60, z: 22 }, 7), null);
+  } finally { globalThis.TorikBotShared = was; }
+});
